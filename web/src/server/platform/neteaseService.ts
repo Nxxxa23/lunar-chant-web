@@ -258,7 +258,7 @@ async function verifyNeteaseCaptcha(mobile: string, captcha: string) {
   }
 }
 
-export async function searchNeteaseTracks(keyword: string, cookie: string): Promise<Track[]> {
+export async function searchNeteaseTracks(keyword: string, cookie: string, page = 1, limit = 30): Promise<Track[]> {
   const trimmedKeyword = keyword.trim()
 
   if (!trimmedKeyword) {
@@ -268,11 +268,11 @@ export async function searchNeteaseTracks(keyword: string, cookie: string): Prom
   const encodedKeyword = encodeURIComponent(trimmedKeyword)
   const endpointLoaders = [
     async () => {
-      const response = await neteaseRequest(`/cloudsearch?keywords=${encodedKeyword}&limit=30&timestamp=${Date.now()}`, cookie)
+      const response = await neteaseRequest(`/cloudsearch?keywords=${encodedKeyword}&limit=${limit}&offset=${(page - 1) * limit}&timestamp=${Date.now()}`, cookie)
       return normalizeNeteaseSearchResponse(response.body)
     },
     async () => {
-      const response = await neteaseRequest(`/search?keywords=${encodedKeyword}&limit=30&timestamp=${Date.now()}`, cookie)
+      const response = await neteaseRequest(`/search?keywords=${encodedKeyword}&limit=${limit}&offset=${(page - 1) * limit}&timestamp=${Date.now()}`, cookie)
       return normalizeNeteaseSearchResponse(response.body)
     },
   ]

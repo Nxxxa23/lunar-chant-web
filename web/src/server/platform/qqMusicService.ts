@@ -25,7 +25,7 @@ interface MidUrlInfo {
   vkey?: string
 }
 
-export async function searchQqTracks(keyword: string, cookie: string): Promise<Track[]> {
+export async function searchQqTracks(keyword: string, cookie: string, page = 1, limit = 30): Promise<Track[]> {
   const trimmedKeyword = keyword.trim()
 
   if (!trimmedKeyword) {
@@ -45,8 +45,8 @@ export async function searchQqTracks(keyword: string, cookie: string): Promise<T
     flag_qc: '0',
     platform: 'yqq.json',
     w: trimmedKeyword,
-    n: '30',
-    p: '1',
+    n: String(limit),
+    p: String(page),
     catZhida: '1',
   }, cookie, 'https://y.qq.com/portal/search.html')
 

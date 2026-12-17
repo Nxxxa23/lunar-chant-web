@@ -391,7 +391,7 @@ function normalizeKugouAvatarUrl(value: string | null) {
 }
 
 // searchKugouTracks 调用酷狗单曲搜索接口，并把结果归一化成 renderer 好用的轻量歌曲模型。
-export async function searchKugouTracks(keyword: string, cookieText: string): Promise<KugouSearchTrack[]> {
+export async function searchKugouTracks(keyword: string, cookieText: string, page = 1, limit = 20): Promise<KugouSearchTrack[]> {
   const normalizedKeyword = keyword.trim()
 
   if (!normalizedKeyword) {
@@ -407,8 +407,8 @@ export async function searchKugouTracks(keyword: string, cookieText: string): Pr
       iscorrection: 1,
       keyword: normalizedKeyword,
       nocollect: 0,
-      page: 1,
-      pagesize: 20,
+      page,
+      pagesize: limit,
       platform: 'AndroidFilter',
     },
     cookie: withDeviceCookie(parseCookieText(cookieText)),
