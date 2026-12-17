@@ -133,6 +133,7 @@ export function PlayerSettingsPanel({
           重置
         </Button>
       </PlayerPanelHeader>
+      {error ? <p role="alert" className="mt-2 text-sm text-app-danger">{error}</p> : null}
 
       <div className="space-y-5 overflow-y-auto pr-1 scrollbar-hide">
         <SettingBlock title="歌词字体">

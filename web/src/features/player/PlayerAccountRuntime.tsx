@@ -13,16 +13,15 @@ export function PlayerAccountRuntime() {
   const loadedScope = useRef<string | null>(null)
 
   useLayoutEffect(() => {
-    if (!accountId || isSwitching) {
+    const key = accountId ? accountId + ':' + revision : null
+    if (!key || isSwitching || (loadedScope.current && loadedScope.current !== key)) {
       if (loadedScope.current) {
         loadedScope.current = null
         setPlaybackAccount(null)
         usePlayerStore.getState().resetAccount()
       }
-      return
     }
-    if (!isHydrated || !playerData) return
-    const key = accountId + ':' + revision
+    if (!key || !accountId || isSwitching || !isHydrated || !playerData) return
     if (loadedScope.current === key) return
 
     loadedScope.current = key
