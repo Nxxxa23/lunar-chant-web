@@ -4,12 +4,18 @@ import { useEffect, useRef } from 'react'
 import { fromProviderTrack } from '@/shared/lib/trackContract'
 import { getPlaybackScope } from './playbackPersistence'
 import { resolveMedia } from './playerApi'
+import { clearAnalyserRetry, cleanupAudioGraph, scheduleAnalyserRetry, setupOptionalAudioAnalyser, type RequiredAudioAnalyserRefs } from './audioAnalyser'
 import { usePlayerStore } from './playerStore'
 import { createListeningHistory, naturalPlaybackDelta } from './listeningHistory'
 import { applyPendingSeekTime, getSafeAudioDuration, shouldWaitForPendingSeek } from './audioPlaybackState'
 
 export function AudioEngine() {
   const audioRef = useRef<HTMLAudioElement>(null)
+  const audioContextRef = useRef<AudioContext | null>(null)
+  const mediaSourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
+  const analyserRef = useRef<AnalyserNode | null>(null)
+  const silentGainRef = useRef<GainNode | null>(null)
+  const analyserRetryRef = useRef<number | null>(null)
   const track = usePlayerStore((state) => state.currentTrack)
   const playing = usePlayerStore((state) => state.isPlaying)
   const volume = usePlayerStore((state) => state.volume)
@@ -58,7 +64,13 @@ export function AudioEngine() {
     audio.pause()
     audio.removeAttribute('src')
     audio.load()
-    return () => requested.current?.abort()
+    return () => {
+      requested.current?.abort()
+      clearAnalyserRetry(analyserRetryRef)
+      cleanupAudioGraph(usePlayerStore.getState().setAudioAnalyser, {
+        audioContextRef, mediaSourceRef, analyserRef, silentGainRef,
+      })
+    }
   }, [track, instance, scope])
 
   useEffect(() => {
@@ -115,6 +127,10 @@ export function AudioEngine() {
         history.current = createListeningHistory(current)
         history.current.flush()
       }
+      const refs: RequiredAudioAnalyserRefs = { audioContextRef, mediaSourceRef, analyserRef, silentGainRef, analyserRetryRef }
+      const setAudioAnalyser = usePlayerStore.getState().setAudioAnalyser
+      setupOptionalAudioAnalyser(event.currentTarget, setAudioAnalyser, refs)
+      if (!analyserRef.current) scheduleAnalyserRetry(event.currentTarget, setAudioAnalyser, refs)
       lastTime.current = event.currentTarget.currentTime
     }}
     onWaiting={() => { lastTime.current = null }}
