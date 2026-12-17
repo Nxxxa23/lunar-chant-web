@@ -12,6 +12,7 @@ import { Button } from '@/shared/ui/button'
 import { CachedImage } from '@/shared/ui/CachedImage'
 import { VipBadge } from '@/shared/ui/VipBadge'
 import { BackgroundLayer } from '../shared/ui/BackgroundLayer'
+import { AppSearchBar } from './AppSearchBar'
 import { TopNavigation } from './TopNavigation'
 
 export function AppLayout({ children }: { children: ReactNode }) {
@@ -52,6 +53,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
           <TopNavigation />
 
           <div className="app-region-no-drag relative z-10 flex items-start justify-end gap-5">
+            <AppSearchBar />
 
               <Link
                 aria-label={currentSession ? '打开个人主页' : '查看个人主页'}
