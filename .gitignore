@@ -2,6 +2,7 @@
 
 # dependencies
 /node_modules
+/web/node_modules
 /.pnp
 .pnp.*
 .yarn/*
@@ -12,10 +13,13 @@
 
 # testing
 /coverage
+/web/coverage
 
 # next.js
 /.next/
+/web/.next/
 /out/
+/web/out/
 
 # production
 /build
@@ -23,6 +27,14 @@
 # misc
 .DS_Store
 *.pem
+/.idea/
+
+# local harness state and reports
+/feature_list.json
+/progress.md
+/session-handoff.md
+/harness-assessment.html
+/harness-benchmark.json
 
 # debug
 npm-debug.log*
