@@ -60,6 +60,7 @@ function AccountRecommendations({ account, currentSession, favoriteTrackIds, uiS
     try {
       await playTrackFromQueue({ track, queue, onResolvingChange: setResolvingTrackId })
     } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
       setErrorMessage(getErrorMessage(error, '播放失败，可能是版权限制或登录状态失效。'))
     }
   }

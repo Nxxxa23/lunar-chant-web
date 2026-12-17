@@ -93,6 +93,7 @@ function AccountSearch({ account, favoriteTrackIds, refreshAccount }: {
     try {
       await playTrackFromQueue({ track, queue: [track], onResolvingChange: setPlayingTrackId })
     } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
       setActionError(getErrorMessage(error, '播放失败，可能是版权限制或登录态失效。'))
       setIsPanelOpen(true)
     }
@@ -199,4 +200,3 @@ function SearchResultRow({ track, isFavorite, isFavoriting, isResolving, onFavor
     </div>
   )
 }
-

@@ -2,6 +2,8 @@
 
 import { useEffect, type ReactNode } from 'react'
 import { AuthDialogGate } from '@/features/auth/AuthDialogGate'
+import { AudioEngine } from '@/features/player/AudioEngine'
+import { PlayerAccountRuntime } from '@/features/player/PlayerAccountRuntime'
 import { AppErrorBoundary } from './AppErrorBoundary'
 
 export function AppRuntime({ children, overlay }: { children: ReactNode; overlay: ReactNode }) {
@@ -17,6 +19,8 @@ export function AppRuntime({ children, overlay }: { children: ReactNode; overlay
 
   return (
     <AppErrorBoundary>
+      <PlayerAccountRuntime />
+      <AudioEngine />
       {children}
       {overlay}
       <AuthDialogGate />

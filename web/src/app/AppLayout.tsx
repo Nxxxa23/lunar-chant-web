@@ -12,6 +12,7 @@ import { Button } from '@/shared/ui/button'
 import { CachedImage } from '@/shared/ui/CachedImage'
 import { VipBadge } from '@/shared/ui/VipBadge'
 import { BackgroundLayer } from '../shared/ui/BackgroundLayer'
+import { MiniPlayer } from '@/features/player/MiniPlayer'
 import { AppSearchBar } from './AppSearchBar'
 import { TopNavigation } from './TopNavigation'
 
@@ -76,6 +77,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <main ref={pageScrollRef} className="app-shell-reveal app-shell-reveal-main app-region-no-drag min-h-0 overflow-y-auto px-9 scrollbar-hide">
           {children}
         </main>
+        <MiniPlayer />
 
       </div>
     </div>
