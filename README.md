@@ -15,3 +15,9 @@ pnpm dev
 ## 构建
 
 在`web/`中运行`pnpm lint`检查代码，运行`pnpm build`构建。构建后运行`pnpm start --hostname 127.0.0.1 --port 3000`启动生产服务。
+
+## 并行开发契约
+
+共同骨架为 `4966f4825c1785d0d0581d27c7ace3b83567b5b1`，原桌面源码基线为 `8094c00b59ae23b68379f71a21d9ae06e55da28d`。
+
+B 提供 `@/shared/contracts`、`@/shared/api/browser`、`@/features/player/usePlayerActions` 及 `@/server/platform`。A 提供 `@/server/account/client`、`@/features/auth/useAccountState`、`@/features/auth/accountPreferenceActions` 及账号数据模块。接口样例位于 `web/tests/contracts/http.json`。账号数据使用会话修订号隔离，设置和播放状态使用版本化快照。
