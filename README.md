@@ -10,7 +10,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-浏览器打开 [http://localhost:3000](http://localhost:3000)。首页入口是`web/src/app/page.tsx`，`@/*`指向`web/src/`。
+浏览器打开 [http://localhost:3000](http://localhost:3000)。首页入口是`web/src/app/(browse)/page.tsx`，`@/*`指向`web/src/`。
 
 ## 构建
 

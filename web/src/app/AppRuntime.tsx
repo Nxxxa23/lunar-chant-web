@@ -1,0 +1,25 @@
+'use client'
+
+import { useEffect, type ReactNode } from 'react'
+import { AuthDialogGate } from '@/features/auth/AuthDialogGate'
+import { AppErrorBoundary } from './AppErrorBoundary'
+
+export function AppRuntime({ children, overlay }: { children: ReactNode; overlay: ReactNode }) {
+  useEffect(() => {
+    function handleTab(event: KeyboardEvent) {
+      if (event.key !== 'Tab') return
+      event.preventDefault()
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    }
+    window.addEventListener('keydown', handleTab, true)
+    return () => window.removeEventListener('keydown', handleTab, true)
+  }, [])
+
+  return (
+    <AppErrorBoundary>
+      {children}
+      {overlay}
+      <AuthDialogGate />
+    </AppErrorBoundary>
+  )
+}
