@@ -1,0 +1,202 @@
+/* LunarChant design tokens.
+   这里是全局视觉系统的唯一入口：颜色、圆角、阴影、模糊和播放器覆盖层都从这里映射到 Tailwind class。 */
+:root {
+  /* 应用底色：页面最底层背景，白天/夜间主题会在 AppLayout 里覆盖。 */
+  --color-bg: #070a10;
+  /* 柔和底色：默认背景渐变和弱层级区域使用，比底色略亮。 */
+  --color-bg-soft: #0d1119;
+  /* 侧边/导航底色：预留给导航壳层和侧向结构，保持与背景同色系。 */
+  --color-sidebar: #171b22;
+  /* MiniPlayer 底色：底部播放器条使用，避免和页面卡片混成一层。 */
+  --color-player-bar: #1a1e28;
+  /* 液态玻璃面板：普通卡片、搜索浮层、设置块等半透明容器。 */
+  --color-panel: rgba(28, 32, 41, 0.82);
+  /* 强面板：输入框、列表项封面占位、强调一点的容器背景。 */
+  --color-panel-strong: #252a34;
+
+  /* 默认玻璃边框：卡片、输入框、浮层的一般边界。 */
+  --color-border: rgba(255, 255, 255, 0.1);
+  /* 强玻璃边框：focus-within、选中、较重要容器边界。 */
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+
+  /* 主文字：页面标题、正文、主要按钮文字，随全局主题/设置变化。 */
+  --color-text: #f6f7fb;
+  /* 次级文字：描述、歌手名、placeholder、非激活导航。 */
+  --color-text-muted: #a6abb7;
+  /* 弱提示文字：空状态、非常低权重说明、辅助 metadata。 */
+  --color-text-subtle: #727987;
+
+  /* 用户强调色：收藏、选中、range 控件和轻量高亮；不是品牌色，默认跟主文字一致。 */
+  --color-accent: #f6f7fb;
+  /* 用户强调色透明层：hover、选中背景、默认背景的柔光。 */
+  --color-accent-soft: rgba(246, 247, 251, 0.16);
+  /* 用户强调强色：需要更清晰的图标或文字高亮时使用。 */
+  --color-accent-strong: #ffffff;
+
+  /* 成功文字：登录状态绿点、成功提示文字。 */
+  --color-success: #d7f7e8;
+  /* 成功玻璃底：登录成功提示和在线状态弱背景。 */
+  --color-success-soft: rgba(215, 247, 232, 0.12);
+  /* 成功边框：成功提示卡片的细边。 */
+  --color-success-border: rgba(215, 247, 232, 0.22);
+  /* 警告文字：验证码/风控等需要用户注意的提示。 */
+  --color-warning: #f5e7b8;
+  /* 警告玻璃底：安全验证提示、非阻断说明。 */
+  --color-warning-soft: rgba(245, 231, 184, 0.12);
+  /* 警告边框：警告提示卡片的细边。 */
+  --color-warning-border: rgba(245, 231, 184, 0.24);
+  /* 危险文字：错误、删除、失败状态。 */
+  --color-danger: #ffd6d6;
+  /* 危险玻璃底：错误提示、删除 hover 的弱背景。 */
+  --color-danger-soft: rgba(255, 214, 214, 0.12);
+  /* 危险边框：错误提示卡片的细边。 */
+  --color-danger-border: rgba(255, 214, 214, 0.22);
+
+  /* 极小圆角 8px：小标签、细小内嵌元素。 */
+  --radius-xs: 8px;
+  /* 小圆角 12px：小按钮、小输入框、紧凑列表元素。 */
+  --radius-sm: 12px;
+  /* 中圆角 16px：默认 Button 和普通控件。 */
+  --radius-md: 16px;
+  /* 大圆角 22px：大按钮、封面占位、列表封面。 */
+  --radius-lg: 22px;
+  /* 超大圆角 28px：列表行、设置块、小卡片。 */
+  --radius-xl: 28px;
+  /* 容器圆角 34px：主卡片、弹窗、推荐/收藏大卡。 */
+  --radius-2xl: 34px;
+  /* 胶囊圆角：导航、搜索框、图标按钮、进度条。 */
+  --radius-pill: 999px;
+
+  /* 外壳阴影：应用主窗口/大容器的深层投影。 */
+  --shadow-shell: 0 28px 80px rgba(0, 0, 0, 0.45);
+  /* 面板阴影：卡片、搜索浮层、按钮的常规投影。 */
+  --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.28);
+  /* 封面/播放器阴影：专辑封面、全屏面板等更重的层级。 */
+  --shadow-cover: 0 20px 40px rgba(0, 0, 0, 0.45);
+
+  /* 玻璃模糊强度：所有 backdrop-blur-app-panel 和播放器玻璃按钮使用。 */
+  --blur-panel: 18px;
+
+  /* 背景遮罩透明度：默认/自定义背景上叠加的黑色遮罩，白天/夜间主题会覆盖。 */
+  --background-overlay-opacity: 0.48;
+
+  /* 播放页控制底色：退出、右上角、底部播放控制按钮的透明玻璃背景。 */
+  --player-control-bg: rgba(7, 10, 16, 0.42);
+  /* 播放页控制 hover：按钮悬停和选中时更实一点的玻璃背景。 */
+  --player-control-bg-hover: rgba(7, 10, 16, 0.58);
+  /* 播放页控制文字/图标：固定白色，不跟随全局白天/夜间主题。 */
+  --player-control-text: #ffffff;
+  /* 播放页控制弱文字：时间、说明、次级按钮文字。 */
+  --player-control-muted: rgba(255, 255, 255, 0.66);
+  /* 播放页控制边框：覆盖封面背景时保证按钮边界可见。 */
+  --player-control-border: rgba(255, 255, 255, 0.18);
+  /* 播放页图标阴影：让白色图标在亮色封面上仍然清楚。 */
+  --player-control-icon-shadow: 0 1px 8px rgba(255, 255, 255, 0.34);
+  /* 播放页控制按钮阴影：统一玻璃按钮和主播放按钮的浮层深度。 */
+  --player-control-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+  --player-control-primary-shadow: 0 18px 44px rgba(0, 0, 0, 0.38);
+  --player-control-selected-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+  /* 播放页禁用按钮底色：不可点击状态的弱玻璃背景。 */
+  --player-control-disabled-bg: rgba(7, 10, 16, 0.18);
+  /* 播放页禁用按钮文字：不可点击状态的白色弱化。 */
+  --player-control-disabled-text: rgba(255, 255, 255, 0.45);
+  /* 播放页动作按钮底色：兼容旧类名，合并到透明玻璃按钮，不再使用白底。 */
+  --player-action-bg: var(--player-control-bg);
+  /* 播放页动作按钮 hover：兼容旧类名，合并到控制 hover。 */
+  --player-action-bg-hover: var(--player-control-bg-hover);
+  /* 播放页动作按钮文字：兼容旧类名，统一白色图标。 */
+  --player-action-text: var(--player-control-text);
+
+  /* 播放页侧边弹窗背景：播放列表、添加歌单、播放设置抽屉。 */
+  --player-panel-bg: rgba(7, 10, 16, 0.62);
+  /* 播放页弹窗内层表面：搜索框、设置块、列表项封面占位。 */
+  --player-panel-surface: rgba(255, 255, 255, 0.1);
+  /* 播放页弹窗内层 hover：列表项或设置项悬停。 */
+  --player-panel-surface-hover: rgba(255, 255, 255, 0.16);
+  /* 播放页弹窗选中边框：播放模式、设置选项、歌单选择的选中态。 */
+  --player-panel-selected-border: rgba(255, 255, 255, 0.5);
+  /* 播放页弹窗边框：抽屉、输入框、设置块的一般边界。 */
+  --player-panel-border: rgba(255, 255, 255, 0.16);
+  /* 播放页弹窗主文字：固定白色，不受全局主题影响。 */
+  --player-panel-text: #ffffff;
+  /* 播放页弹窗次级文字：说明、歌手名、placeholder。 */
+  --player-panel-muted: rgba(255, 255, 255, 0.62);
+
+  /* 全局弹窗遮罩：新建歌单等页面级 modal 背后的玻璃遮罩。 */
+  --modal-backdrop: rgba(7, 10, 16, 0.38);
+  /* 全局实心主按钮背景：搜索结果播放、确认添加、设置重置等非播放页主操作。 */
+  --control-solid-bg: var(--color-text);
+  /* 全局实心主按钮 hover：主操作按钮悬停。 */
+  --control-solid-bg-hover: var(--color-accent);
+  /* 全局实心主按钮文字：保证实心按钮前景和背景有反差。 */
+  --control-solid-text: var(--color-bg);
+}
+
+/* Tailwind v4 映射层：生成 bg-app-bg、text-app-muted、rounded-app-lg 等语义 class。 */
+@theme inline {
+  --color-app-bg: var(--color-bg);
+  --color-app-bg-soft: var(--color-bg-soft);
+  --color-app-sidebar: var(--color-sidebar);
+  --color-app-player: var(--color-player-bar);
+  --color-app-panel: var(--color-panel);
+  --color-app-panel-strong: var(--color-panel-strong);
+  --color-app-border: var(--color-border);
+  --color-app-border-strong: var(--color-border-strong);
+  --color-app-text: var(--color-text);
+  --color-app-muted: var(--color-text-muted);
+  --color-app-subtle: var(--color-text-subtle);
+  --color-app-accent: var(--color-accent);
+  --color-app-accent-soft: var(--color-accent-soft);
+  --color-app-accent-strong: var(--color-accent-strong);
+  --color-app-success: var(--color-success);
+  --color-app-success-soft: var(--color-success-soft);
+  --color-app-success-border: var(--color-success-border);
+  --color-app-warning: var(--color-warning);
+  --color-app-warning-soft: var(--color-warning-soft);
+  --color-app-warning-border: var(--color-warning-border);
+  --color-app-danger: var(--color-danger);
+  --color-app-danger-soft: var(--color-danger-soft);
+  --color-app-danger-border: var(--color-danger-border);
+  --color-player-control-bg: var(--player-control-bg);
+  --color-player-control-bg-hover: var(--player-control-bg-hover);
+  --color-player-control-text: var(--player-control-text);
+  --color-player-control-muted: var(--player-control-muted);
+  --color-player-control-border: var(--player-control-border);
+  --color-player-control-disabled-bg: var(--player-control-disabled-bg);
+  --color-player-control-disabled-text: var(--player-control-disabled-text);
+  --color-player-action-bg: var(--player-action-bg);
+  --color-player-action-bg-hover: var(--player-action-bg-hover);
+  --color-player-action-text: var(--player-action-text);
+  --color-player-panel-bg: var(--player-panel-bg);
+  --color-player-panel-surface: var(--player-panel-surface);
+  --color-player-panel-surface-hover: var(--player-panel-surface-hover);
+  --color-player-panel-selected-border: var(--player-panel-selected-border);
+  --color-player-panel-border: var(--player-panel-border);
+  --color-player-panel-text: var(--player-panel-text);
+  --color-player-panel-muted: var(--player-panel-muted);
+  --color-app-modal-backdrop: var(--modal-backdrop);
+  --color-control-solid-bg: var(--control-solid-bg);
+  --color-control-solid-bg-hover: var(--control-solid-bg-hover);
+  --color-control-solid-text: var(--control-solid-text);
+
+  --radius-app-xs: var(--radius-xs);
+  --radius-app-sm: var(--radius-sm);
+  --radius-app-md: var(--radius-md);
+  --radius-app-lg: var(--radius-lg);
+  --radius-app-xl: var(--radius-xl);
+  --radius-app-2xl: var(--radius-2xl);
+  --radius-app-pill: var(--radius-pill);
+
+  --shadow-app-shell: var(--shadow-shell);
+  --shadow-app-panel: var(--shadow-panel);
+  --shadow-app-cover: var(--shadow-cover);
+  --shadow-player-control: var(--player-control-shadow);
+  --shadow-player-control-primary: var(--player-control-primary-shadow);
+  --shadow-player-control-selected: var(--player-control-selected-shadow);
+
+  --blur-app-panel: var(--blur-panel);
+}
+
+html {
+  background: var(--color-bg);
+}
