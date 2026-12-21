@@ -42,6 +42,14 @@ const qrUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAsUAAAAASUVORK5CYII=";
 const accountRoutes = /\/api\/v1\/(?:auth\/attempts|session)(?:\/|$)/;
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v1/favorites", async (route) => {
+    expect(route.request().headers()["x-account-id"]).toBeTruthy();
+    expect(route.request().headers()["x-session-revision"]).toBeTruthy();
+    await route.fulfill({ json: { trackIds: [] } });
+  });
+});
+
 function attempt(
   id: string,
   status: AuthAttempt["status"],

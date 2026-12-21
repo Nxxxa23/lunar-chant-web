@@ -30,7 +30,7 @@ export interface InternalRequestOptions extends RequestInit {
   json?: unknown;
 }
 
-type ActiveAccount = AccountContext & {
+export type ActiveAccount = AccountContext & {
   sessionToken: string;
   session: SessionView;
   requestId?: string;

@@ -2,10 +2,14 @@ import "server-only";
 
 import type { AccountLibrary, Playlist, Track } from "@/shared/contracts";
 import { normalizeProviderTrackKey, trackId } from "@/shared/lib/trackContract";
-import { internalRequest, requireActiveAccount } from "./client";
+import {
+  internalRequest,
+  requireActiveAccount,
+  type ActiveAccount,
+} from "./client";
 import { accountResponse, asRecord, invalidRequest, jsonObject } from "./http";
 
-function checkedPlaylistId(id: string): string {
+export function checkedPlaylistId(id: string): string {
   if (
     !/^[1-9][0-9]{0,18}$/.test(id) ||
     BigInt(id) > BigInt("9223372036854775807")
@@ -14,7 +18,7 @@ function checkedPlaylistId(id: string): string {
   return id;
 }
 
-function checkedTrack(id: string, value: unknown): Track {
+export function checkedTrack(id: string, value: unknown): Track {
   const track = asRecord(value);
   const providerData = asRecord(track?.providerData);
   if (
@@ -67,21 +71,50 @@ function checkedTrack(id: string, value: unknown): Track {
   };
 }
 
+export function checkedTrackId(id: string): string {
+  const match = /^(netease|kugou|qq):([A-Za-z0-9_-]{1,1020})$/.exec(id);
+  if (!match) throw invalidRequest();
+  const provider = match[1] as Track["provider"];
+  let key: string;
+  try {
+    key = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      Buffer.from(match[2], "base64url"),
+    );
+  } catch {
+    throw invalidRequest();
+  }
+  if (
+    !key ||
+    key.length > 255 ||
+    normalizeProviderTrackKey(provider, key) !== key ||
+    (provider === "netease" && !/^[0-9]+$/.test(key)) ||
+    trackId(provider, key) !== id
+  )
+    throw invalidRequest();
+  return id;
+}
+
+export function scopedLibraryRequest<T>(
+  auth: ActiveAccount,
+  path: string,
+  json?: unknown,
+) {
+  return internalRequest<T>(path, {
+    method: json === undefined ? "GET" : "PUT",
+    account: auth,
+    sessionToken: auth.sessionToken,
+    requestId: auth.requestId,
+    json,
+  });
+}
+
 async function libraryRequest<T>(
   request: Request,
   path: string,
   json?: unknown,
 ) {
   const auth = await requireActiveAccount(request);
-  return Response.json(
-    await internalRequest<T>(path, {
-      method: json === undefined ? "GET" : "PUT",
-      account: auth,
-      sessionToken: auth.sessionToken,
-      requestId: auth.requestId,
-      json,
-    }),
-  );
+  return Response.json(await scopedLibraryRequest<T>(auth, path, json));
 }
 
 export function getPlaylists(request: Request) {

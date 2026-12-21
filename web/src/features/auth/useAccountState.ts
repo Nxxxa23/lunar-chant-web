@@ -36,20 +36,38 @@ const guestSession: SessionView = { activeAccount: null, accounts: [], revision:
 export function createAccountStore() {
   return createStore<AccountState>((set, get) => {
     let refresh: Promise<void> | undefined
+    let queuedRefresh: Promise<void> | undefined
     let transition: Promise<void> | undefined
 
-    function publishSession(session: SessionView) {
-      // A10 adds the account data reads before this single Store update.
+    function sameAccountScope(left: SessionView, right: SessionView) {
+      return left.revision === right.revision && left.activeAccount?.id === right.activeAccount?.id
+    }
+
+    async function readFavoriteTrackIds(session: SessionView) {
+      if (!session.activeAccount) return []
+      const result = await requestJson<{ trackIds: string[] }>('/favorites', {
+        ...sessionOptions(session), cache: 'no-store',
+      })
+      return result.trackIds
+    }
+
+    function publishSession(session: SessionView, favoriteTrackIds: string[]) {
       set((previous) => {
-        const sameScope = previous.session.revision === session.revision &&
-          previous.session.activeAccount?.id === session.activeAccount?.id
+        const sameScope = sameAccountScope(previous.session, session)
+        const sameFavorites = sameScope && previous.favoriteTrackIds.length === favoriteTrackIds.length &&
+          favoriteTrackIds.every((id, index) => previous.favoriteTrackIds[index] === id)
         return {
           session,
           isHydrated: true,
           hydrationError: null,
-          ...(sameScope ? {} : { playerData: null, favoriteTrackIds: [] }),
+          favoriteTrackIds: sameFavorites ? previous.favoriteTrackIds : favoriteTrackIds,
+          ...(sameScope ? {} : { playerData: null }),
         }
       })
+    }
+
+    async function hydrateAccount(session: SessionView) {
+      publishSession(session, await readFavoriteTrackIds(session))
     }
 
     function recordHydrationError(error: unknown) {
@@ -61,19 +79,54 @@ export function createAccountStore() {
 
     function refreshAccount() {
       if (transition) return transition
-      if (refresh) return refresh
+      if (refresh) {
+        if (!get().isHydrated) return refresh
+        // A mutation can finish while an earlier favorites read is in flight.
+        if (!queuedRefresh) {
+          const next = () => {
+            if (queuedRefresh !== queued) return
+            queuedRefresh = undefined
+            return refreshAccount()
+          }
+          const queued: Promise<void> = refresh.then(next, next)
+          queuedRefresh = queued
+        }
+        return queuedRefresh
+      }
       set({ hydrationError: null })
-      const task = readSession().then((session) => {
-        if (refresh === task) publishSession(session)
+      const task = readSession().then(async (session) => {
+        if (refresh !== task) return
+        if (get().isHydrated && !sameAccountScope(get().session, session)) {
+          set({ isHydrated: false, isSwitching: true })
+        }
+        const favoriteTrackIds = await readFavoriteTrackIds(session)
+        if (refresh === task) publishSession(session, favoriteTrackIds)
       }).catch((error: unknown) => {
         if (refresh !== task) return
         if (!get().isHydrated) recordHydrationError(error)
         throw error
       }).finally(() => {
-        if (refresh === task) refresh = undefined
+        if (refresh === task) {
+          refresh = undefined
+          if (get().isSwitching) set({ isSwitching: false })
+        }
       })
       refresh = task
       return task
+    }
+
+    function startTransition() {
+      refresh = undefined
+      queuedRefresh = undefined
+      set({ isSwitching: true })
+    }
+
+    function trackTransition(task: Promise<void>) {
+      transition = task.finally(() => {
+        transition = undefined
+        set({ isSwitching: false })
+      })
+      return transition
     }
 
     function changeSession(run: (session: SessionView) => Promise<SessionView>) {
@@ -81,21 +134,21 @@ export function createAccountStore() {
         return Promise.reject(new Error('账号正在切换，请稍后重试。'))
       }
       const { session } = get()
-      refresh = undefined
-      set({ isSwitching: true })
-      transition = run(session).then(publishSession).catch(async (error: unknown) => {
+      startTransition()
+      let changed = false
+      return trackTransition(run(session).then((current) => {
+        changed = true
+        return hydrateAccount(current)
+      }).catch(async (error: unknown) => {
         // A lost response can follow a successful write. Read the current session before reopening writes.
         try {
-          publishSession(await readSession())
+          await hydrateAccount(await readSession())
+          if (changed) return
         } catch (readError) {
           recordHydrationError(readError)
         }
         throw error
-      }).finally(() => {
-        transition = undefined
-        set({ isSwitching: false })
-      })
-      return transition
+      }))
     }
 
     return {
@@ -125,8 +178,8 @@ export function createAccountStore() {
       },
       acceptLogin(session) {
         if (transition) return
-        refresh = undefined
-        publishSession(session)
+        startTransition()
+        void trackTransition(hydrateAccount(session).catch(recordHydrationError))
       },
     }
   })
