@@ -87,24 +87,24 @@ test("signed-in account can search and close and reopen the result panel", async
   const context = await browser.newContext({ storageState, baseURL });
   try {
     const page = await context.newPage();
+    const accountReady = page.waitForRequest((request) =>
+      request.url().includes("/api/v1/music/recommendations"),
+    );
     await page.goto("/");
-    const search = page.getByRole("searchbox", { name: "搜索音乐" });
+    await accountReady;
+    const banner = page.getByRole("banner");
+    const search = banner.getByRole("searchbox", { name: "搜索音乐" });
+    const playResult = banner.getByRole("button", { name: "播放歌曲" }).first();
     const response = page.waitForResponse((result) =>
       result.url().includes("/api/v1/music/search?"),
     );
     await search.fill(process.env.PLAYWRIGHT_SEARCH_QUERY ?? "音乐");
     expect((await response).ok()).toBe(true);
-    await expect(
-      page.getByRole("button", { name: "播放歌曲" }).first(),
-    ).toBeVisible();
+    await expect(playResult).toBeVisible();
     await page.getByRole("heading", { name: "LunarChant" }).click();
-    await expect(
-      page.getByRole("button", { name: "播放歌曲" }).first(),
-    ).toHaveCount(0);
+    await expect(playResult).toHaveCount(0);
     await search.focus();
-    await expect(
-      page.getByRole("button", { name: "播放歌曲" }).first(),
-    ).toBeVisible();
+    await expect(playResult).toBeVisible();
   } finally {
     await context.close();
   }
