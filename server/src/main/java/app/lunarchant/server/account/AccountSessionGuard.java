@@ -36,6 +36,11 @@ public class AccountSessionGuard {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
+  public String lockAccountData(long accountId, boolean write) {
+    return repository.lockAccountData(accountId, write);
+  }
+
+  @Transactional(propagation = Propagation.MANDATORY)
   public SessionRow lockSessionForManagement(SessionHeaders headers) {
     return requireMatchingSession(headers, true);
   }

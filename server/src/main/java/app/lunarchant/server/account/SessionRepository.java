@@ -20,6 +20,15 @@ class SessionRepository {
     this.jdbc = jdbc;
   }
 
+  String lockAccountData(long accountId, boolean write) {
+    // Sessions belong to individual browsers, while library and history data are shared by account.
+    String hints = write ? "XLOCK, HOLDLOCK, ROWLOCK" : "HOLDLOCK, ROWLOCK";
+    return jdbc.queryForObject(
+        "SELECT provider FROM lunarchant.music_account WITH (" + hints + ") WHERE id = ?",
+        String.class,
+        accountId);
+  }
+
   Optional<SessionRow> findSession(byte[] tokenHash, boolean lock) {
     // Keep the session/key-range lock until the caller's write transaction commits.
     String table =

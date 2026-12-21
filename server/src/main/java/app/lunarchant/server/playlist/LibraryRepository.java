@@ -36,15 +36,6 @@ class LibraryRepository {
     this.tracks = tracks;
   }
 
-  String lockAccount(long accountId, boolean write) {
-    // Session locks only serialize requests from the same browser. Cloud data is shared by account.
-    String hints = write ? "XLOCK, HOLDLOCK, ROWLOCK" : "HOLDLOCK, ROWLOCK";
-    return jdbc.queryForObject(
-        "SELECT provider FROM lunarchant.music_account WITH (" + hints + ") WHERE id = ?",
-        String.class,
-        accountId);
-  }
-
   List<Playlist> playlists(long accountId, Long playlistId) {
     String filter = playlistId == null ? "" : " AND p.id = ?";
     return jdbc.query(

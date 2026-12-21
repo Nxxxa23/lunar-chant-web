@@ -243,7 +243,7 @@ class LibraryService {
     T result =
         transactions.execute(
             status -> {
-              repository.lockAccount(accountId, false);
+              guard.lockAccountData(accountId, false);
               return query.apply(accountId);
             });
     guard.requireActiveAccount(headers);
@@ -257,7 +257,7 @@ class LibraryService {
             transactions.execute(
                 status -> {
                   long accountId = guard.lockActiveAccountForWrite(headers).accountId();
-                  String provider = repository.lockAccount(accountId, true);
+                  String provider = guard.lockAccountData(accountId, true);
                   return operation.apply(
                       new Scope(accountId, provider),
                       LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS));

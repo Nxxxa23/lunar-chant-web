@@ -26,6 +26,7 @@ public final class SqlServerTestSchema {
                 .replace(" COLLATE Latin1_General_100_BIN2", "")
                 .replace(" UNIQUE NONCLUSTERED", " UNIQUE")
                 .replaceAll("CONSTRAINT DF_\\w+ DEFAULT", "DEFAULT")
+                .replaceAll("\\s+INCLUDE \\([^)]*\\)", "")
                 .replace("SYSUTCDATETIME()", "CURRENT_TIMESTAMP");
         ScriptUtils.executeSqlScript(
             connection, new ByteArrayResource(sql.getBytes(StandardCharsets.UTF_8)));
