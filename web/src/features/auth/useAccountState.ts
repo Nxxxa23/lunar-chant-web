@@ -4,8 +4,10 @@ import { useEffect } from 'react'
 import { createStore, useStore } from 'zustand'
 import { requestJson } from '@/shared/api/browser'
 import type {
-  PlaybackStateData, Playlist, SessionView, SettingsData, Track, UiStateData, Versioned,
+  AccountContext, PlaybackStateData, Playlist, SessionView, SettingsData, Track, UiStateData, Versioned,
 } from '@/shared/contracts'
+import { readFavoriteTrackIds } from '@/features/favorites/remoteFavoriteApi'
+import { readPlaylistData, type PlaylistData } from '@/features/favorites/playlistStore'
 import { readSession, sessionOptions } from './authApi'
 import { authErrorMessage } from './loginSessionUtils'
 
@@ -23,7 +25,11 @@ type AccountState = {
   isSwitching: boolean
   hydrationError: string | null
   favoriteTrackIds: string[]
+  playlistData: PlaylistData | null
   playerData: PlayerData | null
+  publishPlaylistChange: (
+    account: AccountContext, update: (playlists: Playlist[]) => Playlist[], favoriteTrackIds?: string[],
+  ) => void
   refreshAccount: () => Promise<void>
   switchAccount: (id: string) => Promise<void>
   removeAccount: (id: string) => Promise<void>
@@ -33,27 +39,42 @@ type AccountState = {
 
 const guestSession: SessionView = { activeAccount: null, accounts: [], revision: 0 }
 
+function matchesActiveAccount(state: AccountState, account: AccountContext) {
+  return state.isHydrated && !state.isSwitching &&
+    state.session.activeAccount?.id === account.accountId && state.session.revision === account.revision
+}
+
 export function createAccountStore() {
   return createStore<AccountState>((set, get) => {
     let refresh: Promise<void> | undefined
     let queuedRefresh: Promise<void> | undefined
     let transition: Promise<void> | undefined
+    let playlistChange = 0
 
     function sameAccountScope(left: SessionView, right: SessionView) {
       return left.revision === right.revision && left.activeAccount?.id === right.activeAccount?.id
     }
 
-    async function readFavoriteTrackIds(session: SessionView) {
-      if (!session.activeAccount) return []
-      const result = await requestJson<{ trackIds: string[] }>('/favorites', {
-        ...sessionOptions(session), cache: 'no-store',
-      })
-      return result.trackIds
+    async function readAccountData(session: SessionView) {
+      if (!session.activeAccount) return { favoriteTrackIds: [], playlistData: null }
+      const account = { accountId: session.activeAccount.id, revision: session.revision }
+      const [favoriteTrackIds, playlistData] = await Promise.all([
+        readFavoriteTrackIds(account),
+        readPlaylistData(account),
+      ])
+      return { favoriteTrackIds, playlistData }
     }
 
-    function publishSession(session: SessionView, favoriteTrackIds: string[]) {
+    function publishSession(
+      session: SessionView,
+      data: Awaited<ReturnType<typeof readAccountData>>,
+      readVersion = playlistChange,
+    ) {
       set((previous) => {
         const sameScope = sameAccountScope(previous.session, session)
+        // 若读请求期间收到了写入结果，保留已确认的快照，下一次刷新再读。
+        const keepReadback = sameScope && readVersion !== playlistChange
+        const favoriteTrackIds = keepReadback ? previous.favoriteTrackIds : data.favoriteTrackIds
         const sameFavorites = sameScope && previous.favoriteTrackIds.length === favoriteTrackIds.length &&
           favoriteTrackIds.every((id, index) => previous.favoriteTrackIds[index] === id)
         return {
@@ -61,13 +82,14 @@ export function createAccountStore() {
           isHydrated: true,
           hydrationError: null,
           favoriteTrackIds: sameFavorites ? previous.favoriteTrackIds : favoriteTrackIds,
+          playlistData: keepReadback ? previous.playlistData : data.playlistData,
           ...(sameScope ? {} : { playerData: null }),
         }
       })
     }
 
     async function hydrateAccount(session: SessionView) {
-      publishSession(session, await readFavoriteTrackIds(session))
+      publishSession(session, await readAccountData(session))
     }
 
     function recordHydrationError(error: unknown) {
@@ -81,7 +103,7 @@ export function createAccountStore() {
       if (transition) return transition
       if (refresh) {
         if (!get().isHydrated) return refresh
-        // A mutation can finish while an earlier favorites read is in flight.
+        // A mutation can finish while an earlier account data read is in flight.
         if (!queuedRefresh) {
           const next = () => {
             if (queuedRefresh !== queued) return
@@ -99,8 +121,9 @@ export function createAccountStore() {
         if (get().isHydrated && !sameAccountScope(get().session, session)) {
           set({ isHydrated: false, isSwitching: true })
         }
-        const favoriteTrackIds = await readFavoriteTrackIds(session)
-        if (refresh === task) publishSession(session, favoriteTrackIds)
+        const readVersion = playlistChange
+        const data = await readAccountData(session)
+        if (refresh === task) publishSession(session, data, readVersion)
       }).catch((error: unknown) => {
         if (refresh !== task) return
         if (!get().isHydrated) recordHydrationError(error)
@@ -157,7 +180,17 @@ export function createAccountStore() {
       isSwitching: false,
       hydrationError: null,
       playerData: null,
+      playlistData: null,
       favoriteTrackIds: [],
+      publishPlaylistChange(account, update, favoriteTrackIds) {
+        const state = get()
+        if (!matchesActiveAccount(state, account) || !state.playlistData) return
+        playlistChange++
+        set({
+          playlistData: { ...state.playlistData, playlists: update(state.playlistData.playlists) },
+          favoriteTrackIds: favoriteTrackIds ?? state.favoriteTrackIds,
+        })
+      },
       refreshAccount,
       switchAccount(id) {
         if (get().session.activeAccount?.id === id) return Promise.resolve()
@@ -186,6 +219,10 @@ export function createAccountStore() {
 }
 
 const accountStore = createAccountStore()
+
+export function isCurrentAccount(account: AccountContext) {
+  return matchesActiveAccount(accountStore.getState(), account)
+}
 
 export function useAccountState() {
   return useStore(accountStore)

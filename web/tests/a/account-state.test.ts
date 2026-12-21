@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AccountSummary, SessionView } from "@/shared/contracts";
+import type { AccountSummary, Playlist, SessionView } from "@/shared/contracts";
 import { createAccountStore } from "@/features/auth/useAccountState";
 
 const kugou: AccountSummary = {
@@ -33,6 +33,37 @@ const switched: SessionView = {
   revision: 3,
 };
 
+function fixturePlaylist(account: AccountSummary): Playlist {
+  return {
+    id: account.id,
+    provider: account.provider,
+    providerPlaylistId: "platform-list",
+    providerOwnerUserId: account.providerUserId,
+    globalCollectionId: null,
+    title: account.nickname,
+    description: "",
+    coverUrl: null,
+    members: [],
+    syncedAt: "2026-12-21T00:00:00Z",
+  };
+}
+
+function readPlaylistDataFixture(path: string, init: RequestInit) {
+  if (!["/api/v1/playlists", "/api/v1/me/library"].includes(path)) return;
+  const headers = new Headers(init.headers);
+  const accountId = headers.get("X-Account-Id");
+  assert.ok(accountId === kugou.id || accountId === netease.id);
+  assert.equal(
+    headers.get("X-Session-Revision"),
+    accountId === kugou.id ? "1" : "3",
+  );
+  return Response.json({
+    items: path.endsWith("/playlists")
+      ? [fixturePlaylist(accountId === kugou.id ? kugou : netease)]
+      : [],
+  });
+}
+
 test("session transitions ignore an old refresh and switch from an empty active account", async (t) => {
   const store = createAccountStore();
   let resolveOldRefresh!: (response: Response) => void;
@@ -49,6 +80,8 @@ test("session transitions ignore an old refresh and switch from an empty active 
     globalThis,
     "fetch",
     async (path: string, init: RequestInit) => {
+      const playlistData = readPlaylistDataFixture(path, init);
+      if (playlistData) return playlistData;
       const headers = new Headers(init.headers);
       if (path === "/api/v1/favorites") {
         const accountId = headers.get("X-Account-Id");
@@ -106,9 +139,13 @@ test("session transitions ignore an old refresh and switch from an empty active 
   await stale;
   assert.deepEqual(store.getState().session, removed);
   assert.deepEqual(store.getState().favoriteTrackIds, []);
+  assert.equal(store.getState().playlistData, null);
   await switchAccount(netease.id);
   assert.deepEqual(store.getState().session, switched);
   assert.deepEqual(store.getState().favoriteTrackIds, ["netease:MQ"]);
+  assert.deepEqual(store.getState().playlistData?.playlists, [
+    fixturePlaylist(netease),
+  ]);
   assert.equal(store.getState().isSwitching, false);
   await logout();
   assert.deepEqual(store.getState().session, {
@@ -121,12 +158,18 @@ test("session transitions ignore an old refresh and switch from an empty active 
 test("a failed initialization can retry and ordinary refresh keeps same-scope data", async (t) => {
   const store = createAccountStore();
   let reads = 0;
-  t.mock.method(globalThis, "fetch", async (path: string) => {
-    if (path === "/api/v1/favorites")
-      return Response.json({ trackIds: ["kugou:AA"] });
-    if (++reads === 1) throw new TypeError("Network request failed");
-    return Response.json(first);
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      const playlistData = readPlaylistDataFixture(path, init);
+      if (playlistData) return playlistData;
+      if (path === "/api/v1/favorites")
+        return Response.json({ trackIds: ["kugou:AA"] });
+      if (++reads === 1) throw new TypeError("Network request failed");
+      return Response.json(first);
+    },
+  );
 
   const { refreshAccount } = store.getState();
   await assert.rejects(refreshAccount());
@@ -152,16 +195,24 @@ test("a refresh requested after a favorite write reads again if an earlier respo
     startedRead = resolve;
   });
   let favoriteReads = 0;
-  t.mock.method(globalThis, "fetch", async (path: string) => {
-    if (path === "/api/v1/session") return Response.json(first);
-    assert.equal(path, "/api/v1/favorites");
-    favoriteReads++;
-    if (favoriteReads === 2) {
-      startedRead();
-      return pending;
-    }
-    return Response.json({ trackIds: favoriteReads === 1 ? [] : ["kugou:AA"] });
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      const playlistData = readPlaylistDataFixture(path, init);
+      if (playlistData) return playlistData;
+      if (path === "/api/v1/session") return Response.json(first);
+      assert.equal(path, "/api/v1/favorites");
+      favoriteReads++;
+      if (favoriteReads === 2) {
+        startedRead();
+        return pending;
+      }
+      return Response.json({
+        trackIds: favoriteReads === 1 ? [] : ["kugou:AA"],
+      });
+    },
+  );
 
   const { refreshAccount } = store.getState();
   await refreshAccount();
@@ -192,6 +243,8 @@ test("an old favorites response cannot populate the newly selected account", asy
       if (path === "/api/v1/session") return Response.json(first);
       if (path === "/api/v1/session/active-account")
         return Response.json(switched);
+      const playlistData = readPlaylistDataFixture(path, init);
+      if (playlistData) return playlistData;
       assert.equal(path, "/api/v1/favorites");
       const headers = new Headers(init.headers);
       if (headers.get("X-Account-Id") === netease.id) {
@@ -215,4 +268,48 @@ test("an old favorites response cannot populate the newly selected account", asy
   await earlier;
   assert.deepEqual(store.getState().session, switched);
   assert.deepEqual(store.getState().favoriteTrackIds, ["netease:MQ"]);
+  assert.deepEqual(store.getState().playlistData?.playlists, [
+    fixturePlaylist(netease),
+  ]);
+});
+
+test("a confirmed playlist write stays visible when an earlier refresh finishes", async (t) => {
+  const store = createAccountStore();
+  let finishRead!: (response: Response) => void;
+  let startRead!: () => void;
+  const pending = new Promise<Response>((resolve) => {
+    finishRead = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    startRead = resolve;
+  });
+  let playlistReads = 0;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      if (path === "/api/v1/session") return Response.json(first);
+      if (path === "/api/v1/favorites") return Response.json({ trackIds: [] });
+      if (path === "/api/v1/playlists" && ++playlistReads === 2) {
+        startRead();
+        return pending;
+      }
+      return readPlaylistDataFixture(path, init);
+    },
+  );
+
+  const { refreshAccount, publishPlaylistChange } = store.getState();
+  await refreshAccount();
+  const earlier = refreshAccount();
+  await started;
+  const newPlaylist = { ...fixturePlaylist(kugou), id: "new" };
+  publishPlaylistChange(
+    { accountId: kugou.id, revision: 1 },
+    () => [newPlaylist],
+    ["kugou:AA"],
+  );
+  finishRead(Response.json({ items: [fixturePlaylist(kugou)] }));
+  await earlier;
+  assert.deepEqual(store.getState().playlistData?.playlists, [newPlaylist]);
+  assert.deepEqual(store.getState().favoriteTrackIds, ["kugou:AA"]);
 });
