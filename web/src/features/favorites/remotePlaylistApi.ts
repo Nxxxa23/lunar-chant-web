@@ -3,12 +3,12 @@ import type { AccountContext, AccountLibrary, Playlist, PlaylistItemResult, Trac
 
 type PlaylistList = { items: Playlist[] }
 
-export function readPlaylists(account: AccountContext) {
-  return requestJson<PlaylistList>('/playlists', { account, cache: 'no-store' })
+export function readPlaylists(account: AccountContext, signal?: AbortSignal) {
+  return requestJson<PlaylistList>('/playlists', { account, signal, cache: 'no-store' })
 }
 
-export function readAccountLibrary(account: AccountContext) {
-  return requestJson<AccountLibrary>('/me/library', { account, cache: 'no-store' })
+export function readAccountLibrary(account: AccountContext, signal?: AbortSignal) {
+  return requestJson<AccountLibrary>('/me/library', { account, signal, cache: 'no-store' })
 }
 
 export function importCurrentProviderPlaylists(account: AccountContext) {

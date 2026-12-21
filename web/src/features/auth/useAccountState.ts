@@ -4,17 +4,20 @@ import { useEffect } from 'react'
 import { createStore, useStore } from 'zustand'
 import { requestJson } from '@/shared/api/browser'
 import type {
-  AccountContext, PlaybackStateData, Playlist, SessionView, SettingsData, Track, UiStateData, Versioned,
+  AccountContext, HistorySummary, PlaybackStateData, Playlist, SessionView, SettingsData, Track, UiStateData, Versioned,
 } from '@/shared/contracts'
 import { readFavoriteTrackIds } from '@/features/favorites/remoteFavoriteApi'
 import { readPlaylistData, type PlaylistData } from '@/features/favorites/playlistStore'
+import { readHistorySummary, readRecentHistory, type HistoryItem } from '@/features/music/historyApi'
+import { readAccountProfile, type AccountProfile } from '@/features/profile/profileApi'
+import { readSettings, readUiState } from './accountPreferenceApi'
 import { readSession, sessionOptions } from './authApi'
 import { authErrorMessage } from './loginSessionUtils'
 
-type PlayerData = {
+type Preferences = { settings: Versioned<SettingsData>; uiState: Versioned<UiStateData> }
+
+type PlayerData = Preferences & {
   playback: Versioned<PlaybackStateData>
-  settings: Versioned<SettingsData>
-  uiState: Versioned<UiStateData>
   library: Track[]
   playlists: Playlist[]
 }
@@ -27,9 +30,15 @@ type AccountState = {
   favoriteTrackIds: string[]
   playlistData: PlaylistData | null
   playerData: PlayerData | null
+  profile: AccountProfile | null
+  listeningHistory: { recent: HistoryItem[]; summary: HistorySummary } | null
+  generation: AbortSignal
   publishPlaylistChange: (
     account: AccountContext, update: (playlists: Playlist[]) => Playlist[], favoriteTrackIds?: string[],
   ) => void
+  publishProfile: (account: AccountContext, profile: AccountProfile) => void
+  publishPreference: <K extends keyof Preferences>(account: AccountContext, key: K, value: Preferences[K]) => void
+  publishHistory: (account: AccountContext, history: NonNullable<AccountState['listeningHistory']>) => void
   refreshAccount: () => Promise<void>
   switchAccount: (id: string) => Promise<void>
   removeAccount: (id: string) => Promise<void>
@@ -38,62 +47,97 @@ type AccountState = {
 }
 
 const guestSession: SessionView = { activeAccount: null, accounts: [], revision: 0 }
+const emptyAccountData = {
+  favoriteTrackIds: [] as string[], playlistData: null, playerData: null, profile: null, listeningHistory: null,
+}
 
 function matchesActiveAccount(state: AccountState, account: AccountContext) {
-  return state.isHydrated && !state.isSwitching &&
+  return state.isHydrated && !state.isSwitching && !state.generation.aborted &&
     state.session.activeAccount?.id === account.accountId && state.session.revision === account.revision
+}
+
+async function readAccountData(session: SessionView, signal: AbortSignal) {
+  if (!session.activeAccount) return emptyAccountData
+  const account = { accountId: session.activeAccount.id, revision: session.revision }
+  const [favoriteTrackIds, playlistData, recent, summary, playback, profile, settings, uiState] = await Promise.all([
+    readFavoriteTrackIds(account, signal),
+    readPlaylistData(account, signal),
+    readRecentHistory(account, signal),
+    readHistorySummary(account, signal),
+    requestJson<Versioned<PlaybackStateData>>('/me/playback-state', { account, signal, cache: 'no-store' }),
+    readAccountProfile(account, signal),
+    readSettings(account, signal),
+    readUiState(account, signal),
+  ])
+  return {
+    favoriteTrackIds, playlistData, profile, listeningHistory: { recent, summary },
+    playerData: { ...playlistData, playback, settings, uiState },
+  }
+}
+
+function sameAccountScope(left: SessionView, right: SessionView) {
+  return left.revision === right.revision && left.activeAccount?.id === right.activeAccount?.id
+}
+
+function newest<T>(local: Versioned<T>, remote: Versioned<T>) {
+  return local.version >= remote.version ? local : remote
 }
 
 export function createAccountStore() {
   return createStore<AccountState>((set, get) => {
     let refresh: Promise<void> | undefined
+    let refreshController: AbortController | undefined
     let queuedRefresh: Promise<void> | undefined
     let transition: Promise<void> | undefined
+    let generation = new AbortController()
     let playlistChange = 0
+    let profileChange = 0
+    let historyChange = 0
 
-    function sameAccountScope(left: SessionView, right: SessionView) {
-      return left.revision === right.revision && left.activeAccount?.id === right.activeAccount?.id
+    function invalidateGeneration() {
+      generation.abort()
+      generation = new AbortController()
     }
 
-    async function readAccountData(session: SessionView) {
-      if (!session.activeAccount) return { favoriteTrackIds: [], playlistData: null }
-      const account = { accountId: session.activeAccount.id, revision: session.revision }
-      const [favoriteTrackIds, playlistData] = await Promise.all([
-        readFavoriteTrackIds(account),
-        readPlaylistData(account),
-      ])
-      return { favoriteTrackIds, playlistData }
-    }
-
-    function publishSession(
-      session: SessionView,
-      data: Awaited<ReturnType<typeof readAccountData>>,
-      readVersion = playlistChange,
-    ) {
+    async function hydrateAccount(session: SessionView, signal: AbortSignal) {
+      const readPlaylistVersion = playlistChange
+      const readProfileVersion = profileChange
+      const readHistoryVersion = historyChange
+      const data = await readAccountData(session, signal)
+      if (signal.aborted) return
       set((previous) => {
         const sameScope = sameAccountScope(previous.session, session)
-        // 若读请求期间收到了写入结果，保留已确认的快照，下一次刷新再读。
-        const keepReadback = sameScope && readVersion !== playlistChange
-        const favoriteTrackIds = keepReadback ? previous.favoriteTrackIds : data.favoriteTrackIds
-        const sameFavorites = sameScope && previous.favoriteTrackIds.length === favoriteTrackIds.length &&
-          favoriteTrackIds.every((id, index) => previous.favoriteTrackIds[index] === id)
+        const keepReadback = sameScope && readPlaylistVersion !== playlistChange
+        const ids = keepReadback ? previous.favoriteTrackIds : data.favoriteTrackIds
+        const sameFavorites = sameScope && previous.favoriteTrackIds.length === ids.length &&
+          ids.every((id, index) => previous.favoriteTrackIds[index] === id)
+        const playlistData = keepReadback ? previous.playlistData : data.playlistData
+        let playerData = data.playerData
+        if (playerData && previous.playerData && sameScope) {
+          playerData = {
+            ...playerData,
+            ...playlistData,
+            playback: previous.generation === generation.signal ? previous.playerData.playback : playerData.playback,
+            settings: newest(previous.playerData.settings, playerData.settings),
+            uiState: newest(previous.playerData.uiState, playerData.uiState),
+          }
+        }
         return {
-          session,
-          isHydrated: true,
-          hydrationError: null,
-          favoriteTrackIds: sameFavorites ? previous.favoriteTrackIds : favoriteTrackIds,
-          playlistData: keepReadback ? previous.playlistData : data.playlistData,
-          ...(sameScope ? {} : { playerData: null }),
+          ...data, session, playlistData, playerData, isHydrated: true, hydrationError: null,
+          generation: generation.signal,
+          favoriteTrackIds: sameFavorites ? previous.favoriteTrackIds : ids,
+          profile: sameScope && readProfileVersion !== profileChange ? previous.profile : data.profile,
+          listeningHistory: sameScope && readHistoryVersion !== historyChange ? previous.listeningHistory : data.listeningHistory,
         }
       })
     }
 
-    async function hydrateAccount(session: SessionView) {
-      publishSession(session, await readAccountData(session))
-    }
-
     function recordHydrationError(error: unknown) {
+      invalidateGeneration()
       set({
+        ...emptyAccountData,
+        session: guestSession,
+        generation: generation.signal,
         isHydrated: false,
         hydrationError: authErrorMessage(error, '登录状态加载失败，请重试。'),
       })
@@ -103,7 +147,7 @@ export function createAccountStore() {
       if (transition) return transition
       if (refresh) {
         if (!get().isHydrated) return refresh
-        // A mutation can finish while an earlier account data read is in flight.
+        // 写入可能在上一批读取期间完成，再读一批以取得该次写入的结果。
         if (!queuedRefresh) {
           const next = () => {
             if (queuedRefresh !== queued) return
@@ -115,22 +159,25 @@ export function createAccountStore() {
         }
         return queuedRefresh
       }
+      const controller = new AbortController()
+      refreshController = controller
       set({ hydrationError: null })
-      const task = readSession().then(async (session) => {
-        if (refresh !== task) return
+      const task = readSession(controller.signal).then(async (session) => {
+        if (controller.signal.aborted) return
         if (get().isHydrated && !sameAccountScope(get().session, session)) {
-          set({ isHydrated: false, isSwitching: true })
+          invalidateGeneration()
+          set({ ...emptyAccountData, isHydrated: false, isSwitching: true, session: guestSession })
         }
-        const readVersion = playlistChange
-        const data = await readAccountData(session)
-        if (refresh === task) publishSession(session, data, readVersion)
+        await hydrateAccount(session, controller.signal)
       }).catch((error: unknown) => {
-        if (refresh !== task) return
-        if (!get().isHydrated) recordHydrationError(error)
+        if (controller.signal.aborted) return
+        recordHydrationError(error)
+        controller.abort()
         throw error
       }).finally(() => {
         if (refresh === task) {
           refresh = undefined
+          refreshController = undefined
           if (get().isSwitching) set({ isSwitching: false })
         }
       })
@@ -139,8 +186,11 @@ export function createAccountStore() {
     }
 
     function startTransition() {
+      refreshController?.abort()
+      refreshController = undefined
       refresh = undefined
       queuedRefresh = undefined
+      invalidateGeneration()
       set({ isSwitching: true })
     }
 
@@ -158,15 +208,15 @@ export function createAccountStore() {
       }
       const { session } = get()
       startTransition()
-      let changed = false
-      return trackTransition(run(session).then((current) => {
-        changed = true
-        return hydrateAccount(current)
-      }).catch(async (error: unknown) => {
-        // A lost response can follow a successful write. Read the current session before reopening writes.
+      return trackTransition(run(session).then(async (current) => {
+        await hydrateAccount(current, generation.signal).catch((error: unknown) => {
+          recordHydrationError(error)
+          throw error
+        })
+      }, async (error: unknown) => {
+        // 响应丢失时，先重新读取权威会话，再开放写入。
         try {
-          await hydrateAccount(await readSession())
-          if (changed) return
+          await hydrateAccount(await readSession(), generation.signal)
         } catch (readError) {
           recordHydrationError(readError)
         }
@@ -175,25 +225,42 @@ export function createAccountStore() {
     }
 
     return {
+      ...emptyAccountData,
       session: guestSession,
+      generation: generation.signal,
       isHydrated: false,
       isSwitching: false,
       hydrationError: null,
-      playerData: null,
-      playlistData: null,
-      favoriteTrackIds: [],
       publishPlaylistChange(account, update, favoriteTrackIds) {
         const state = get()
-        if (!matchesActiveAccount(state, account) || !state.playlistData) return
+        if (!matchesActiveAccount(state, account) || !state.playlistData || !state.playerData) return
         playlistChange++
+        const playlists = update(state.playlistData.playlists)
         set({
-          playlistData: { ...state.playlistData, playlists: update(state.playlistData.playlists) },
+          playlistData: { ...state.playlistData, playlists },
+          playerData: { ...state.playerData, playlists },
           favoriteTrackIds: favoriteTrackIds ?? state.favoriteTrackIds,
         })
       },
+      publishProfile(account, profile) {
+        if (!matchesActiveAccount(get(), account) || profile.accountId !== account.accountId) return
+        profileChange++
+        set({ profile })
+      },
+      publishPreference(account, key, value) {
+        const state = get()
+        if (!matchesActiveAccount(state, account) || !state.playerData) return
+        if (state.playerData[key].version > value.version) return
+        set({ playerData: { ...state.playerData, [key]: value } })
+      },
+      publishHistory(account, listeningHistory) {
+        if (!matchesActiveAccount(get(), account)) return
+        historyChange++
+        set({ listeningHistory })
+      },
       refreshAccount,
       switchAccount(id) {
-        if (get().session.activeAccount?.id === id) return Promise.resolve()
+        if (get().session.activeAccount?.id === id && !get().isSwitching) return Promise.resolve()
         return changeSession((current) => requestJson<SessionView>('/session/active-account', {
           ...sessionOptions(current), method: 'PUT', json: { accountId: id },
         }))
@@ -212,16 +279,29 @@ export function createAccountStore() {
       acceptLogin(session) {
         if (transition) return
         startTransition()
-        void trackTransition(hydrateAccount(session).catch(recordHydrationError))
+        void trackTransition(hydrateAccount(session, generation.signal).catch(recordHydrationError))
       },
     }
   })
 }
 
-const accountStore = createAccountStore()
+export const accountStore = createAccountStore()
+
+export function getAccountContext(): AccountContext | null {
+  const { session, isHydrated, isSwitching, generation } = accountStore.getState()
+  return isHydrated && !isSwitching && session.activeAccount && !generation.aborted
+    ? { accountId: session.activeAccount.id, revision: session.revision }
+    : null
+}
 
 export function isCurrentAccount(account: AccountContext) {
   return matchesActiveAccount(accountStore.getState(), account)
+}
+
+export function accountGeneration(account: AccountContext) {
+  const state = accountStore.getState()
+  if (!matchesActiveAccount(state, account)) throw new DOMException('当前账号已切换', 'AbortError')
+  return state.generation
 }
 
 export function useAccountState() {

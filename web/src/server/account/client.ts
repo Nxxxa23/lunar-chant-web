@@ -88,7 +88,10 @@ export async function internalRequest<T>(
   path: string,
   options?: InternalRequestOptions,
 ): Promise<T> {
-  const response = await internalFetch(path, options);
+  return internalJson<T>(await internalFetch(path, options));
+}
+
+export async function internalJson<T>(response: Response): Promise<T> {
   if (response.status === 204) return undefined as T;
   const data: unknown = await response.json().catch(() => undefined);
   if (response.ok && data !== undefined) return data as T;

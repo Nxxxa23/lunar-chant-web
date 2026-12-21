@@ -49,6 +49,36 @@ function fixturePlaylist(account: AccountSummary): Playlist {
 }
 
 function readPlaylistDataFixture(path: string, init: RequestInit) {
+  if (
+    /^\/api\/v1\/(?:me\/(?:playback-state|profile|settings|ui-state)|history)(?:[/?]|$)/.test(
+      path,
+    )
+  ) {
+    const headers = new Headers(init.headers);
+    const accountId = headers.get("X-Account-Id");
+    assert.ok(accountId === kugou.id || accountId === netease.id);
+    assert.equal(
+      headers.get("X-Session-Revision"),
+      accountId === kugou.id ? "1" : "3",
+    );
+    if (path.includes("/profile"))
+      return Response.json({
+        accountId,
+        nickname: null,
+        avatarUrl: null,
+        avatarAssetId: null,
+      });
+    if (path.includes("/history?"))
+      return Response.json({ items: [], nextCursor: null });
+    if (path.includes("/summary"))
+      return Response.json({
+        listenedMs: 0,
+        playCount: 0,
+        topTracks: [],
+        days: [],
+      });
+    return Response.json({ version: 0, data: null });
+  }
   if (!["/api/v1/playlists", "/api/v1/me/library"].includes(path)) return;
   const headers = new Headers(init.headers);
   const accountId = headers.get("X-Account-Id");
@@ -312,4 +342,61 @@ test("a confirmed playlist write stays visible when an earlier refresh finishes"
   await earlier;
   assert.deepEqual(store.getState().playlistData?.playlists, [newPlaylist]);
   assert.deepEqual(store.getState().favoriteTrackIds, ["kugou:AA"]);
+});
+
+test("a failed switched-account batch stays isolated until all resources can be retried", async (t) => {
+  const store = createAccountStore();
+  let active = first;
+  let reportErrors = true;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      if (path === "/api/v1/session") return Response.json(active);
+      if (path === "/api/v1/session/active-account") {
+        active = switched;
+        return Response.json(switched);
+      }
+      if (
+        path === "/api/v1/me/ui-state" &&
+        active === switched &&
+        reportErrors
+      ) {
+        return Response.json(
+          {
+            code: "SERVICE_UNAVAILABLE",
+            message: "无法读取界面记忆",
+            requestId: "fixture",
+          },
+          { status: 503 },
+        );
+      }
+      if (path === "/api/v1/favorites") return Response.json({ trackIds: [] });
+      return readPlaylistDataFixture(path, init);
+    },
+  );
+
+  const { refreshAccount, switchAccount } = store.getState();
+  await refreshAccount();
+  const oldGeneration = store.getState().generation;
+  assert.equal(store.getState().profile?.accountId, kugou.id);
+  await assert.rejects(switchAccount(netease.id));
+  assert.equal(oldGeneration.aborted, true);
+  assert.equal(store.getState().isHydrated, false);
+  assert.equal(store.getState().session.activeAccount, null);
+  assert.equal(store.getState().profile, null);
+  assert.equal(store.getState().playerData, null);
+  assert.match(store.getState().hydrationError ?? "", /无法读取界面记忆/);
+
+  reportErrors = false;
+  await refreshAccount();
+  assert.equal(store.getState().isHydrated, true);
+  assert.equal(store.getState().profile?.accountId, netease.id);
+  assert.deepEqual(store.getState().playerData?.playback, {
+    version: 0,
+    data: null,
+  });
+  assert.deepEqual(store.getState().playerData?.playlists, [
+    fixturePlaylist(netease),
+  ]);
 });

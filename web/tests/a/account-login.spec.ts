@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { interceptAccountData } from "./account-data-fixtures";
 import type {
   AccountSummary,
   AuthAttempt,
@@ -43,6 +44,7 @@ const qrUrl =
 const accountRoutes = /\/api\/v1\/(?:auth\/attempts|session)(?:\/|$)/;
 
 test.beforeEach(async ({ page }) => {
+  await interceptAccountData(page);
   await page.route(/\/api\/v1\/(?:playlists|me\/library)$/, async (route) => {
     expect(route.request().headers()["x-account-id"]).toBeTruthy();
     expect(route.request().headers()["x-session-revision"]).toBeTruthy();

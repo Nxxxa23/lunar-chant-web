@@ -23,8 +23,8 @@ export function cancelAuth(id: string) {
   return requestJson<void>(`${attempts}/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true })
 }
 
-export function readSession() {
-  return requestJson<SessionView>('/session', { cache: 'no-store' })
+export function readSession(signal?: AbortSignal) {
+  return requestJson<SessionView>('/session', { signal, cache: 'no-store' })
 }
 
 export function sessionOptions(session: SessionView) {

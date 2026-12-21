@@ -9,7 +9,6 @@ import { useListeningHistory } from '@/features/music/useListeningHistory'
 import { getErrorMessage } from '@/shared/lib/error'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { matchTrackKeyword } from '@/shared/lib/trackUtils'
-import { Button } from '@/shared/ui/button'
 import { TrackListRow } from '@/shared/ui/TrackListRow'
 import type { AccountContext, Track } from '@/shared/contracts'
 
@@ -17,6 +16,7 @@ const MAX_VISIBLE_MUSIC_TRACKS = 100
 
 export function LocalMusicPage() {
   const { session, isHydrated, isSwitching } = useAccountState()
+  if (!isHydrated || isSwitching) return null
   const id = isHydrated && !isSwitching ? session.activeAccount?.id : undefined
   const account = id ? { accountId: id, revision: session.revision } : null
   return <LocalMusic key={account ? `${id}:${account.revision}` : 'guest'} account={account} />
@@ -61,9 +61,7 @@ function LocalMusic({ account }: { account: AccountContext | null }) {
         <p role="alert" className="mt-5 rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm text-app-text">
           {errorMessage || history.error}
           {history.error ? (
-            <Button type="button" variant="ghost" size="sm" className="ml-2" onClick={history.retry}>
-              重试
-            </Button>
+            <button type="button" className="ml-2 underline" onClick={history.retry}>重试</button>
           ) : null}
         </p>
       ) : null}
@@ -82,9 +80,7 @@ function LocalMusic({ account }: { account: AccountContext | null }) {
           </label>
         </div>
 
-        {history.isLoading ? (
-          <p role="status" className="flex min-h-72 items-center justify-center text-sm text-app-muted">正在加载播放记录…</p>
-        ) : filteredRows.length > 0 ? (
+        {filteredRows.length > 0 ? (
           <div className="space-y-2 shadow-app-panel">
             {filteredRows.slice(0, MAX_VISIBLE_MUSIC_TRACKS).map(({ track, viewTrack }) => {
               const isFavorite = favoriteIds.has(track.id)
@@ -112,7 +108,7 @@ function LocalMusic({ account }: { account: AccountContext | null }) {
           <div className="flex min-h-72 items-center justify-center px-8 text-center text-sm text-app-muted">
             没有匹配的歌曲，换个关键词试试。
           </div>
-        ) : history.error ? null : (
+        ) : (
           <MusicEmptyState />
         )}
       </div>

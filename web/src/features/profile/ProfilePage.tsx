@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import { useMemo, useState, type ChangeEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
 import { useLibraryPlayback } from '@/features/music/useLibraryPlayback'
@@ -9,16 +9,16 @@ import type { AccountContext, AccountSummary, Track } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { matchTrackKeyword } from '@/shared/lib/trackUtils'
-import { Button } from '@/shared/ui/button'
 import { ListeningHeatmap, ProfileIdentityCard, ProfileMetric, ProfileTrackList } from './ProfileComponents'
 import { formatListeningDuration, formatPlayedAt } from './profileStats'
-import { loadAccountProfile, saveProfileAvatar, saveProfileNickname, useProfileStore } from './profileStore'
+import { saveProfileAvatar, saveProfileNickname, useProfileStore } from './profileStore'
 
 const MAX_VISIBLE_PROFILE_TRACKS = 18
 const emptyLibrary: Track[] = []
 
 export function ProfilePage() {
   const { session, isHydrated, isSwitching, playlistData } = useAccountState()
+  if (!isHydrated || isSwitching) return null
   const active = isHydrated && !isSwitching ? session.activeAccount : null
   const account = active ? { accountId: active.id, revision: session.revision } : null
   return (
@@ -37,7 +37,7 @@ function AccountProfile({ active, account, library }: {
   library: Track[]
 }) {
   const router = useRouter()
-  const history = useListeningHistory(account, true)
+  const history = useListeningHistory(account)
   const summary = history.data?.summary
   const [rankQuery, setRankQuery] = useState('')
   const [historyQuery, setHistoryQuery] = useState('')
@@ -73,39 +73,33 @@ function AccountProfile({ active, account, library }: {
         <p role="alert" className="rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm text-app-text">
           {errorMessage || history.error}
           {history.error ? (
-            <Button type="button" variant="ghost" size="sm" className="ml-2" onClick={history.retry}>
-              重试
-            </Button>
+            <button type="button" className="ml-2 underline" onClick={history.retry}>重试</button>
           ) : null}
         </p>
       ) : null}
 
-      {history.isLoading ? (
-        <p role="status" className="text-center text-sm text-app-muted">正在加载播放记录…</p>
-      ) : history.error && !history.data ? null : (
-        <div className="grid min-w-0 gap-6 xl:grid-cols-2">
-          <ProfileTrackList
-            currentTrackId={playback.currentTrackId}
-            emptyText="还没有形成播放排行，先去听几首歌吧。"
-            query={rankQuery}
-            resolvingTrackId={playback.resolvingTrackId}
-            title="听歌次数排行"
-            tracks={rankedRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, rankQuery)).slice(0, MAX_VISIBLE_PROFILE_TRACKS)}
-            onPlay={(track) => void playback.play(track)}
-            onQueryChange={setRankQuery}
-          />
-          <ProfileTrackList
-            currentTrackId={playback.currentTrackId}
-            emptyText="最近播放列表还是空的，开始播放后这里就会出现记录。"
-            query={historyQuery}
-            resolvingTrackId={playback.resolvingTrackId}
-            title="最近听歌记录"
-            tracks={recentRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, historyQuery)).slice(0, MAX_VISIBLE_PROFILE_TRACKS)}
-            onPlay={(track) => void playback.play(track)}
-            onQueryChange={setHistoryQuery}
-          />
-        </div>
-      )}
+      <div className="grid min-w-0 gap-6 xl:grid-cols-2">
+        <ProfileTrackList
+          currentTrackId={playback.currentTrackId}
+          emptyText="还没有形成播放排行，先去听几首歌吧。"
+          query={rankQuery}
+          resolvingTrackId={playback.resolvingTrackId}
+          title="听歌次数排行"
+          tracks={rankedRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, rankQuery)).slice(0, MAX_VISIBLE_PROFILE_TRACKS)}
+          onPlay={(track) => void playback.play(track)}
+          onQueryChange={setRankQuery}
+        />
+        <ProfileTrackList
+          currentTrackId={playback.currentTrackId}
+          emptyText="最近播放列表还是空的，开始播放后这里就会出现记录。"
+          query={historyQuery}
+          resolvingTrackId={playback.resolvingTrackId}
+          title="最近听歌记录"
+          tracks={recentRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, historyQuery)).slice(0, MAX_VISIBLE_PROFILE_TRACKS)}
+          onPlay={(track) => void playback.play(track)}
+          onQueryChange={setHistoryQuery}
+        />
+      </div>
     </section>
   )
 }
@@ -119,29 +113,8 @@ function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: 
   const nickname = useProfileStore((profile) => profile.nickname)
   const avatar = useProfileStore((profile) => profile.avatarDataUrl)
   const [nicknameDraft, setNicknameDraft] = useState<string | null>(null)
-  const [profileLoaded, setProfileLoaded] = useState(false)
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
   const isKugou = active?.provider === 'kugou'
-  const accountId = account?.accountId
-  const revision = account?.revision
-
-  useEffect(() => {
-    if (accountId === undefined || revision === undefined) return
-    const scope = { accountId, revision }
-    const controller = new AbortController()
-    const signal = controller.signal
-    void loadAccountProfile(scope, signal)
-      .catch((error: unknown) => {
-        if (!signal.aborted && isCurrentAccount(scope)) {
-          setErrorMessage(getErrorMessage(error, '个人资料加载失败，请稍后重试。'))
-        }
-      })
-      .finally(() => {
-        if (!signal.aborted && isCurrentAccount(scope)) setProfileLoaded(true)
-      })
-    return () => controller.abort()
-  }, [accountId, revision, setErrorMessage])
-
   async function handleNicknameSave() {
     if (!account || nicknameDraft === null || !isCurrentAccount(account)) return
     const trimmed = nicknameDraft.trim()
@@ -179,7 +152,7 @@ function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: 
       displayAvatarUrl={(isKugou && avatar) || active?.avatarUrl || null}
       hasVip={active?.vip ?? false}
       nickname={nicknameDraft ?? nickname}
-      editingDisabled={!profileLoaded}
+      editingDisabled={!account}
       isUploadingAvatar={isUploadingAvatar}
       onAvatarChange={(event) => void handleAvatarChange(event)}
       onSwitchAccount={onSwitchAccount}

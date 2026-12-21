@@ -12,7 +12,8 @@ public record ServiceProperties(
     @NotBlank String internalToken,
     @NotBlank String credentialKey,
     @Positive int credentialKeyVersion,
-    Duration sessionTtl) {
+    Duration sessionTtl,
+    @Positive int assetMaxBytes) {
 
   public ServiceProperties {
     if (sessionTtl == null || sessionTtl.isNegative() || sessionTtl.isZero()) {

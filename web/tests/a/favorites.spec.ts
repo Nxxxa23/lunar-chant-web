@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { interceptAccountData } from "./account-data-fixtures";
 import type {
   AccountSummary,
   PlaybackStateData,
@@ -59,6 +60,7 @@ async function interceptFavorites(
   initial: Playlist[],
 ) {
   const state = { playlists: initial, favorites: [] as string[] };
+  await interceptAccountData(page);
   await page.route(
     /\/api\/v1\/(?:session|favorites|me\/library|playlists)$/,
     async (route) => {

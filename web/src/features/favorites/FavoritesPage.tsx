@@ -9,6 +9,7 @@ import { ApiError } from '@/shared/api/browser'
 import type { AccountContext, AccountSummary, Playlist, Track } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
 import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
+import { usePageScrollMemory } from '@/shared/lib/pageScrollMemory'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { matchTrackKeyword } from '@/shared/lib/trackUtils'
 import { cn } from '@/shared/lib/utils'
@@ -31,7 +32,6 @@ import {
 
 type ScrollMemory = {
   selectedPlaylistId: string | null
-  positions: Map<string | null, number>
   visibleCounts: Map<string, number>
 }
 
@@ -65,12 +65,15 @@ function AccountFavorites({ activeAccount, revision, data }: {
   const canCreate = activeAccount !== null && activeAccount.provider !== 'qq'
   const currentTrackId = usePlayerStore((state) => state.currentTrack?.id)
   const { playTrackFromQueue } = usePlayerActions()
-  const pageRootRef = useRef<HTMLElement>(null)
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
     () => accountId ? scrollMemoryByAccount.get(accountId)?.selectedPlaylistId ?? null : null,
   )
   const selectedPlaylist = playlists.find(({ id }) => id === selectedPlaylistId)
   const visiblePlaylistId = selectedPlaylist?.id ?? null
+  const pageRootRef = usePageScrollMemory<HTMLElement>(
+    visiblePlaylistId ? `playlist:${visiblePlaylistId}` : 'page:/favorites',
+    { container: 'main' },
+  )
   const [dialogMode, setDialogMode] = useState<PlaylistDialogMode | null>(null)
   const [newTitle, setNewTitle] = useState('')
   const [selectedTrackIds, setSelectedTrackIds] = useState<string[]>([])
@@ -94,26 +97,17 @@ function AccountFavorites({ activeAccount, revision, data }: {
 
   useLayoutEffect(() => {
     if (!accountId) return
-    const scrollContainer = pageRootRef.current?.closest('main')
     const memory = scrollMemoryByAccount.get(accountId) ?? {
       selectedPlaylistId: null,
-      positions: new Map(),
       visibleCounts: new Map(),
     }
     scrollMemoryByAccount.set(accountId, memory)
     memory.selectedPlaylistId = visiblePlaylistId
-    if (!scrollContainer) return
-    scrollContainer.scrollTop = memory.positions.get(visiblePlaylistId) ?? 0
-    const rememberPosition = () => memory.positions.set(visiblePlaylistId, scrollContainer.scrollTop)
-    scrollContainer.addEventListener('scroll', rememberPosition)
-    return () => scrollContainer.removeEventListener('scroll', rememberPosition)
   }, [accountId, visiblePlaylistId])
 
   function selectPlaylist(id: string | null) {
     if (id === visiblePlaylistId) return
     const memory = accountId ? scrollMemoryByAccount.get(accountId) : undefined
-    const scrollContainer = pageRootRef.current?.closest('main')
-    if (scrollContainer) memory?.positions.set(visiblePlaylistId, scrollContainer.scrollTop)
     setSelectedPlaylistId(id)
     setVisibleTrackCount(
       id && !playlistQuery.trim() ? memory?.visibleCounts.get(id) ?? PLAYLIST_TRACK_BATCH_SIZE : PLAYLIST_TRACK_BATCH_SIZE,

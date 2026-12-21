@@ -7,10 +7,10 @@ export type PlaylistData = {
   library: Track[]
 }
 
-export async function readPlaylistData(account: AccountContext): Promise<PlaylistData> {
+export async function readPlaylistData(account: AccountContext, signal?: AbortSignal): Promise<PlaylistData> {
   const [playlists, library] = await Promise.all([
-    readPlaylists(account),
-    readAccountLibrary(account),
+    readPlaylists(account, signal),
+    readAccountLibrary(account, signal),
   ])
   return { playlists: playlists.items, library: library.items }
 }

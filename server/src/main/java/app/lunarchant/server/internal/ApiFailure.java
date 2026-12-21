@@ -34,6 +34,16 @@ public class ApiFailure extends RuntimeException {
         HttpStatus.CONFLICT, "ACCOUNT_CHANGED", "The active account or session revision changed.");
   }
 
+  public static ApiFailure stateVersionConflict() {
+    return new ApiFailure(
+        HttpStatus.CONFLICT, "STATE_VERSION_CONFLICT", "The saved version changed.");
+  }
+
+  public static ApiFailure assetTooLarge() {
+    return new ApiFailure(
+        HttpStatus.CONTENT_TOO_LARGE, "INVALID_REQUEST", "The image is too large.");
+  }
+
   HttpStatus status() {
     return status;
   }

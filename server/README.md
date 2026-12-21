@@ -16,6 +16,8 @@
 
 数据库连接串按架构文档第4.2节配置。实际实例或端口有差异时，在连接地址中指定。
 
+在Next.js和Spring Boot的进程环境中将`APP_ASSET_MAX_BYTES`设为同一字节数，默认`10485760`（10 MiB）。两端允许multipart请求体额外占用`65536`字节，IIS的`maxAllowedContentLength`也设为文件上限加`65536`，默认`10551296`。
+
 ```powershell
 $env:SPRING_DATASOURCE_URL = 'jdbc:sqlserver://iZxdn0dq4fk47tZ;databaseName=MyControlDatabase;integratedSecurity=true;authenticationScheme=NativeAuthentication;encrypt=true;trustServerCertificate=true'
 ```

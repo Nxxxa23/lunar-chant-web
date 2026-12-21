@@ -27,7 +27,8 @@ public final class SqlServerTestSchema {
                 .replace(" UNIQUE NONCLUSTERED", " UNIQUE")
                 .replaceAll("CONSTRAINT DF_\\w+ DEFAULT", "DEFAULT")
                 .replaceAll("\\s+INCLUDE \\([^)]*\\)", "")
-                .replace("SYSUTCDATETIME()", "CURRENT_TIMESTAMP");
+                .replace("SYSUTCDATETIME()", "CURRENT_TIMESTAMP")
+                .replace("DATALENGTH(", "OCTET_LENGTH(");
         ScriptUtils.executeSqlScript(
             connection, new ByteArrayResource(sql.getBytes(StandardCharsets.UTF_8)));
       }

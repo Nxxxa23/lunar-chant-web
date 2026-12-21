@@ -1,9 +1,9 @@
 import { requestJson } from '@/shared/api/browser'
 import type { AccountContext, Track } from '@/shared/contracts'
 
-export async function readFavoriteTrackIds(account: AccountContext) {
+export async function readFavoriteTrackIds(account: AccountContext, signal?: AbortSignal) {
   const { trackIds } = await requestJson<{ trackIds: string[] }>('/favorites', {
-    account, cache: 'no-store',
+    account, signal, cache: 'no-store',
   })
   return trackIds
 }
