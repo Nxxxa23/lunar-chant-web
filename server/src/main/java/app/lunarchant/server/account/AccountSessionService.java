@@ -50,15 +50,16 @@ class AccountSessionService {
     this.json = json;
   }
 
-  SessionView confirm(String token, ConfirmSession input) {
+  SessionView confirm(SessionHeaders headers, ConfirmSession input) {
     if (!input.providerUserId().equals(input.providerUserId().strip())
         || (input.provider().equals("kugou") && input.providerUserId().equals("legacy-kugou"))) {
       throw ApiFailure.invalidRequest();
     }
-    byte[] hash = tokenHash(token);
+    byte[] hash = tokenHash(headers.token());
     for (int attempt = 1; ; attempt++) {
       try {
-        return Objects.requireNonNull(transactions.execute(status -> confirmOnce(hash, input)));
+        return Objects.requireNonNull(
+            transactions.execute(status -> confirmOnce(hash, headers, input)));
       } catch (ConcurrencyFailureException | DuplicateKeyException failure) {
         // The losing transaction may have raced the first insert of an account, session or attempt.
         if (attempt == MAX_ATTEMPTS) {
@@ -129,7 +130,7 @@ class AccountSessionService {
             stored.ciphertext(), stored.keyVersion(), active.sessionId(), active.accountId()));
   }
 
-  private SessionView confirmOnce(byte[] hash, ConfirmSession input) {
+  private SessionView confirmOnce(byte[] hash, SessionHeaders headers, ConfirmSession input) {
     Optional<Confirmation> prior = repository.lockConfirmation(input.attemptId());
     Optional<SessionRow> existing = repository.findSession(hash, true);
     LocalDateTime now = now();
@@ -150,6 +151,9 @@ class AccountSessionService {
         existing.orElseGet(() -> repository.createSession(hash, now.plus(sessionTtl)));
     if (!session.validAt(now)) {
       throw ApiFailure.sessionExpired();
+    }
+    if (headers.revision() != null) {
+      AccountSessionGuard.matchRevisionAndAccount(session, headers);
     }
     long accountId = repository.upsertAccount(input, now);
     SessionRow next = repository.changeSession(session, accountId, null);

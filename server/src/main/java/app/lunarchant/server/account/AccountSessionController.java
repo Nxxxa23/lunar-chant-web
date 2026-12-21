@@ -29,7 +29,7 @@ class AccountSessionController {
   @PostMapping("/confirm")
   SessionView confirm(
       @RequestHeader HttpHeaders headers, @Valid @RequestBody ConfirmSession input) {
-    return sessions.confirm(headers.getFirst(SessionHeaders.TOKEN), input);
+    return sessions.confirm(SessionHeaders.from(headers), input);
   }
 
   @GetMapping

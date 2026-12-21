@@ -262,6 +262,38 @@ class AccountSessionTests {
   }
 
   @Test
+  void guardedConfirmationRejectsAnOlderBrowserRevisionWithoutOverwritingTheLogin()
+      throws Exception {
+    ConfirmSession first = input(UUID.randomUUID(), "netease", "a03-1", "首次登录", CREDENTIAL);
+    SessionView original =
+        read(mvc.perform(confirmation(BROWSER_ONE, first).header(SessionHeaders.REVISION, "0")));
+    String current = original.activeAccount().id();
+    ConfirmSession next = input(UUID.randomUUID(), "kugou", "a03-2", "当前登录", CREDENTIAL);
+    SessionView latest =
+        read(
+            mvc.perform(
+                confirmation(BROWSER_ONE, next)
+                    .header(SessionHeaders.REVISION, "1")
+                    .header(SessionHeaders.ACCOUNT, current)));
+
+    ConfirmSession stale = input(UUID.randomUUID(), "qq", "a03-3", "迟到登录", CREDENTIAL);
+    error(
+        mvc.perform(
+            confirmation(BROWSER_ONE, stale)
+                .header(SessionHeaders.REVISION, "1")
+                .header(SessionHeaders.ACCOUNT, current)),
+        409,
+        "ACCOUNT_CHANGED");
+    assertThat(
+            read(
+                mvc.perform(confirmation(BROWSER_ONE, first).header(SessionHeaders.REVISION, "0"))))
+        .isEqualTo(original);
+    assertThat(read(mvc.perform(internal(get(BASE), BROWSER_ONE)))).isEqualTo(latest);
+    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM lunarchant.music_account", Integer.class))
+        .isEqualTo(2);
+  }
+
+  @Test
   void concurrentRetriesCreateOneConfirmationAndReturnTheSameRevision() throws Exception {
     var threads = Executors.newFixedThreadPool(2);
     CyclicBarrier start = new CyclicBarrier(2);

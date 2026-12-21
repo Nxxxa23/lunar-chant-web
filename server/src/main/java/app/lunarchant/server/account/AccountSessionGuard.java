@@ -81,13 +81,17 @@ public class AccountSessionGuard {
             .findSession(tokenHash(headers.token()), lock)
             .filter(row -> row.validAt(now()))
             .orElseThrow(ApiFailure::sessionExpired);
+    matchRevisionAndAccount(session, headers);
+    return session;
+  }
+
+  static void matchRevisionAndAccount(SessionRow session, SessionHeaders headers) {
     long revision = decimal(headers.revision());
     String activeId =
         session.activeAccountId() == null ? null : session.activeAccountId().toString();
     if (revision != session.revision() || !Objects.equals(activeId, headers.accountId())) {
       throw ApiFailure.accountChanged();
     }
-    return session;
   }
 
   private static ActiveAccount activeAccount(SessionRow session) {
