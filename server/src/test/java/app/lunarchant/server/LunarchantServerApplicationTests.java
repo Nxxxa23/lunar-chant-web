@@ -25,7 +25,7 @@ import org.springframework.test.web.servlet.ResultActions;
     properties = {
       "spring.datasource.url=jdbc:h2:mem:a01",
       "app.internal-token=a01-test-token",
-      "app.credential-key=a01-test-key",
+      "app.credential-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
       "app.credential-key-version=1"
     })
 @AutoConfigureMockMvc

@@ -1,0 +1,40 @@
+package app.lunarchant.server.internal;
+
+import org.springframework.http.HttpStatus;
+
+public class ApiFailure extends RuntimeException {
+
+  private final HttpStatus status;
+  private final String code;
+
+  private ApiFailure(HttpStatus status, String code, String message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+
+  public static ApiFailure invalidRequest() {
+    return new ApiFailure(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid request.");
+  }
+
+  public static ApiFailure sessionExpired() {
+    return new ApiFailure(HttpStatus.UNAUTHORIZED, "SESSION_EXPIRED", "Session expired.");
+  }
+
+  public static ApiFailure accessDenied() {
+    return new ApiFailure(HttpStatus.FORBIDDEN, "ACCOUNT_ACCESS_DENIED", "Access denied.");
+  }
+
+  public static ApiFailure accountChanged() {
+    return new ApiFailure(
+        HttpStatus.CONFLICT, "ACCOUNT_CHANGED", "The active account or session revision changed.");
+  }
+
+  HttpStatus status() {
+    return status;
+  }
+
+  String code() {
+    return code;
+  }
+}

@@ -12,7 +12,9 @@
 
 ## Windows集成认证
 
-部署时从服务环境读取`SPRING_DATASOURCE_URL`、`APP_INTERNAL_TOKEN`、`APP_CREDENTIAL_KEY`和`APP_CREDENTIAL_KEY_VERSION`。密钥版本为正整数，默认`1`。`APP_INTERNAL_TOKEN`与Next.js服务端使用同一值。数据库连接串按架构文档第4.2节配置。实际实例或端口有差异时，在连接地址中指定。
+部署时从服务环境读取`SPRING_DATASOURCE_URL`、`APP_INTERNAL_TOKEN`、`APP_CREDENTIAL_KEY`和`APP_CREDENTIAL_KEY_VERSION`。`APP_INTERNAL_TOKEN`与Next.js服务端使用同一值。`APP_CREDENTIAL_KEY`是一个经标准Base64编码的32字节随机密钥，`APP_CREDENTIAL_KEY_VERSION`为正整数，默认`1`。服务重启和同一部署的各实例需使用同一密钥及版本，已有凭据才能继续读取。新会话的有效期由`APP_SESSION_TTL`设置，默认`30d`。账号切换和授权已有会话沿用该会话的到期时间。
+
+数据库连接串按架构文档第4.2节配置。实际实例或端口有差异时，在连接地址中指定。
 
 ```powershell
 $env:SPRING_DATASOURCE_URL = 'jdbc:sqlserver://iZxdn0dq4fk47tZ;databaseName=MyControlDatabase;integratedSecurity=true;authenticationScheme=NativeAuthentication;encrypt=true;trustServerCertificate=true'

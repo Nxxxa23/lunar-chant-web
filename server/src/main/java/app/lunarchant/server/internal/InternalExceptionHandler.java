@@ -3,6 +3,7 @@ package app.lunarchant.server.internal;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -18,6 +19,19 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 class InternalExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(InternalExceptionHandler.class);
+
+  @ExceptionHandler(ApiFailure.class)
+  ResponseEntity<ApiError> apiFailure(ApiFailure failure, HttpServletRequest request) {
+    return ResponseEntity.status(failure.status())
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(
+            new ApiError(failure.code(), failure.getMessage(), RequestIdFilter.requestId(request)));
+  }
+
+  @ExceptionHandler(OptimisticLockingFailureException.class)
+  ResponseEntity<ApiError> sessionUpdateConflict(HttpServletRequest request) {
+    return apiFailure(ApiFailure.accountChanged(), request);
+  }
 
   @ExceptionHandler(Exception.class)
   ResponseEntity<ApiError> unexpected(Exception failure, HttpServletRequest request) {

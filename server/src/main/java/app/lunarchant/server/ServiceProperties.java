@@ -2,6 +2,7 @@ package app.lunarchant.server;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
+import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
@@ -10,4 +11,21 @@ import org.springframework.validation.annotation.Validated;
 public record ServiceProperties(
     @NotBlank String internalToken,
     @NotBlank String credentialKey,
-    @Positive int credentialKeyVersion) {}
+    @Positive int credentialKeyVersion,
+    Duration sessionTtl) {
+
+  public ServiceProperties {
+    if (sessionTtl == null || sessionTtl.isNegative() || sessionTtl.isZero()) {
+      throw new IllegalArgumentException("The session lifetime must be positive.");
+    }
+  }
+
+  @Override
+  public String toString() {
+    return "ServiceProperties[credentialKeyVersion="
+        + credentialKeyVersion
+        + ", sessionTtl="
+        + sessionTtl
+        + "]";
+  }
+}
