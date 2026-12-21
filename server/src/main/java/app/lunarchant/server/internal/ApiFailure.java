@@ -25,6 +25,10 @@ public class ApiFailure extends RuntimeException {
     return new ApiFailure(HttpStatus.FORBIDDEN, "ACCOUNT_ACCESS_DENIED", "Access denied.");
   }
 
+  public static ApiFailure notFound() {
+    return new ApiFailure(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "Resource not found.");
+  }
+
   public static ApiFailure accountChanged() {
     return new ApiFailure(
         HttpStatus.CONFLICT, "ACCOUNT_CHANGED", "The active account or session revision changed.");

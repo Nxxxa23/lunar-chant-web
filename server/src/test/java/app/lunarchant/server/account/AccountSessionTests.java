@@ -10,9 +10,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import app.lunarchant.server.SqlServerTestSchema;
 import app.lunarchant.server.internal.ApiFailure;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.UUID;
@@ -27,12 +27,9 @@ import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.core.io.ByteArrayResource;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -65,23 +62,10 @@ class AccountSessionTests {
 
   @BeforeAll
   void createSchema() throws Exception {
-    jdbc.execute("CREATE SCHEMA lunarchant");
-    try (Connection connection = dataSource.getConnection()) {
-      for (String migration :
-          new String[] {
-            "V1__account_session_and_track.sql", "V2__session_confirmation_and_account_order.sql"
-          }) {
-        String sql =
-            new ClassPathResource("db/migration/" + migration)
-                .getContentAsString(StandardCharsets.UTF_8)
-                .replace(" COLLATE Latin1_General_100_BIN2", "")
-                .replace(" UNIQUE NONCLUSTERED", " UNIQUE")
-                .replaceAll("CONSTRAINT DF_\\w+ DEFAULT", "DEFAULT")
-                .replace("SYSUTCDATETIME()", "CURRENT_TIMESTAMP");
-        ScriptUtils.executeSqlScript(
-            connection, new ByteArrayResource(sql.getBytes(StandardCharsets.UTF_8)));
-      }
-    }
+    SqlServerTestSchema.migrate(
+        dataSource,
+        "V1__account_session_and_track.sql",
+        "V2__session_confirmation_and_account_order.sql");
   }
 
   @BeforeEach
