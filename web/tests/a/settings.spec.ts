@@ -1,0 +1,99 @@
+import { expect, test, type Page } from "@playwright/test";
+import type {
+  AccountSummary,
+  SettingsData,
+  Versioned,
+} from "@/shared/contracts";
+import { defaultCloudSettings } from "@/shared/lib/settingsState";
+import { interceptAccountData } from "./account-data-fixtures";
+
+const account: AccountSummary = {
+  id: "11",
+  provider: "kugou",
+  providerUserId: "100",
+  nickname: "测试账号",
+  avatarUrl: null,
+  vip: false,
+};
+const assetId = "4076db32-210f-4631-9e3e-55fd89b10ca6";
+const image = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAsUAAAAASUVORK5CYII=",
+  "base64",
+);
+
+test("previews settings, restores them in a fresh browser context and resets to the desktop defaults", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  let cloud: Versioned<SettingsData> = { version: 0, data: null };
+  async function intercept(tab: Page) {
+    await interceptAccountData(tab);
+    await tab.route("**/api/v1/session", (route) =>
+      route.fulfill({
+        json: { activeAccount: account, accounts: [account], revision: 1 },
+      }),
+    );
+    await tab.route(
+      /\/api\/v1\/(?:playlists|favorites|me\/library)$/,
+      (route) =>
+        route.fulfill({
+          json: { items: [], trackIds: [] },
+        }),
+    );
+    await tab.route("**/api/v1/me/settings", (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ json: cloud });
+      const input = route.request().postDataJSON() as Versioned<SettingsData>;
+      expect(input.version).toBe(cloud.version);
+      cloud = { version: input.version + 1, data: input.data };
+      return route.fulfill({ json: cloud });
+    });
+    await tab.route("**/api/v1/me/assets/*", async (route) => {
+      if (route.request().method() === "GET")
+        return route.fulfill({ body: image, contentType: "image/png" });
+      expect(route.request().url()).toContain("/assets/background");
+      return route.fulfill({
+        status: 201,
+        json: {
+          assetId,
+          kind: "background",
+          url: "/api/v1/me/assets/" + assetId,
+        },
+      });
+    });
+  }
+  await intercept(page);
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "白天", exact: true }).click();
+  await expect(page.locator("html")).toHaveCSS("--color-bg", "#edf1f7");
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "导入图片" }).click();
+  await (
+    await chooser
+  ).setFiles({ name: "test.png", mimeType: "image/png", buffer: image });
+  await expect
+    .poll(() => cloud.data?.appearance.background.assetId)
+    .toBe(assetId);
+  await expect(
+    page.getByRole("slider", { name: /自定义背景不透明度/ }),
+  ).toBeEnabled();
+
+  const otherContext = await browser.newContext({ baseURL });
+  try {
+    const other = await otherContext.newPage();
+    await intercept(other);
+    await other.goto("/settings");
+    await expect(other.locator("html")).toHaveCSS("--color-bg", "#edf1f7");
+    await expect(
+      other.getByRole("slider", { name: /自定义背景不透明度/ }),
+    ).toHaveValue("0.42");
+    await other.getByRole("button", { name: "重置设置" }).click();
+    await expect.poll(() => cloud.data).toEqual(defaultCloudSettings);
+    await expect(
+      other.getByRole("slider", { name: /自定义背景不透明度/ }),
+    ).toBeDisabled();
+  } finally {
+    await otherContext.close();
+  }
+});
