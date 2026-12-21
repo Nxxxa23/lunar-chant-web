@@ -240,6 +240,46 @@ test("Kugou retries the slider after cancellation and sends only the public chal
   ).toBeVisible();
 });
 
+test("Kugou SMS can proceed without a platform challenge", async ({ page }) => {
+  const calls: string[] = [];
+  await page.route(accountRoutes, async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/session") return route.fulfill({ json: guest });
+    calls.push(pathname);
+    if (pathname === "/api/v1/auth/attempts") {
+      expect(route.request().postDataJSON()).toEqual({
+        provider: "kugou",
+        flow: "sms",
+        phone: "13800138000",
+      });
+      return route.fulfill({
+        status: 201,
+        json: attempt("direct-sms", "sms_sent"),
+      });
+    }
+    expect(pathname).toBe("/api/v1/auth/attempts/direct-sms/verify");
+    expect(route.request().postDataJSON()).toEqual({ code: "123456" });
+    return route.fulfill({
+      json: attempt("direct-sms", "confirmed", { session: kugouSession }),
+    });
+  });
+
+  await page.goto("/login");
+  await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  await expect(page.getByText("验证码已发送，请查看手机短信。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "打开滑块" })).toHaveCount(0);
+  await page.getByPlaceholder("请输入短信验证码").fill("123456");
+  await page.getByRole("button", { name: "登录酷狗" }).click();
+  await expect(
+    page.getByRole("heading", { name: "酷狗 已登录" }),
+  ).toBeVisible();
+  expect(calls).toEqual([
+    "/api/v1/auth/attempts",
+    "/api/v1/auth/attempts/direct-sms/verify",
+  ]);
+});
+
 test("Netease SMS retries a bad code and retains other saved accounts after unlinking", async ({
   page,
 }) => {

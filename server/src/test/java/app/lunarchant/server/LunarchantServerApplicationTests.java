@@ -1,5 +1,6 @@
 package app.lunarchant.server;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -8,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,19 +17,18 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.PathContainer;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
-@SpringBootTest(
-    properties = {
-      "spring.datasource.url=jdbc:h2:mem:a01",
-      "app.internal-token=a01-test-token",
-      "app.credential-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-      "app.credential-key-version=1"
-    })
+@SpringBootTest
+@TestPropertySource("/application-embedded-tests.properties")
 @AutoConfigureMockMvc
 class LunarchantServerApplicationTests {
 
@@ -38,6 +39,57 @@ class LunarchantServerApplicationTests {
   @Autowired private MockMvc mvc;
 
   @MockitoSpyBean private JdbcTemplate jdbc;
+
+  @Autowired private RequestMappingHandlerMapping requestMappingHandlerMapping;
+
+  @Test
+  void mapsEveryInternalOperationFromTheArchitectureContract() {
+    var expected =
+        Set.of(
+            "GET /health",
+            "POST /session/confirm",
+            "GET /session",
+            "DELETE /session",
+            "PUT /session/active-account",
+            "DELETE /session/accounts/1",
+            "GET /session/active-credential",
+            "GET /playlists",
+            "GET /playlists/1",
+            "PUT /playlists/snapshot",
+            "PUT /playlist-snapshots/1/tracks/netease:MTIz",
+            "GET /favorites",
+            "PUT /favorites/netease:MTIz",
+            "GET /history",
+            "GET /history/summary",
+            "PUT /history/events/9dd69550-c900-434d-978a-160873fab148",
+            "GET /me/profile",
+            "PATCH /me/profile",
+            "GET /me/playback-state",
+            "PUT /me/playback-state",
+            "GET /me/settings",
+            "PUT /me/settings",
+            "GET /me/ui-state",
+            "PUT /me/ui-state",
+            "POST /me/assets/avatar",
+            "POST /me/assets/background",
+            "GET /me/assets/9dd69550-c900-434d-978a-160873fab148",
+            "GET /me/library",
+            "PUT /me/library/tracks/netease:MTIz");
+    var mappings = requestMappingHandlerMapping.getHandlerMethods().keySet();
+    for (String operation : expected) {
+      String[] parts = operation.split(" ", 2);
+      var method = RequestMethod.valueOf(parts[0]);
+      var path = PathContainer.parsePath("/internal/v1" + parts[1]);
+      assertThat(mappings)
+          .as(operation)
+          .anyMatch(
+              mapping ->
+                  mapping.getMethodsCondition().getMethods().contains(method)
+                      && mapping.getPathPatternsCondition() != null
+                      && mapping.getPathPatternsCondition().getPatterns().stream()
+                          .anyMatch(pattern -> pattern.matches(path)));
+    }
+  }
 
   @Test
   void healthQueriesTheDatabaseAndPreservesRequestId() throws Exception {

@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import Module, { createRequire } from "node:module";
+import { test } from "node:test";
+
+const routeRequire = createRequire(__filename);
+const marker = routeRequire.resolve("server-only");
+routeRequire.cache[marker] ??= Object.assign(new Module(marker), {
+  loaded: true,
+});
+
+// Tables 6-1 and 6-3, with the Next.js segment names used by A.
+const publicRoutes = {
+  session: ["GET", "DELETE"],
+  "session/active-account": ["PUT"],
+  "session/accounts/[id]": ["DELETE"],
+  "auth/attempts": ["POST"],
+  "auth/attempts/[id]": ["DELETE"],
+  "auth/attempts/[id]/poll": ["POST"],
+  "auth/attempts/[id]/challenge": ["POST"],
+  "auth/attempts/[id]/verify": ["POST"],
+  playlists: ["GET", "POST"],
+  "playlists/[id]": ["GET", "DELETE"],
+  "playlists/sync": ["POST"],
+  "playlists/[id]/tracks/[trackId]": ["PUT"],
+  "playlist-snapshots/[id]/tracks/[trackId]": ["PUT"],
+  favorites: ["GET"],
+  "favorites/[trackId]": ["PUT"],
+  history: ["GET"],
+  "history/summary": ["GET"],
+  "history/events/[eventId]": ["PUT"],
+  "me/library": ["GET"],
+  "me/library/tracks/[trackId]": ["PUT"],
+  "me/profile": ["GET", "PATCH"],
+  "me/playback-state": ["GET", "PUT"],
+  "me/settings": ["GET", "PUT"],
+  "me/ui-state": ["GET", "PUT"],
+  "me/assets/[segment]": ["GET", "POST"],
+};
+
+test("public route modules load with the real B adapters and export the documented methods", () => {
+  for (const [path, methods] of Object.entries(publicRoutes)) {
+    const handlers = routeRequire(
+      `../../src/app/api/v1/${path}/route`,
+    ) as Record<string, unknown>;
+    const actual = Object.keys(handlers).filter((key) =>
+      /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(key),
+    );
+    assert.deepEqual(actual.sort(), methods.toSorted(), `/api/v1/${path}`);
+    for (const method of methods) {
+      assert.equal(
+        typeof handlers[method],
+        "function",
+        `${method} /api/v1/${path}`,
+      );
+    }
+  }
+});
