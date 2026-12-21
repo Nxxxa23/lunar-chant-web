@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "format:check": "prettier --check src/shared/contracts src/shared/api tests",
+    "format:check": "prettier --check --end-of-line auto src/shared/contracts src/shared/api tests",
     "typecheck": "next typegen && tsc --noEmit",
     "test:unit": "tsx --test tests/**/*.test.ts",
     "test:browser": "playwright test",
