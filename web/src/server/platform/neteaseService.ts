@@ -15,7 +15,10 @@ import type {
   Track,
 } from '@/shared/types'
 
-const NETEASE_API_BASE_URL = 'https://apis.netstart.cn/music'
+const NETEASE_API_BASE_URL = process.env.NETEASE_BASE_URL?.trim().replace(/\/+$/, '') || 'https://apis.netstart.cn/music'
+const PLAYLIST_PAGE_SIZE = 50
+const PLAYLIST_TRACK_PAGE_SIZE = 1000
+const PLAYLIST_READ_CONCURRENCY = 5
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LunarChant/1.1.0'
 const qrLoginCookieByKey = new Map<string, { cookie: string; expiresAt: number }>()
 const require = createRequire(import.meta.url)
@@ -341,26 +344,45 @@ export async function getNeteaseUserPlaylists(cookie: string, fallbackUserId?: s
     throw new Error('当前网易云登录信息缺少真实用户 ID，请重新登录后再同步歌单。')
   }
 
-  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.user_playlist, {
-    uid: userId,
-    limit: 50,
-    cookie,
-  })
-  const body = asRecord(response.body)
-  const playlists = Array.isArray(body.playlist) ? body.playlist : []
+  const playlists: Omit<RemotePlaylist, 'tracks'>[] = []
+  const seenIds = new Set<string>()
+  let more = true
+  while (more) {
+    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.user_playlist, {
+      uid: userId,
+      limit: PLAYLIST_PAGE_SIZE,
+      offset: playlists.length,
+      cookie,
+    })
+    const body = asRecord(response.body)
+    if (String(body.code) !== '200' || !Array.isArray(body.playlist)) {
+      throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云未返回有效的歌单列表。')
+    }
 
-  console.info(
-    '[auralis:remote-playlists]')
+    for (const item of body.playlist) {
+      const playlist = normalizeNeteasePlaylist(item, userId)
+      if (!playlist || seenIds.has(playlist.listId)) {
+        throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云歌单分页返回了无效或重复的歌单。')
+      }
+      seenIds.add(playlist.listId)
+      playlists.push(playlist)
+    }
 
-  return Promise.all(
-    playlists
-      .map((playlist) => normalizeNeteasePlaylist(playlist, userId))
-      .filter((playlist): playlist is Omit<RemotePlaylist, 'tracks'> => Boolean(playlist))
-      .map(async (playlist) => ({
-        ...playlist,
-        tracks: await getNeteasePlaylistTracks(playlist.listId, cookie),
-      })),
-  )
+    more = typeof body.more === 'boolean' ? body.more : body.playlist.length >= PLAYLIST_PAGE_SIZE
+    if (more && body.playlist.length === 0) {
+      throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云歌单分页未返回剩余的歌单。')
+    }
+  }
+
+  const result: RemotePlaylist[] = []
+  for (let offset = 0; offset < playlists.length; offset += PLAYLIST_READ_CONCURRENCY) {
+    const batch = playlists.slice(offset, offset + PLAYLIST_READ_CONCURRENCY)
+    result.push(...await Promise.all(batch.map(async (playlist) => ({
+      ...playlist,
+      tracks: await getNeteasePlaylistTracks(playlist.listId, cookie),
+    }))))
+  }
+  return result
 }
 
 export async function createNeteaseRemotePlaylist(cookie: string, title: string): Promise<RemotePlaylistMutationResult> {
@@ -578,73 +600,69 @@ export async function getNeteaseLyrics(track: Track, cookie: string): Promise<Ku
 }
 
 async function getNeteasePlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
-  const enhancedEndpointLoaders = [
-    async () => {
-      const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_track_all, {
-        id: playlistId,
-        limit: 1000,
-        cookie,
-      })
-      const body = asRecord(response.body)
-      return Array.isArray(body.songs) ? body.songs : []
-    },
-    async () => {
-      const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_detail, {
-        id: playlistId,
-        cookie,
-      })
-      const body = asRecord(response.body)
-      const playlist = asRecord(body.playlist)
-      return Array.isArray(playlist.tracks) ? playlist.tracks : []
-    },
-  ]
-
-  for (const loadTracks of enhancedEndpointLoaders) {
-    try {
-      const tracks = await loadTracks()
-      const normalizedTracks = tracks
-        .map(normalizeNeteaseRemoteTrack)
-        .filter((track): track is RemotePlaylist['tracks'][number] => Boolean(track))
-
-      if (normalizedTracks.length > 0) {
-        return normalizedTracks
-      }
-    } catch (error) {
-      logNeteasePlaylistTrackFailure(playlistId, error)
-    }
-  }
-
   const encodedPlaylistId = encodeURIComponent(playlistId)
-  const endpointLoaders = [
-    async () => {
-      const response = await neteaseRequest(`/playlist/track/all?id=${encodedPlaylistId}&limit=1000&timestamp=${Date.now()}`, cookie)
-      const body = asRecord(response.body)
-      return Array.isArray(body.songs) ? body.songs : []
+  const sources = [
+    {
+      detail: () => callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_detail, { id: playlistId, cookie }),
+      page: (offset: number, limit: number) => callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_track_all, {
+        id: playlistId, offset, limit, cookie,
+      }),
     },
-    async () => {
-      const response = await neteaseRequest(`/playlist/detail?id=${encodedPlaylistId}&timestamp=${Date.now()}`, cookie)
-      const body = asRecord(response.body)
-      const playlist = asRecord(body.playlist)
-      return Array.isArray(playlist.tracks) ? playlist.tracks : []
+    {
+      detail: () => neteaseRequest(`/playlist/detail?id=${encodedPlaylistId}&timestamp=${Date.now()}`, cookie),
+      page: (offset: number, limit: number) => neteaseRequest(
+        `/playlist/track/all?id=${encodedPlaylistId}&offset=${offset}&limit=${limit}&timestamp=${Date.now()}`, cookie,
+      ),
     },
   ]
 
-  for (const loadTracks of endpointLoaders) {
+  for (const source of sources) {
     try {
-      const tracks = await loadTracks()
-      const normalizedTracks = tracks
-        .map(normalizeNeteaseRemoteTrack)
-        .filter((track): track is RemotePlaylist['tracks'][number] => Boolean(track))
-
-      if (normalizedTracks.length > 0) {
-        return normalizedTracks
+      const body = asRecord((await source.detail()).body)
+      const playlist = asRecord(body.playlist)
+      if (String(body.code) !== '200' || !Array.isArray(playlist.trackIds) ||
+        (playlist.trackCount !== undefined && Number(playlist.trackCount) !== playlist.trackIds.length)) {
+        throw new Error('Incomplete NetEase playlist detail')
       }
-    } catch (error) {
-      logNeteasePlaylistTrackFailure(playlistId, error)
+
+      const trackIds = playlist.trackIds.map((entry) => String(asRecord(entry).id))
+      const tracks = normalizeNeteasePlaylistTracks(playlist.tracks, trackIds)
+      if (tracks) return tracks
+
+      const result: RemotePlaylist['tracks'] = []
+      for (let offset = 0; offset < trackIds.length; offset += PLAYLIST_TRACK_PAGE_SIZE) {
+        const ids = trackIds.slice(offset, offset + PLAYLIST_TRACK_PAGE_SIZE)
+        const page = asRecord((await source.page(offset, ids.length)).body)
+        const members = String(page.code) === '200' ? normalizeNeteasePlaylistTracks(page.songs, ids) : null
+        if (!members) throw new Error('Incomplete NetEase playlist tracks')
+        result.push(...members)
+      }
+      return result
+    } catch {
+      console.warn('[auralis:netease-playlist-track-fallback]')
     }
   }
 
-  return []
+  throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云未返回完整的歌单曲目，请稍后重试。')
+}
+
+function normalizeNeteasePlaylistTracks(items: unknown, trackIds: string[]): RemotePlaylist['tracks'] | null {
+  if (!Array.isArray(items)) return null
+
+  const expected = new Set(trackIds)
+  const tracksById = new Map<string, RemotePlaylist['tracks'][number]>()
+  for (const item of items) {
+    const track = normalizeNeteaseRemoteTrack(item)
+    if (!track?.neteaseId || !expected.has(track.neteaseId)) return null
+    tracksById.set(track.neteaseId, track)
+  }
+  const tracks: RemotePlaylist['tracks'] = []
+  for (const id of trackIds) {
+    const track = tracksById.get(id)
+    if (!track) return null
+    tracks.push(track)
+  }
+  return tracks
 }
 
 async function resolveNeteaseSession(cookie: string): Promise<AuthSession> {
@@ -1102,11 +1120,6 @@ function logNeteaseLyricFallback(
   },
 ) {
   console.info('[auralis:netease-lyric-fallback]')
-}
-
-function logNeteasePlaylistTrackFailure(playlistId: string, error: unknown) {
-  console.warn(
-    '[auralis:netease-playlist-track-fallback]')
 }
 
 function normalizeNeteasePlaylist(value: unknown, ownerUserId: string): Omit<RemotePlaylist, 'tracks'> | null {

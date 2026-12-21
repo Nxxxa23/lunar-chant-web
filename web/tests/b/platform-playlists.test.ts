@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import type { PlatformPlaylist, Track } from "../../src/shared/contracts";
 import {
@@ -6,6 +7,11 @@ import {
   setMembership,
 } from "../../src/server/platform/playlists";
 import { PlatformError } from "../../src/server/platform/request";
+import { getNeteaseUserPlaylists } from "../../src/server/platform/neteaseService";
+
+const netease = createRequire(import.meta.url)(
+  "@neteasecloudmusicapienhanced/api",
+);
 
 const track: Track = {
   id: "kugou:YWJj",
@@ -52,4 +58,87 @@ test("Kugou removal requires the playlist membership id", async () => {
       error instanceof PlatformError &&
       error.code === "PROVIDER_ENTRY_ID_MISSING",
   );
+});
+
+test("NetEase reads beyond the first playlist and track pages, preserving order and empty playlists", async (t) => {
+  const ids = Array.from({ length: 1001 }, (_, index) => index + 1);
+  const list = Array.from({ length: 51 }, (_, index) => ({ id: index + 1 }));
+  const listPages: number[] = [];
+  const trackPages: number[] = [];
+  t.mock.method(
+    netease,
+    "user_playlist",
+    async ({ offset, limit }: { offset: number; limit: number }) => {
+      listPages.push(offset);
+      return {
+        body: {
+          code: 200,
+          playlist: list.slice(offset, offset + limit),
+          more: offset + limit < list.length,
+        },
+      };
+    },
+  );
+  t.mock.method(netease, "playlist_detail", async ({ id }: { id: string }) => {
+    const members = id === "51" ? ids : [];
+    return {
+      body: {
+        code: 200,
+        playlist: {
+          trackIds: members.map((id) => ({ id })),
+          trackCount: members.length,
+          tracks: [],
+        },
+      },
+    };
+  });
+  t.mock.method(
+    netease,
+    "playlist_track_all",
+    async ({ offset, limit }: { offset: number; limit: number }) => {
+      trackPages.push(offset);
+      return {
+        body: {
+          code: 200,
+          songs: ids
+            .slice(offset, offset + limit)
+            .reverse()
+            .map((id) => ({ id, name: `Track ${id}` })),
+        },
+      };
+    },
+  );
+
+  const playlists = await getNeteaseUserPlaylists("test-cookie", "123");
+  assert.deepEqual(listPages, [0, 50]);
+  assert.deepEqual(trackPages, [0, 1000]);
+  assert.equal(playlists.length, 51);
+  assert.deepEqual(playlists[0].tracks, []);
+  assert.deepEqual(
+    playlists[50].tracks.map((track) => track.neteaseId),
+    ids.map(String),
+  );
+});
+
+test("NetEase fails readback when listed tracks cannot be fetched", async (t) => {
+  const detail = {
+    code: 200,
+    playlist: { trackIds: [{ id: 1 }], trackCount: 1, tracks: [] },
+  };
+  t.mock.method(netease, "user_playlist", async () => ({
+    body: { code: 200, playlist: [{ id: 1 }], more: false },
+  }));
+  t.mock.method(netease, "playlist_detail", async () => ({ body: detail }));
+  t.mock.method(netease, "playlist_track_all", async () => {
+    throw new Error("upstream unavailable");
+  });
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    new URL(url).pathname.endsWith("/playlist/detail")
+      ? Response.json(detail)
+      : Response.json({ code: 200, songs: [] }),
+  );
+
+  await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
+    code: "NETEASE_PLAYLIST_READ_FAILED",
+  });
 });
