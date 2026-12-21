@@ -1,0 +1,81 @@
+import { expect, test } from "@playwright/test";
+import type { ReleaseVersion } from "../../src/shared/contracts";
+
+test("homepage keeps the same audio node when opening and closing the full-screen player", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "LunarChant" })).toBeVisible();
+  const audio = await page.locator("audio").elementHandle();
+  await page.getByRole("link", { name: "打开全屏播放器" }).click();
+  await expect(page).toHaveURL(/\/player$/);
+  await expect(
+    page.getByRole("button", { name: "退出全屏播放器" }),
+  ).toBeVisible();
+  expect(
+    await audio?.evaluate(
+      (element) => element === document.querySelector("audio"),
+    ),
+  ).toBe(true);
+  await page.getByRole("button", { name: "退出全屏播放器" }).click();
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test("the public version endpoint uses the rendered build and prompts for a newer build", async ({
+  page,
+  request,
+}) => {
+  const response = await request.get("/api/v1/app/version");
+  expect(response.ok()).toBe(true);
+  expect(response.headers()["cache-control"]).toBe("no-store");
+  const release = (await response.json()) as ReleaseVersion;
+  await page.route("**/api/v1/app/version", (route) =>
+    route.fulfill({ json: { ...release, buildId: release.buildId + "-new" } }),
+  );
+  await page.goto("/");
+  await expect(
+    page.locator('meta[name="lunarchant-build-id"]'),
+  ).toHaveAttribute("content", release.buildId);
+  await expect(
+    page.getByRole("button", { name: "刷新到新版本" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "最小化更新提示" }).click();
+  await page.getByRole("button", { name: "展开更新提示" }).click();
+  await expect(
+    page.getByRole("button", { name: "刷新到新版本" }),
+  ).toBeVisible();
+});
+
+test("signed-in account can search and close and reopen the result panel", async ({
+  browser,
+}) => {
+  const storageState = process.env.PLAYWRIGHT_ACCOUNT_STATE;
+  test.skip(
+    !storageState,
+    "Requires a merged server and an authenticated test account",
+  );
+  const context = await browser.newContext({ storageState, baseURL });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    const search = page.getByRole("searchbox", { name: "搜索音乐" });
+    const response = page.waitForResponse((result) =>
+      result.url().includes("/api/v1/music/search?"),
+    );
+    await search.fill(process.env.PLAYWRIGHT_SEARCH_QUERY ?? "音乐");
+    expect((await response).ok()).toBe(true);
+    await expect(
+      page.getByRole("button", { name: "播放歌曲" }).first(),
+    ).toBeVisible();
+    await page.getByRole("heading", { name: "LunarChant" }).click();
+    await expect(
+      page.getByRole("button", { name: "播放歌曲" }).first(),
+    ).toHaveCount(0);
+    await search.focus();
+    await expect(
+      page.getByRole("button", { name: "播放歌曲" }).first(),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});

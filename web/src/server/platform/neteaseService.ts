@@ -1,0 +1,1381 @@
+import { PlatformError, platformFetch, withPlatformTimeout } from './request'
+import crypto from 'node:crypto'
+import { createRequire } from 'node:module'
+import type {
+  AuthSession,
+  KugouLyricsResult,
+  NeteaseCaptchaLoginResult,
+  NeteaseCaptchaResult,
+  NeteaseQrCheckResult,
+  NeteaseQrImageResult,
+  NeteaseQrKeyResult,
+  RemotePlaylist,
+  RemotePlaylistMutationResult,
+  TimedLyricLine,
+  Track,
+} from '@/shared/types'
+
+const NETEASE_API_BASE_URL = 'https://apis.netstart.cn/music'
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LunarChant/1.1.0'
+const qrLoginCookieByKey = new Map<string, { cookie: string; expiresAt: number }>()
+const require = createRequire(import.meta.url)
+const enhancedNeteaseApi = require('@neteasecloudmusicapienhanced/api') as {
+  captcha_sent: EnhancedNeteaseApiFunction
+  captcha_verify: EnhancedNeteaseApiFunction
+  login_cellphone: EnhancedNeteaseApiFunction
+  login_qr_check: EnhancedNeteaseApiFunction
+  login_qr_create: EnhancedNeteaseApiFunction
+  login_qr_key: EnhancedNeteaseApiFunction
+  login_status: EnhancedNeteaseApiFunction
+  playlist_create: EnhancedNeteaseApiFunction
+  playlist_delete: EnhancedNeteaseApiFunction
+  playlist_detail: EnhancedNeteaseApiFunction
+  playlist_track_all: EnhancedNeteaseApiFunction
+  playlist_tracks: EnhancedNeteaseApiFunction
+  user_playlist: EnhancedNeteaseApiFunction
+  vip_info_v2: EnhancedNeteaseApiFunction
+}
+
+type EnhancedNeteaseApiFunction = (params?: Record<string, unknown>) => Promise<{
+  status?: number
+  body?: unknown
+  cookie?: string[]
+}>
+
+interface NeteaseResponse {
+  status: number
+  body: unknown
+  cookies: string[]
+}
+
+class NeteaseHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly apiCode: string | number | null,
+  ) {
+    super(message)
+  }
+}
+
+export async function getNeteaseQrKey(): Promise<NeteaseQrKeyResult> {
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_key)
+  const body = asRecord(response.body)
+  const data = asRecord(body.data)
+  const key = typeof data.unikey === 'string' ? data.unikey : ''
+
+  if (!key) {
+    throw new Error('网易云没有返回有效的二维码 key。')
+  }
+
+  storeNeteaseQrCookies(key, response.cookies)
+
+  return { key }
+}
+
+export async function createNeteaseQrImage(key: string): Promise<NeteaseQrImageResult> {
+  const normalizedKey = key.trim()
+
+  if (!normalizedKey) {
+    throw new Error('缺少网易云二维码 key。')
+  }
+
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_create, {
+    key: normalizedKey,
+    qrimg: true,
+    cookie: getNeteaseQrCookie(normalizedKey),
+  })
+  const body = asRecord(response.body)
+  const data = asRecord(body.data)
+  const qrUrl = typeof data.qrurl === 'string' ? data.qrurl : ''
+  const qrImage = typeof data.qrimg === 'string' ? data.qrimg : ''
+
+  if (!qrUrl || !qrImage) {
+    throw new Error('网易云没有返回有效的二维码图片。')
+  }
+
+  storeNeteaseQrCookies(normalizedKey, response.cookies)
+
+  return {
+    key: normalizedKey,
+    qrUrl,
+    qrImage,
+  }
+}
+
+export async function checkNeteaseQrLogin(key: string): Promise<NeteaseQrCheckResult> {
+  const normalizedKey = key.trim()
+
+  if (!normalizedKey) {
+    throw new Error('缺少网易云二维码 key。')
+  }
+
+  const response = await requestNeteaseQrCheck(normalizedKey)
+  const body = asRecord(response.body)
+  const code = typeof body.code === 'number' ? body.code : 0
+  const message = typeof body.message === 'string' ? body.message : getNeteaseQrStatusMessage(code)
+
+  storeNeteaseQrCookies(normalizedKey, response.cookies)
+
+  if (code === 803) {
+    const cookie = mergeCookieTexts(getNeteaseQrCookie(normalizedKey), typeof body.cookie === 'string' ? body.cookie : '', buildCookie(response.cookies))
+    const session = (await createNeteaseSessionFromBody(cookie, body)) ?? await resolveNeteaseSession(cookie)
+    qrLoginCookieByKey.delete(normalizedKey)
+
+    return {
+      status: 'authorized',
+      code,
+      message,
+      session,
+    }
+  }
+
+  if (code === 800 || code === 404) {
+    qrLoginCookieByKey.delete(normalizedKey)
+  }
+
+  return {
+    status: getNeteaseQrStatus(code),
+    code,
+    message,
+  }
+}
+
+async function requestNeteaseQrCheck(key: string): Promise<NeteaseResponse> {
+  try {
+    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_check, {
+      key,
+      cookie: getNeteaseQrCookie(key),
+    })
+
+    if (pickNeteaseApiCode(response.body) === 502) {
+      return callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_check, {
+        key,
+        noCookie: true,
+      })
+    }
+
+    return response
+  } catch (error) {
+    if (isNeteaseHttpError(error, 502)) {
+      return callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_check, {
+        key,
+        noCookie: true,
+      })
+    }
+
+    if (!isNeteaseNotFoundError(error)) {
+      throw error
+    }
+
+    await delay(650)
+
+    try {
+      return await callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_check, {
+        key,
+        cookie: getNeteaseQrCookie(key),
+      })
+    } catch (retryError) {
+      if (isNeteaseHttpError(retryError, 502)) {
+        return callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_check, {
+          key,
+          noCookie: true,
+        })
+      }
+
+      if (!isNeteaseNotFoundError(retryError)) {
+        throw retryError
+      }
+
+      return {
+        status: 200,
+        body: {
+          code: 404,
+          message: '二维码状态接口返回 Not Found，请刷新二维码后重试。',
+        },
+        cookies: [],
+      }
+    }
+  }
+}
+
+export async function sendNeteaseCaptcha(mobile: string): Promise<NeteaseCaptchaResult> {
+  assertMobile(mobile)
+
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.captcha_sent, {
+    phone: mobile,
+    ctcode: '86',
+  })
+  const body = asRecord(response.body)
+  const code = typeof body.code === 'number' ? body.code : response.status
+
+  return {
+    ok: code === 200,
+    message: typeof body.message === 'string' ? body.message : code === 200 ? '网易云验证码已发送。' : '网易云验证码发送失败。',
+  }
+}
+
+export async function loginNeteaseByCaptcha(mobile: string, captcha: string): Promise<NeteaseCaptchaLoginResult> {
+  assertMobile(mobile)
+
+  const normalizedCaptcha = captcha.trim()
+
+  if (!/^\d{4,8}$/.test(normalizedCaptcha)) {
+    throw new Error('请输入正确的网易云短信验证码')
+  }
+
+  await verifyNeteaseCaptcha(mobile, normalizedCaptcha)
+
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_cellphone, {
+    phone: mobile,
+    captcha: normalizedCaptcha,
+    countrycode: '86',
+  })
+  const body = asRecord(response.body)
+  const code = typeof body.code === 'number' ? body.code : 0
+  const cookie = buildCookie(response.cookies) || (typeof body.cookie === 'string' ? body.cookie : '')
+
+  if (code !== 200 || !cookie) {
+    throw new Error(typeof body.message === 'string' ? body.message : '网易云验证码登录失败，请检查手机号和验证码。')
+  }
+
+  return {
+    session: (await createNeteaseSessionFromBody(cookie, body)) ?? await resolveNeteaseSession(cookie),
+    message: '网易云登录成功。',
+  }
+}
+
+async function verifyNeteaseCaptcha(mobile: string, captcha: string) {
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.captcha_verify, {
+    phone: mobile,
+    captcha,
+    ctcode: '86',
+  })
+  const body = asRecord(response.body)
+
+  if (body.data !== true) {
+    throw new Error(typeof body.message === 'string' ? body.message : '网易云验证码错误或已过期，请重新获取验证码。')
+  }
+}
+
+export async function searchNeteaseTracks(keyword: string, cookie: string, page = 1, limit = 30): Promise<Track[]> {
+  const trimmedKeyword = keyword.trim()
+
+  if (!trimmedKeyword) {
+    return []
+  }
+
+  const encodedKeyword = encodeURIComponent(trimmedKeyword)
+  const endpointLoaders = [
+    async () => {
+      const response = await neteaseRequest(`/cloudsearch?keywords=${encodedKeyword}&limit=${limit}&offset=${(page - 1) * limit}&timestamp=${Date.now()}`, cookie)
+      return normalizeNeteaseSearchResponse(response.body)
+    },
+    async () => {
+      const response = await neteaseRequest(`/search?keywords=${encodedKeyword}&limit=${limit}&offset=${(page - 1) * limit}&timestamp=${Date.now()}`, cookie)
+      return normalizeNeteaseSearchResponse(response.body)
+    },
+  ]
+
+  for (const loadTracks of endpointLoaders) {
+    try {
+      const tracks = await loadTracks()
+
+      if (tracks.length > 0) {
+        return tracks
+      }
+    } catch {
+      // cloudsearch 偶发失败时继续尝试旧搜索接口。
+    }
+  }
+
+  return []
+}
+
+export async function getNeteaseDailyRecommend(cookie: string): Promise<Track[]> {
+  const response = await neteaseRequest(`/recommend/songs?timestamp=${Date.now()}`, cookie)
+  const body = asRecord(response.body)
+  const data = asRecord(body.data)
+  const songs = Array.isArray(data.dailySongs) ? data.dailySongs : []
+
+  return songs.map(normalizeNeteaseSong).filter((track): track is Track => Boolean(track))
+}
+
+export async function getNeteaseMoreSongs(cookie: string): Promise<Track[]> {
+  const endpointLoaders = [
+    async () => {
+      const response = await neteaseRequest(`/personalized/newsong?limit=30&timestamp=${Date.now()}`, cookie)
+      const body = asRecord(response.body)
+      const songs = Array.isArray(body.result) ? body.result : []
+
+      return songs.map(normalizeNeteaseSongCandidate).filter((track): track is Track => Boolean(track))
+    },
+    async () => {
+      const response = await neteaseRequest(`/top/song?type=0&timestamp=${Date.now()}`, cookie)
+      const body = asRecord(response.body)
+      const songs = Array.isArray(body.data) ? body.data : []
+
+      return songs.map(normalizeNeteaseSong).filter((track): track is Track => Boolean(track))
+    },
+  ]
+
+  for (const loadSongs of endpointLoaders) {
+    try {
+      const songs = await loadSongs()
+
+      if (songs.length > 0) {
+        return dedupeTracks(songs)
+      }
+    } catch {
+      // 第三方网易云接口偶发 5xx/空响应时继续尝试下一个来源。
+    }
+  }
+
+  return []
+}
+
+export async function getNeteaseUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemotePlaylist[]> {
+  const userId = fallbackUserId?.trim() || (await resolveNeteaseSession(cookie)).userId
+
+  if (!userId || userId.startsWith('netease-cookie-')) {
+    throw new Error('当前网易云登录信息缺少真实用户 ID，请重新登录后再同步歌单。')
+  }
+
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.user_playlist, {
+    uid: userId,
+    limit: 50,
+    cookie,
+  })
+  const body = asRecord(response.body)
+  const playlists = Array.isArray(body.playlist) ? body.playlist : []
+
+  console.info(
+    '[auralis:remote-playlists]')
+
+  return Promise.all(
+    playlists
+      .map((playlist) => normalizeNeteasePlaylist(playlist, userId))
+      .filter((playlist): playlist is Omit<RemotePlaylist, 'tracks'> => Boolean(playlist))
+      .map(async (playlist) => ({
+        ...playlist,
+        tracks: await getNeteasePlaylistTracks(playlist.listId, cookie),
+      })),
+  )
+}
+
+export async function createNeteaseRemotePlaylist(cookie: string, title: string): Promise<RemotePlaylistMutationResult> {
+  {
+    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_create, {
+      name: title.trim() || '新建歌单',
+      privacy: '0',
+      type: 'NORMAL',
+      cookie,
+    })
+    const body = asRecord(response.body)
+    const playlist = asRecord(body.playlist)
+    const rawId = playlist.id ?? body.id
+    const playlistId = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : undefined
+
+    ensureNeteaseMutationSuccess(body, '创建网易云歌单失败')
+
+    return {
+      ok: true,
+      message: '网易云歌单已创建。',
+      playlistId,
+    }
+  }
+
+  const response = await neteaseRequest(`/playlist/create?name=${encodeURIComponent(title.trim() || '新建歌单')}&timestamp=${Date.now()}`, cookie)
+  const body = asRecord(response.body)
+  const playlist = asRecord(body.playlist)
+  const rawId = playlist.id ?? body.id
+  const playlistId = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : undefined
+
+  ensureNeteaseMutationSuccess(body, '创建网易云歌单失败')
+
+  return {
+    ok: true,
+    message: '网易云歌单已创建。',
+    playlistId,
+  }
+}
+
+export async function deleteNeteaseRemotePlaylist(cookie: string, playlistId: string): Promise<RemotePlaylistMutationResult> {
+  {
+    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_delete, {
+      id: playlistId,
+      cookie,
+    })
+    const body = asRecord(response.body)
+
+    ensureNeteaseMutationSuccess(body, '删除网易云歌单失败')
+
+    return {
+      ok: true,
+      message: '网易云歌单已删除。',
+      playlistId,
+    }
+  }
+
+  const response = await neteaseRequest(`/playlist/delete?id=${encodeURIComponent(playlistId)}&timestamp=${Date.now()}`, cookie)
+  const body = asRecord(response.body)
+
+  ensureNeteaseMutationSuccess(body, '删除网易云歌单失败')
+
+  return {
+    ok: true,
+    message: '网易云歌单已删除。',
+    playlistId,
+  }
+}
+
+export async function addNeteaseRemotePlaylistTracks(cookie: string, playlistId: string, tracks: Track[]): Promise<RemotePlaylistMutationResult> {
+  return updateNeteaseRemotePlaylistTracks(cookie, playlistId, tracks, 'add')
+}
+
+export async function removeNeteaseRemotePlaylistTracks(cookie: string, playlistId: string, tracks: Track[]): Promise<RemotePlaylistMutationResult> {
+  return updateNeteaseRemotePlaylistTracks(cookie, playlistId, tracks, 'del')
+}
+
+export async function resolveNeteaseTrack(track: Track, cookie: string): Promise<Track> {
+  const neteaseId = track.neteaseId ?? (track.source === 'netease' ? track.id.replace(/^netease:/, '') : '')
+
+  if (!neteaseId) {
+    throw new Error('当前网易云歌曲缺少歌曲 id。')
+  }
+
+  const audioUrl = await resolveNeteaseAudioUrl(neteaseId, cookie)
+
+  if (!audioUrl) {
+    throw new Error('网易云没有返回可播放地址，可能是版权或账号权限限制。')
+  }
+
+  return {
+    ...track,
+    source: 'netease',
+    neteaseId,
+    audioUrl,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+async function resolveNeteaseAudioUrl(neteaseId: string, cookie: string) {
+  const encodedId = encodeURIComponent(neteaseId)
+  const candidates = [
+    `/song/url/v1?id=${encodedId}&level=exhigh`,
+    `/song/url/v1?id=${encodedId}&level=standard`,
+    `/song/url?id=${encodedId}&br=320000`,
+    `/song/download/url?id=${encodedId}&br=320000`,
+  ]
+
+  for (const path of candidates) {
+    try {
+      const response = await neteaseRequest(`${path}&timestamp=${Date.now()}`, cookie)
+      const audioUrl = pickNeteaseAudioUrl(response.body)
+
+      if (audioUrl) {
+        return audioUrl
+      }
+    } catch (error) {
+      logNeteaseAudioUrlFallback(neteaseId, path, error)
+    }
+  }
+
+  return ''
+}
+
+function logNeteaseAudioUrlFallback(neteaseId: string, path: string, error: unknown) {
+  console.warn(
+    '[auralis:netease-audio-url-fallback]')
+}
+
+function pickNeteaseAudioUrl(body: unknown) {
+  const root = asRecord(body)
+  const data = root.data
+
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const url = asRecord(item).url
+
+      if (typeof url === 'string' && url.trim()) {
+        return url
+      }
+    }
+
+    return ''
+  }
+
+  const url = asRecord(data).url
+  return typeof url === 'string' && url.trim() ? url : ''
+}
+
+export async function getNeteaseLyrics(track: Track, cookie: string): Promise<KugouLyricsResult | null> {
+  const neteaseId = track.neteaseId ?? (track.source === 'netease' ? track.id.replace(/^netease:/, '') : '')
+
+  if (!neteaseId) {
+    return null
+  }
+
+  const response = await neteaseRequest(`/lyric?id=${encodeURIComponent(neteaseId)}&timestamp=${Date.now()}`, cookie)
+  const body = asRecord(response.body)
+  const tlyric = asRecord(body.tlyric)
+  const translationText = typeof tlyric.lyric === 'string' ? tlyric.lyric : ''
+  const translationLines = parseNeteaseTranslationText(translationText)
+  const romalrc = asRecord(body.romalrc)
+  const romanizationText = typeof romalrc.lyric === 'string' ? romalrc.lyric : ''
+  const romanizationLines = parseNeteaseRomanizationText(romanizationText)
+  const yrc = asRecord(body.yrc)
+  const yrcLyric = typeof yrc.lyric === 'string' ? yrc.lyric : ''
+  const yrcLines = parseNeteaseYrcText(yrcLyric)
+
+  if (yrcLines.length > 0) {
+    return {
+      kind: 'krc',
+      raw: yrcLyric,
+      lines: mergeNeteaseLyricAssist(yrcLines, translationLines, romanizationLines),
+    }
+  }
+
+  const klyric = asRecord(body.klyric)
+  const klyricText = typeof klyric.lyric === 'string' ? klyric.lyric : ''
+  const klyricLines = parseNeteaseKlyricText(klyricText)
+
+  if (klyricLines.length > 0) {
+    return {
+      kind: 'krc',
+      raw: klyricText,
+      lines: mergeNeteaseLyricAssist(klyricLines, translationLines, romanizationLines),
+    }
+  }
+
+  const lrc = asRecord(body.lrc)
+  const lyric = typeof lrc.lyric === 'string' ? lrc.lyric : ''
+
+  if (!lyric.trim()) {
+    logNeteaseLyricFallback(neteaseId, {
+      hasYrc: Boolean(yrcLyric.trim()),
+      hasKlyric: Boolean(klyricText.trim()),
+      hasLrc: false,
+      yrcLength: yrcLyric.length,
+      klyricLength: klyricText.length,
+    })
+    return null
+  }
+
+  logNeteaseLyricFallback(neteaseId, {
+    hasYrc: Boolean(yrcLyric.trim()),
+    hasKlyric: Boolean(klyricText.trim()),
+    hasLrc: true,
+    yrcLength: yrcLyric.length,
+    klyricLength: klyricText.length,
+  })
+
+  return {
+    kind: 'krc',
+    raw: lyric,
+    lines: mergeNeteaseLyricAssist(parseNeteasePlainLrcText(lyric), translationLines, romanizationLines),
+  }
+}
+
+async function getNeteasePlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
+  const enhancedEndpointLoaders = [
+    async () => {
+      const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_track_all, {
+        id: playlistId,
+        limit: 1000,
+        cookie,
+      })
+      const body = asRecord(response.body)
+      return Array.isArray(body.songs) ? body.songs : []
+    },
+    async () => {
+      const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_detail, {
+        id: playlistId,
+        cookie,
+      })
+      const body = asRecord(response.body)
+      const playlist = asRecord(body.playlist)
+      return Array.isArray(playlist.tracks) ? playlist.tracks : []
+    },
+  ]
+
+  for (const loadTracks of enhancedEndpointLoaders) {
+    try {
+      const tracks = await loadTracks()
+      const normalizedTracks = tracks
+        .map(normalizeNeteaseRemoteTrack)
+        .filter((track): track is RemotePlaylist['tracks'][number] => Boolean(track))
+
+      if (normalizedTracks.length > 0) {
+        return normalizedTracks
+      }
+    } catch (error) {
+      logNeteasePlaylistTrackFailure(playlistId, error)
+    }
+  }
+
+  const encodedPlaylistId = encodeURIComponent(playlistId)
+  const endpointLoaders = [
+    async () => {
+      const response = await neteaseRequest(`/playlist/track/all?id=${encodedPlaylistId}&limit=1000&timestamp=${Date.now()}`, cookie)
+      const body = asRecord(response.body)
+      return Array.isArray(body.songs) ? body.songs : []
+    },
+    async () => {
+      const response = await neteaseRequest(`/playlist/detail?id=${encodedPlaylistId}&timestamp=${Date.now()}`, cookie)
+      const body = asRecord(response.body)
+      const playlist = asRecord(body.playlist)
+      return Array.isArray(playlist.tracks) ? playlist.tracks : []
+    },
+  ]
+
+  for (const loadTracks of endpointLoaders) {
+    try {
+      const tracks = await loadTracks()
+      const normalizedTracks = tracks
+        .map(normalizeNeteaseRemoteTrack)
+        .filter((track): track is RemotePlaylist['tracks'][number] => Boolean(track))
+
+      if (normalizedTracks.length > 0) {
+        return normalizedTracks
+      }
+    } catch (error) {
+      logNeteasePlaylistTrackFailure(playlistId, error)
+    }
+  }
+
+  return []
+}
+
+async function resolveNeteaseSession(cookie: string): Promise<AuthSession> {
+  const normalizedCookie = cookie.trim()
+
+  if (!normalizedCookie) {
+    throw new Error('网易云登录成功，但没有返回有效 Cookie。')
+  }
+
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_status, {
+    cookie: normalizedCookie,
+  })
+  const body = asRecord(response.body)
+  const data = asRecord(body.data)
+  const profile = asRecord(data.profile)
+  const account = asRecord(data.account)
+  const userIdValue = profile.userId ?? account.id
+  const userId = typeof userIdValue === 'number' || typeof userIdValue === 'string' ? String(userIdValue) : ''
+  const fallbackUserId = `netease-cookie-${crypto.createHash('sha256').update(normalizedCookie).digest('hex').slice(0, 16)}`
+
+  return withNeteaseVipState({
+    provider: 'netease',
+    userId: userId || fallbackUserId,
+    cookie: normalizedCookie,
+    nickname: typeof profile.nickname === 'string' ? profile.nickname : undefined,
+    avatarUrl: typeof profile.avatarUrl === 'string' ? profile.avatarUrl : null,
+  })
+}
+
+async function createNeteaseSessionFromBody(cookie: string, body: unknown): Promise<AuthSession | null> {
+  const normalizedCookie = cookie.trim()
+  const root = asRecord(body)
+  const profile = asRecord(root.profile)
+  const account = asRecord(root.account)
+  const nestedData = asRecord(root.data)
+  const nestedProfile = asRecord(nestedData.profile)
+  const nestedAccount = asRecord(nestedData.account)
+  const userIdValue = profile.userId ?? account.id ?? nestedProfile.userId ?? nestedAccount.id
+  const userId = typeof userIdValue === 'number' || typeof userIdValue === 'string' ? String(userIdValue) : ''
+
+  if (!normalizedCookie || !userId) {
+    return null
+  }
+
+  const nickname = firstString(profile.nickname, nestedProfile.nickname)
+  const avatarUrl = firstString(profile.avatarUrl, nestedProfile.avatarUrl)
+
+  return withNeteaseVipState({
+    provider: 'netease',
+    userId,
+    cookie: normalizedCookie,
+    nickname,
+    avatarUrl: avatarUrl ?? null,
+  })
+}
+
+async function withNeteaseVipState(session: AuthSession): Promise<AuthSession> {
+  try {
+    return {
+      ...session,
+      hasVip: await getNeteaseVipState(session.cookie, session.userId),
+    }
+  } catch (error) {
+    console.warn(
+      '[auralis:netease-vip-state]')
+
+    return {
+      ...session,
+      hasVip: false,
+    }
+  }
+}
+
+async function getNeteaseVipState(cookie: string, userId: string) {
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.vip_info_v2, {
+    cookie,
+    uid: userId,
+  })
+
+  return hasActiveNeteaseVip(response.body)
+}
+
+async function callEnhancedNeteaseApi(fn: EnhancedNeteaseApiFunction, params: Record<string, unknown> = {}): Promise<NeteaseResponse> {
+  try {
+    const result = await withPlatformTimeout(fn(params))
+    const status = typeof result.status === 'number' ? result.status : 200
+    const body = result.body ?? result
+    const cookies = Array.isArray(result.cookie) ? result.cookie : []
+
+    if (status !== 200) {
+      throw new NeteaseHttpError(
+        pickNeteaseErrorMessage(body) || `网易云本地接口请求失败：HTTP ${status}`,
+        status,
+        pickNeteaseApiCode(body),
+      )
+    }
+
+    return {
+      status,
+      body,
+      cookies,
+    }
+  } catch (error) {
+    if (error instanceof NeteaseHttpError || error instanceof PlatformError) {
+      throw error
+    }
+
+    const record = asRecord(error)
+    const body = record.body
+    const status = typeof record.status === 'number' ? record.status : 502
+    const message = pickNeteaseErrorMessage(body) || (error instanceof Error ? error.message : '') || `网易云本地接口请求失败：HTTP ${status}`
+
+    throw new NeteaseHttpError(message, status, pickNeteaseApiCode(body))
+  }
+}
+
+async function neteaseRequest(path: string, cookie?: string, options?: { suppressHttpErrorLog?: boolean }): Promise<NeteaseResponse> {
+  const response = await platformFetch(`${NETEASE_API_BASE_URL}${path}`, {
+    headers: {
+      'User-Agent': USER_AGENT,
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+  })
+  const text = await response.text()
+  const body = text ? (JSON.parse(text) as unknown) : null
+
+  if (!response.ok) {
+    const message = pickNeteaseErrorMessage(body)
+
+    if (!options?.suppressHttpErrorLog) {
+      console.warn(
+        '[auralis:netease-http-error]')
+    }
+
+    throw new NeteaseHttpError(
+      message ? `网易云接口请求失败：${message}` : `网易云接口请求失败：HTTP ${response.status}`,
+      response.status,
+      pickNeteaseApiCode(body),
+    )
+  }
+
+  return {
+    status: response.status,
+    body,
+    cookies: readSetCookies(response.headers),
+  }
+}
+
+function isNeteaseNotFoundError(error: unknown) {
+  return error instanceof Error && error.message.includes('Not Found')
+}
+
+function isNeteaseHttpError(error: unknown, status: number) {
+  return error instanceof NeteaseHttpError
+    ? error.status === status
+    : error instanceof Error && error.message.includes(`HTTP ${status}`)
+}
+
+function delay(milliseconds: number) {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, milliseconds)
+  })
+}
+
+function getNeteaseQrStatus(code: number): NeteaseQrCheckResult['status'] {
+  if (code === 802) {
+    return 'scanned'
+  }
+
+  if (code === 800 || code === 404) {
+    return 'expired'
+  }
+
+  return 'waiting'
+}
+
+function getNeteaseQrStatusMessage(code: number) {
+  if (code === 802) {
+    return '已扫码，请在手机上确认登录。'
+  }
+
+  if (code === 800) {
+    return '二维码已过期，请刷新后重试。'
+  }
+
+  return '等待扫码。'
+}
+
+function parseNeteaseKlyricText(klyricText: string): TimedLyricLine[] {
+  if (!klyricText.trim()) {
+    return []
+  }
+
+  return klyricText
+    .split(/\r?\n/)
+    .flatMap((line) => parseNeteaseKlyricLine(line))
+    .sort((a, b) => a.time - b.time)
+}
+
+function parseNeteasePlainLrcText(lrcText: string): TimedLyricLine[] {
+  if (!lrcText.trim()) {
+    return []
+  }
+
+  return lrcText
+    .split(/\r?\n/)
+    .flatMap((line) => parseNeteasePlainLrcLine(line))
+    .sort((a, b) => a.time - b.time)
+}
+
+function parseNeteasePlainLrcLine(line: string): TimedLyricLine[] {
+  const matches = [...line.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]/g)]
+  const text = line.replace(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]/g, '').trim()
+
+  if (matches.length === 0 || !text) {
+    return []
+  }
+
+  return matches.map((match) => ({
+    time: parseNeteaseLrcTimestamp(match),
+    text,
+  }))
+}
+
+function parseNeteaseTranslationText(translationText: string) {
+  return parseNeteasePlainLrcText(translationText)
+}
+
+function parseNeteaseRomanizationText(romanizationText: string) {
+  return parseNeteasePlainLrcText(romanizationText)
+}
+
+function mergeNeteaseLyricAssist(
+  lines: TimedLyricLine[],
+  translations: TimedLyricLine[],
+  romanizations: TimedLyricLine[],
+) {
+  if (lines.length === 0 || (translations.length === 0 && romanizations.length === 0)) {
+    return lines
+  }
+
+  return lines.map((line) => {
+    const translation = findNearestTranslation(line.time, translations)
+    const romanization = findNearestTranslation(line.time, romanizations)
+
+    if (!translation && !romanization) {
+      return line
+    }
+
+    return {
+      ...line,
+      translation: translation?.text,
+      romanization: romanization?.text,
+    }
+  })
+}
+
+function findNearestTranslation(time: number, translations: TimedLyricLine[]) {
+  const maxDeltaSeconds = 0.35
+  let bestMatch: TimedLyricLine | null = null
+  let bestDelta = Number.POSITIVE_INFINITY
+
+  for (const translation of translations) {
+    const delta = Math.abs(translation.time - time)
+
+    if (delta < bestDelta) {
+      bestDelta = delta
+      bestMatch = translation
+    }
+
+    if (translation.time - time > maxDeltaSeconds) {
+      break
+    }
+  }
+
+  return bestMatch && bestDelta <= maxDeltaSeconds ? bestMatch : null
+}
+
+function parseNeteaseLrcTimestamp(match: RegExpMatchArray) {
+  const minutes = Number(match[1] ?? 0)
+  const seconds = Number(match[2] ?? 0)
+  const milliseconds = Number((match[3] ?? '0').padEnd(3, '0'))
+
+  return minutes * 60 + seconds + milliseconds / 1000
+}
+
+function parseNeteaseKlyricLine(line: string): TimedLyricLine[] {
+  const lineMatch = line.match(/^\[(\d+),(\d+)](.+)$/)
+
+  if (!lineMatch) {
+    return []
+  }
+
+  const lineStartMs = Number(lineMatch[1])
+  const lineDurationMs = Number(lineMatch[2])
+  const content = lineMatch[3] ?? ''
+
+  if (!Number.isFinite(lineStartMs) || !Number.isFinite(lineDurationMs)) {
+    return []
+  }
+
+  const words = [...content.matchAll(/\((\d+),(\d+)(?:,\d+)?\)([^(]*)/g)]
+    .map((match) => {
+      const wordOffsetMs = Number(match[1])
+      const durationMs = Number(match[2])
+      const text = match[3] ?? ''
+      const startMs = lineStartMs + wordOffsetMs
+
+      return {
+        text,
+        start: startMs / 1000,
+        end: (startMs + durationMs) / 1000,
+      }
+    })
+    .filter((word) => word.text.length > 0 && Number.isFinite(word.start) && Number.isFinite(word.end) && word.end > word.start)
+  const text = words.map((word) => word.text).join('').trim()
+
+  if (!text || words.length === 0) {
+    return []
+  }
+
+  return [
+    {
+      time: lineStartMs / 1000,
+      duration: lineDurationMs / 1000,
+      text,
+      words,
+    },
+  ]
+}
+
+function parseNeteaseYrcText(yrcText: string): TimedLyricLine[] {
+  if (!yrcText.trim()) {
+    return []
+  }
+
+  return yrcText
+    .split(/\r?\n/)
+    .flatMap((line) => parseNeteaseYrcLine(line))
+    .sort((a, b) => a.time - b.time)
+}
+
+function parseNeteaseYrcLine(line: string): TimedLyricLine[] {
+  const lineMatch = line.match(/^\[(\d+),(\d+)](.+)$/)
+
+  if (!lineMatch) {
+    return []
+  }
+
+  const lineStartMs = Number(lineMatch[1])
+  const lineDurationMs = Number(lineMatch[2])
+  const content = lineMatch[3] ?? ''
+
+  if (!Number.isFinite(lineStartMs) || !Number.isFinite(lineDurationMs)) {
+    return []
+  }
+
+  const words = [...content.matchAll(/(?:\((\d+),(\d+)(?:,\d+)?\)|<(\d+),(\d+)(?:,\d+)?>)([^<(]*)/g)]
+    .map((match) => {
+      const rawStartMs = Number(match[1] ?? match[3])
+      const durationMs = Number(match[2] ?? match[4])
+      const startMs = rawStartMs >= lineStartMs ? rawStartMs : lineStartMs + rawStartMs
+      const text = match[5] ?? ''
+
+      return {
+        text,
+        start: startMs / 1000,
+        end: (startMs + durationMs) / 1000,
+      }
+    })
+    .filter((word) => word.text.length > 0 && Number.isFinite(word.start) && Number.isFinite(word.end) && word.end > word.start)
+  const text = words.map((word) => word.text).join('').trim()
+
+  if (!text || words.length === 0) {
+    return []
+  }
+
+  return [
+    {
+      time: lineStartMs / 1000,
+      duration: lineDurationMs / 1000,
+      text,
+      words,
+    },
+  ]
+}
+
+function normalizeNeteaseSong(value: unknown): Track | null {
+  const song = asRecord(value)
+  const rawId = song.id
+  const id = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : ''
+
+  if (!id) {
+    return null
+  }
+
+  const album = asRecord(song.al ?? song.album)
+  const artists = Array.isArray(song.ar) ? song.ar : Array.isArray(song.artists) ? song.artists : []
+  const firstArtist = asRecord(artists[0])
+  const now = new Date().toISOString()
+
+  return {
+    id: `netease:${id}`,
+    source: 'netease',
+    title: typeof song.name === 'string' ? song.name : '未知歌曲',
+    artist: artists.map((artist) => asRecord(artist).name).filter((name): name is string => typeof name === 'string' && Boolean(name.trim())).join(' / ') || '未知歌手',
+    album: typeof album.name === 'string' ? album.name : '未知专辑',
+    duration: typeof song.dt === 'number' ? Math.max(0, Math.round(song.dt / 1000)) : typeof song.duration === 'number' ? Math.max(0, Math.round(song.duration / 1000)) : 0,
+    audioUrl: '',
+    coverUrl: pickNeteaseCoverUrl(album, firstArtist),
+    format: 'mp3',
+    neteaseId: id,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function normalizeNeteaseSongCandidate(value: unknown): Track | null {
+  const item = asRecord(value)
+  return normalizeNeteaseSong(item.song ?? value)
+}
+
+function normalizeNeteaseSearchResponse(body: unknown) {
+  const result = asRecord(asRecord(body).result)
+  const songs = Array.isArray(result.songs) ? result.songs : []
+
+  return songs.map(normalizeNeteaseSong).filter((track): track is Track => Boolean(track))
+}
+
+function pickNeteaseCoverUrl(album: Record<string, unknown>, firstArtist: Record<string, unknown>) {
+  for (const value of [
+    album.picUrl,
+    album.blurPicUrl,
+    album.pic,
+    album.cover,
+    firstArtist.picUrl,
+    firstArtist.img1v1Url,
+  ]) {
+    if (typeof value === 'string' && value.trim()) {
+      return value
+    }
+  }
+
+  return null
+}
+
+function logNeteaseLyricFallback(
+  neteaseId: string,
+  payload: {
+    hasYrc: boolean
+    hasKlyric: boolean
+    hasLrc: boolean
+    yrcLength: number
+    klyricLength: number
+  },
+) {
+  console.info('[auralis:netease-lyric-fallback]')
+}
+
+function logNeteasePlaylistTrackFailure(playlistId: string, error: unknown) {
+  console.warn(
+    '[auralis:netease-playlist-track-fallback]')
+}
+
+function normalizeNeteasePlaylist(value: unknown, ownerUserId: string): Omit<RemotePlaylist, 'tracks'> | null {
+  const playlist = asRecord(value)
+  const rawId = playlist.id
+  const listId = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : ''
+
+  if (!listId) {
+    return null
+  }
+
+  return {
+    id: `netease-playlist:${listId}`,
+    provider: 'netease',
+    title: typeof playlist.name === 'string' ? playlist.name : '网易云歌单',
+    description: typeof playlist.description === 'string' && playlist.description.trim() ? playlist.description : '从网易云同步的歌单',
+    listId,
+    globalCollectionId: null,
+    ownerUserId,
+  }
+}
+
+function normalizeNeteaseRemoteTrack(value: unknown): RemotePlaylist['tracks'][number] | null {
+  const track = normalizeNeteaseSong(value)
+
+  if (!track?.neteaseId) {
+    return null
+  }
+
+  return {
+    id: track.id,
+    source: 'netease',
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration: track.duration,
+    coverUrl: track.coverUrl,
+    neteaseId: track.neteaseId,
+  }
+}
+
+function dedupeTracks(tracks: Track[]) {
+  const seen = new Set<string>()
+
+  return tracks.filter((track) => {
+    const key = track.neteaseId ?? track.id
+
+    if (seen.has(key)) {
+      return false
+    }
+
+    seen.add(key)
+    return true
+  })
+}
+
+async function updateNeteaseRemotePlaylistTracks(
+  cookie: string,
+  playlistId: string,
+  tracks: Track[],
+  op: 'add' | 'del',
+): Promise<RemotePlaylistMutationResult> {
+  const trackIds = tracks.map((track) => track.neteaseId ?? (track.source === 'netease' ? track.id.replace(/^netease:/, '') : '')).filter(Boolean)
+
+  if (trackIds.length === 0) {
+    throw new Error('所选歌曲缺少网易云歌曲 ID，无法推送到网易云歌单。')
+  }
+
+  {
+    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_tracks, {
+      op,
+      pid: playlistId,
+      tracks: trackIds.join(','),
+      cookie,
+    })
+    const body = unwrapEnhancedPlaylistMutationBody(response.body)
+
+    ensureNeteaseMutationSuccess(body, op === 'add' ? '添加歌曲到网易云歌单失败' : '从网易云歌单删除歌曲失败')
+
+    return {
+      ok: true,
+      message: op === 'add' ? `已添加 ${trackIds.length} 首歌曲到网易云歌单。` : `已从网易云歌单删除 ${trackIds.length} 首歌曲。`,
+      playlistId,
+    }
+  }
+
+  const response = await neteaseRequest(
+    `/playlist/tracks?op=${op}&pid=${encodeURIComponent(playlistId)}&tracks=${encodeURIComponent(trackIds.join(','))}&timestamp=${Date.now()}`,
+    cookie,
+  )
+  const body = asRecord(response.body)
+
+  ensureNeteaseMutationSuccess(body, op === 'add' ? '添加歌曲到网易云歌单失败' : '从网易云歌单删除歌曲失败')
+
+  return {
+    ok: true,
+    message: op === 'add' ? `已添加 ${trackIds.length} 首歌曲到网易云歌单。` : `已从网易云歌单删除 ${trackIds.length} 首歌曲。`,
+    playlistId,
+  }
+}
+
+function unwrapEnhancedPlaylistMutationBody(body: unknown) {
+  const root = asRecord(body)
+  const nestedBody = asRecord(root.body)
+
+  return Object.keys(nestedBody).length > 0 ? nestedBody : root
+}
+
+function ensureNeteaseMutationSuccess(body: Record<string, unknown>, fallbackMessage: string) {
+  const code = body.code
+
+  if (code === 200 || code === '200') {
+    return
+  }
+
+  throw new Error(typeof body.message === 'string' ? body.message : fallbackMessage)
+}
+
+function buildCookie(cookies: string[]) {
+  return cookies
+    .map((cookie) => cookie.split(';')[0]?.trim())
+    .filter((cookie): cookie is string => Boolean(cookie))
+    .join('; ')
+}
+
+function getNeteaseQrCookie(key: string) {
+  const entry = qrLoginCookieByKey.get(key)
+  return entry && entry.expiresAt > Date.now() ? entry.cookie : ''
+}
+
+function storeNeteaseQrCookies(key: string, cookies: string[]) {
+  const nextCookie = mergeCookieTexts(getNeteaseQrCookie(key), buildCookie(cookies))
+
+  if (nextCookie) {
+    const now = Date.now()
+    for (const [id, entry] of qrLoginCookieByKey) {
+      if (entry.expiresAt <= now) qrLoginCookieByKey.delete(id)
+    }
+    qrLoginCookieByKey.set(key, { cookie: nextCookie, expiresAt: now + 5 * 60_000 })
+    console.info(
+      '[auralis:netease-qr-cookie]')
+  }
+}
+
+function mergeCookieTexts(...cookieTexts: string[]) {
+  const cookieMap = new Map<string, string>()
+
+  cookieTexts
+    .flatMap((cookieText) => cookieText.split(';'))
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .forEach((part) => {
+      const separatorIndex = part.indexOf('=')
+
+      if (separatorIndex <= 0) {
+        return
+      }
+
+      const name = part.slice(0, separatorIndex)
+
+      if (isCookieAttributeName(name)) {
+        return
+      }
+
+      cookieMap.set(name, part.slice(separatorIndex + 1))
+    })
+
+  return Array.from(cookieMap.entries()).map(([key, value]) => `${key}=${value}`).join('; ')
+}
+
+function isCookieAttributeName(name: string) {
+  return ['path', 'expires', 'max-age', 'domain', 'secure', 'httponly', 'samesite'].includes(name.toLowerCase())
+}
+
+function readSetCookies(headers: Headers) {
+  const getSetCookie = (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie
+
+  if (getSetCookie) {
+    return getSetCookie.call(headers)
+  }
+
+  const cookie = headers.get('set-cookie')
+  return cookie ? [cookie] : []
+}
+
+function assertMobile(mobile: string) {
+  if (!/^1\d{10}$/.test(mobile.trim())) {
+    throw new Error('请输入正确的 11 位手机号')
+  }
+}
+
+function pickNeteaseErrorMessage(body: unknown) {
+  const record = asRecord(body)
+
+  for (const value of [record.message, record.msg, asRecord(record.data).message, asRecord(record.data).msg]) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+
+  return ''
+}
+
+function pickNeteaseApiCode(body: unknown) {
+  const record = asRecord(body)
+  const code = record.code ?? asRecord(record.data).code
+
+  return typeof code === 'number' || typeof code === 'string' ? code : null
+}
+
+function hasActiveNeteaseVip(body: unknown) {
+  const records = collectRecords(body)
+
+  return records.some((record) => {
+    const vipType = firstPositiveNumber(record.vipType, record.viptype)
+    const redVipLevel = firstPositiveNumber(record.redVipLevel, record.redvipLevel, record.redVipDynamicIconUrl ? 1 : 0)
+    const vipLevel = firstPositiveNumber(record.vipLevel)
+    const musicPackageLevel = firstPositiveNumber(record.musicPackageLevel, record.musicPackage)
+    const isVip = record.isVip === true || record.vip === true
+    const expireTime = firstPositiveNumber(record.expireTime, record.expiretime, record.endTime, record.vipExpireTime, record.vipExpire)
+
+    return isVip || vipType > 0 || redVipLevel > 0 || vipLevel > 0 || musicPackageLevel > 0 || isFutureTimestamp(expireTime)
+  })
+}
+
+function collectRecords(value: unknown, depth = 0): Record<string, unknown>[] {
+  if (depth > 5 || value === null || typeof value !== 'object') {
+    return []
+  }
+
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => collectRecords(item, depth + 1))
+  }
+
+  const record = value as Record<string, unknown>
+  return [record, ...Object.values(record).flatMap((item) => collectRecords(item, depth + 1))]
+}
+
+function firstPositiveNumber(...values: unknown[]) {
+  for (const value of values) {
+    const numberValue = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0
+
+    if (Number.isFinite(numberValue) && numberValue > 0) {
+      return numberValue
+    }
+  }
+
+  return 0
+}
+
+function isFutureTimestamp(value: number) {
+  if (value <= 0) {
+    return false
+  }
+
+  const timestamp = value < 10_000_000_000 ? value * 1000 : value
+  return timestamp > Date.now()
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+function firstString(...values: unknown[]) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+
+  return undefined
+}

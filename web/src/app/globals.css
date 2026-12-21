@@ -1,26 +1,349 @@
 @import "tailwindcss";
+@import "../styles/tokens.css";
+
+*:focus-visible {
+  outline: none;
+}
+
+/* Search/filter inputs rely on container focus styles, not browser focus rings. */
+input[type="search"]:focus,
+input[type="search"]:focus-visible,
+input:focus,
+input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+  color: var(--color-text);
+  background: var(--color-bg);
+  font-family:
+    "Segoe UI",
+    "Microsoft YaHei",
+    system-ui,
+    sans-serif;
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+/* 表单控件继承应用字体，避免按钮和输入框看起来像系统默认控件。 */
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  color: inherit;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+/* border-box 让宽高计算包含 padding 和 border，布局更稳定。 */
+* {
+  box-sizing: border-box;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+/* 全局隐藏滚动条，但不关闭元素本身的滚动能力。 */
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* 选中文本时使用品牌强调色的弱版本。 */
+::selection {
+  background: var(--color-accent-soft);
+}
+
+/* 圆形唱片封面使用的慢速旋转动画，避免 Tailwind 默认 animate-spin 太像 loading。 */
+@keyframes auralis-record-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lunarchant-shell-pop-header {
+  0% {
+    opacity: 0.72;
+    transform: translateY(-10px);
+  }
+
+  56% {
+    opacity: 1;
+    transform: translateY(2px);
+  }
+
+  78% {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lunarchant-shell-pop-main {
+  0% {
+    opacity: 0.68;
+    transform: translateY(18px);
+  }
+
+  58% {
+    opacity: 1;
+    transform: translateY(-4px);
+  }
+
+  80% {
+    opacity: 1;
+    transform: translateY(1px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lunarchant-shell-pop-player {
+  0% {
+    opacity: 0.62;
+  }
+
+  54% {
+    opacity: 1;
+  }
+
+  78% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes lunarchant-music-row-jelly {
+  0% {
+    transform: scale(1);
+  }
+
+  48% {
+    transform: scale(1.018);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
+
+.music-row-selected-jelly {
+  transform-origin: center;
+  animation: lunarchant-music-row-jelly 260ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+@keyframes lunarchant-player-primary-tap {
+  0% {
+    transform: scale(1) rotate(0deg);
+  }
+
+  42% {
+    transform: scale(0.9) rotate(-16deg);
+  }
+
+  72% {
+    transform: scale(1.08) rotate(8deg);
+  }
+
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes lunarchant-player-skip-left {
+  0% {
+    transform: translateX(0) scale(1);
+  }
+
+  45% {
+    transform: translateX(-7px) scale(0.92);
+  }
+
+  100% {
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes lunarchant-player-skip-right {
+  0% {
+    transform: translateX(0) scale(1);
+  }
+
+  45% {
+    transform: translateX(7px) scale(0.92);
+  }
+
+  100% {
+    transform: translateX(0) scale(1);
+  }
+}
+
+.player-primary-control-motion {
+  transform-origin: center;
+  transition:
+    background-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.player-primary-control-motion:active {
+  animation: lunarchant-player-primary-tap 360ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.player-skip-control-motion {
+  transform-origin: center;
+  transition:
+    background-color 180ms ease,
+    transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.player-skip-control-motion:hover {
+  transform: translateY(-1px) scale(1.04);
+}
+
+.player-skip-control-motion:active[data-skip-direction="previous"] {
+  animation: lunarchant-player-skip-left 280ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.player-skip-control-motion:active[data-skip-direction="next"] {
+  animation: lunarchant-player-skip-right 280ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.player-control-button {
+  @apply border-player-control-border bg-player-control-bg text-player-control-text shadow-player-control;
+
+  color: var(--player-control-text);
+  backdrop-filter: blur(var(--blur-panel));
+}
+
+.player-control-button:hover {
+  color: var(--player-control-text);
+  background: var(--player-control-bg-hover);
+}
+
+.player-control-button:disabled {
+  color: var(--player-control-disabled-text);
+  background: var(--player-control-disabled-bg);
+}
+
+.player-control-button svg {
+  color: var(--player-control-text);
+  filter: drop-shadow(var(--player-control-icon-shadow));
+  stroke: currentColor;
+}
+
+.player-primary-button {
+  @apply size-14 rounded-full shadow-player-control-primary;
+}
+
+.player-mode-selected {
+  border-color: var(--player-panel-selected-border) !important;
+  color: var(--player-control-text) !important;
+  background: var(--player-control-bg-hover) !important;
+  box-shadow:
+    0 0 0 1px var(--player-panel-selected-border),
+    var(--player-control-selected-shadow);
+}
+
+.player-mode-selected:hover {
+  color: var(--player-control-text) !important;
+  background: var(--player-control-bg-hover) !important;
+}
+
+.player-mode-selected svg {
+  color: var(--player-control-text) !important;
+  stroke: currentColor !important;
+}
+
+/* 全屏播放器退出时，底层真实页面做一次错开的弹出扩张动画。 */
+html.lunarchant-player-reveal .app-shell-reveal-header {
+  transform-origin: top center;
+  will-change: transform, opacity;
+  animation: lunarchant-shell-pop-header 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html.lunarchant-player-reveal .app-shell-reveal-main {
+  transform-origin: center bottom;
+  will-change: transform, opacity;
+  animation: lunarchant-shell-pop-main 560ms cubic-bezier(0.22, 1, 0.36, 1) 24ms both;
+}
+
+html.lunarchant-player-reveal .app-shell-reveal-player {
+  transform-origin: center center;
+  will-change: opacity;
+  animation: lunarchant-shell-pop-player 360ms ease-out 56ms both;
+}
+
+/* frameless Electron 窗口拖拽区域：放在自定义标题栏的空白区域上。 */
+.app-region-drag {
+  -webkit-app-region: drag;
+}
+
+/* 标题栏按钮必须取消拖拽区域，否则点击会被系统当成拖动窗口。 */
+.app-region-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 隐藏滚动条但保留滚动能力，用在搜索结果浮层这类轻量列表里。 */
+.scrollbar-none {
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Fullscreen player side drawers slide from the right instead of only fading in place. */
+.player-side-panel-animated {
+  transform-origin: right center;
+  transition:
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 360ms ease,
+    filter 420ms ease;
+  will-change: transform, opacity, filter;
+}
+
+.player-side-panel-open {
+  filter: blur(0);
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+.player-side-panel-closed {
+  filter: blur(5px);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(460px, 0, 0) scale(0.96);
 }
