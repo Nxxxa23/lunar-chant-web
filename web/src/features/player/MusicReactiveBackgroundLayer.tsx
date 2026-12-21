@@ -58,7 +58,7 @@ export function MusicReactiveBackgroundLayer({ coverUrl, audioAnalyser, isPlayin
   const currentPaletteRef = useRef<RgbColor[]>(DEFAULT_PALETTE)
   const targetPaletteRef = useRef<RgbColor[]>(DEFAULT_PALETTE)
   const isPlayingRef = useRef(isPlaying)
-  const glowOrbsRef = useRef<GlowOrbConfig[]>(createRandomGlowOrbs())
+  const glowOrbsRef = useRef<GlowOrbConfig[]>([])
   const smoothedEnergyRef = useRef<EnergySnapshot>(STATIC_ENERGY)
   const hasDrawnSceneRef = useRef(false)
   const [palette, setPalette] = useState<RgbColor[]>(DEFAULT_PALETTE)
@@ -70,6 +70,10 @@ export function MusicReactiveBackgroundLayer({ coverUrl, audioAnalyser, isPlayin
 
   useEffect(() => {
     let isCancelled = false
+
+    if (glowOrbsRef.current.length === 0) {
+      glowOrbsRef.current = createRandomGlowOrbs()
+    }
 
     async function updatePalette() {
       const normalizedCoverUrl = normalizeImageUrl(coverUrl, 320)

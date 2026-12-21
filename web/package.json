@@ -10,7 +10,8 @@
     "format:check": "prettier --check src/shared/contracts src/shared/api tests",
     "typecheck": "next typegen && tsc --noEmit",
     "test:unit": "tsx --test tests/**/*.test.ts",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "test:e2e": "pnpm test:browser"
   },
   "dependencies": {
     "@neteasecloudmusicapienhanced/api": "4.36.1",

@@ -1,9 +1,37 @@
-import { expect, test } from "@playwright/test";
-import type { ReleaseVersion } from "../../src/shared/contracts";
+import { expect, test, type Page } from "@playwright/test";
+import type { ReleaseVersion, SessionView } from "../../src/shared/contracts";
+import { interceptAccountData } from "../a/account-data-fixtures";
+
+async function useSignedInFixture(page: Page) {
+  const account: NonNullable<SessionView["activeAccount"]> = {
+    id: "discovery-account",
+    provider: "netease",
+    providerUserId: "123",
+    nickname: "Discovery",
+    avatarUrl: null,
+    vip: false,
+  };
+  await page.route("**/api/v1/session", (route) =>
+    route.fulfill({
+      json: { activeAccount: account, accounts: [account], revision: 1 },
+    }),
+  );
+  await interceptAccountData(page);
+  await page.route(/\/api\/v1\/(?:playlists|me\/library)(?:\?|$)/, (route) =>
+    route.fulfill({ json: { items: [] } }),
+  );
+  await page.route("**/api/v1/favorites", (route) =>
+    route.fulfill({ json: { trackIds: [] } }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({ json: { sections: [] } }),
+  );
+}
 
 test("homepage keeps the same audio node when opening and closing the full-screen player", async ({
   page,
 }) => {
+  await useSignedInFixture(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "LunarChant" })).toBeVisible();
   const audio = await page.locator("audio").elementHandle();
@@ -25,6 +53,7 @@ test("the public version endpoint uses the rendered build and prompts for a newe
   page,
   request,
 }) => {
+  await useSignedInFixture(page);
   const response = await request.get("/api/v1/app/version");
   expect(response.ok()).toBe(true);
   expect(response.headers()["cache-control"]).toBe("no-store");
@@ -47,6 +76,7 @@ test("the public version endpoint uses the rendered build and prompts for a newe
 });
 
 test("signed-in account can search and close and reopen the result panel", async ({
+  baseURL,
   browser,
 }) => {
   const storageState = process.env.PLAYWRIGHT_ACCOUNT_STATE;

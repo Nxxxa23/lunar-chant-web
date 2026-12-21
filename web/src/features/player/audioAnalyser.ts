@@ -32,8 +32,6 @@ export interface RequiredAudioAnalyserRefs extends AudioAnalyserRefs {
   analyserRetryRef: MutableRefObject<number | null>
 }
 
-const MIN_ANALYSER_READY_STATE = HTMLMediaElement.HAVE_CURRENT_DATA
-
 export async function startAudioPlayback(
   audio: HTMLAudioElement,
   setAudioAnalyser: (audioAnalyser: AnalyserNode | null) => void,
@@ -83,7 +81,7 @@ export function setupOptionalAudioAnalyser(
   refs: AudioAnalyserRefs,
 ) {
   try {
-    if (audio.readyState < MIN_ANALYSER_READY_STATE) {
+    if (audio.readyState < audio.HAVE_CURRENT_DATA) {
       return
     }
 
