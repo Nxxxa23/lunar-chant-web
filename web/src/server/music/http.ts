@@ -1,18 +1,23 @@
-import { randomUUID } from 'node:crypto'
 import type { AccountLibrary, Track } from '@/shared/contracts'
 import { normalizeProviderTrackKey, trackId } from '@/shared/lib/trackContract'
-import { getActiveCredential, internalRequest, requireActiveAccount } from '@/server/account/client'
+import { withActiveCredential, internalRequest, requireActiveAccount } from '@/server/account/client'
+import { checkWriteOrigin, requestIdFor } from '@/server/account/http'
 import { PlatformError } from '@/server/platform'
+import { reportPlatformFailure, withPlatformRequest } from '@/server/platform/request'
 
 export async function musicRequest(request: Request, run: (requestId: string) => Promise<Response | object>) {
-  const suppliedId = request.headers.get('X-Request-Id')
-  const requestId = suppliedId && /^[a-zA-Z0-9._-]{1,128}$/.test(suppliedId) ? suppliedId : randomUUID()
+  const requestId = requestIdFor(request)
   try {
-    const result = await run(requestId)
+    checkWriteOrigin(request)
+    const result = await withPlatformRequest(requestId, request.signal, () => run(requestId))
     return result instanceof Response ? result : Response.json(result, {
       headers: { 'Cache-Control': 'private, no-store', 'X-Request-Id': requestId },
     })
   } catch (error) {
+    if (!(error && typeof error === 'object' && 'status' in error && typeof error.status === 'number' && error.status < 500)) {
+      const operation = new URL(request.url).pathname.split('/').at(-1)
+      reportPlatformFailure(operation === 'search' || operation === 'recommendations' || operation === 'lyrics' || operation === 'source' ? operation : 'media', error, requestId)
+    }
     if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number' &&
       error.status >= 400 && error.status <= 599 && Number.isInteger(error.status) &&
       'code' in error && typeof error.code === 'string' && 'message' in error && typeof error.message === 'string') {
@@ -30,12 +35,11 @@ export async function musicRequest(request: Request, run: (requestId: string) =>
 
 export async function musicAccount(request: Request) {
   const auth = await requireActiveAccount(request)
-  const platform = await getActiveCredential(auth)
-  return { auth, platform }
+  return { auth, withPlatform: <T>(run: Parameters<typeof withActiveCredential<T>>[1]) => withActiveCredential(auth, run) }
 }
 
 export async function accountTrack(request: Request, id: string, requestId: string) {
-  const { auth, platform } = await musicAccount(request)
+  const { auth, withPlatform } = await musicAccount(request)
   let track: unknown
   if (request.method === 'POST') {
     const body: unknown = await request.json().catch(() => { throw new PlatformError(400, 'INVALID_JSON', '请求内容无效') })
@@ -56,8 +60,8 @@ export async function accountTrack(request: Request, id: string, requestId: stri
     trackId(track.provider, track.providerTrackKey) !== id) {
     throw new PlatformError(400, 'INVALID_TRACK', '曲目标识或内容不一致')
   }
-  if (track.provider !== platform.provider) throw new PlatformError(409, 'ACCOUNT_CHANGED', '当前平台已切换')
-  return { auth, platform, track }
+  if (track.provider !== auth.session.activeAccount?.provider) throw new PlatformError(409, 'ACCOUNT_CHANGED', '当前平台已切换')
+  return { auth, withPlatform, track }
 }
 
 function isTrack(value: unknown): value is Track {

@@ -4,8 +4,8 @@ import { accountTrack, musicRequest } from '@/server/music/http'
 async function handle(request: Request, context: RouteContext<'/api/v1/music/tracks/[id]/lyrics'>) {
   return musicRequest(request, async (requestId) => {
     const { id } = await context.params
-    const { platform, track } = await accountTrack(request, id, requestId)
-    return lyrics({ ...platform, track })
+    const { withPlatform, track } = await accountTrack(request, id, requestId)
+    return withPlatform((platform) => lyrics({ ...platform, track }))
   })
 }
 

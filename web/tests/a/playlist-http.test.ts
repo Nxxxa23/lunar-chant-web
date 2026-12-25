@@ -99,8 +99,11 @@ function fixture(
     nickname: "测试账号",
     avatarUrl: null,
     vip: false,
+    authorizationStatus: "AUTHORIZED",
   };
   const session: SessionView = {
+    user: { id: "1", username: "fixture_user" },
+    bindingRevision: 1,
     activeAccount: account,
     accounts: [account],
     revision: 3,
@@ -146,6 +149,7 @@ function fixture(
       return Response.json({
         accountId: account.id,
         provider,
+        credentialVersion: "1",
         credential: platformCredential,
       });
     if (path === "/me/library")

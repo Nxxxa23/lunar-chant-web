@@ -36,16 +36,160 @@ body {
   overflow: hidden;
 }
 
+:root:active-view-transition-type(auth-mode)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(auth-enter)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(auth-enter)::view-transition-old(root) {
+  animation: auth-entry-fade-out 680ms ease both;
+}
+
+:root:active-view-transition-type(auth-enter)::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(.auth-entry-brand),
+::view-transition-group(.auth-entry-moon) {
+  animation-duration: 1400ms;
+  animation-timing-function: cubic-bezier(0.23, 0.76, 0.25, 1);
+}
+
+::view-transition-old(.auth-entry-moon) {
+  animation: auth-entry-fade-out 1000ms ease both;
+}
+
+::view-transition-new(.auth-entry-moon) {
+  animation: auth-entry-fade-in 1000ms ease both;
+}
+
+::view-transition-old(.auth-entry-form),
+::view-transition-old(entry-auth-form) {
+  animation: auth-entry-form-out 480ms ease both;
+}
+
+::view-transition-new(.auth-entry-nav),
+:root:active-view-transition-type(auth-enter) .auth-entry-nav {
+  animation: auth-entry-up 600ms cubic-bezier(0.23, 0.76, 0.25, 1) 180ms both;
+}
+
+:root:active-view-transition-type(auth-enter) .auth-entry-content {
+  animation: auth-entry-up 780ms cubic-bezier(0.23, 0.76, 0.25, 1) 360ms both;
+}
+
+:root:active-view-transition-type(auth-enter) .auth-entry-player {
+  animation: auth-entry-up 880ms cubic-bezier(0.23, 0.76, 0.25, 1) 520ms both;
+}
+
+@keyframes auth-entry-fade-out {
+  to { opacity: 0; }
+}
+
+@keyframes auth-entry-fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes auth-entry-form-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes auth-entry-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+.app-brand {
+  font-family: var(--font-geist-sans), "Segoe UI", sans-serif;
+}
+
+[data-theme="day"] .app-brand img {
+  filter: invert(1);
+}
+
+.app-background-moon {
+  position: absolute;
+  top: 48%;
+  left: 21%;
+  width: clamp(35rem, 65vw, 66rem);
+  max-width: none;
+  height: auto;
+  transform: translate(-50%, -50%);
+  filter: blur(12px);
+  opacity: 0.32;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  form[data-entering] {
+    view-transition-name: entry-auth-form;
+  }
+
+  .recommend-content-reveal {
+    animation: recommend-content-appear 320ms ease-out both;
+  }
+}
+
+@keyframes recommend-content-appear {
+  from { opacity: 0.52; }
+}
+
+:root:active-view-transition-type(auth-mode)::view-transition-old(root) {
+  display: none;
+}
+
+:root:active-view-transition-type(auth-mode)::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(.auth-mode-card) {
+  animation-duration: 360ms;
+  animation-timing-function: cubic-bezier(0.22, 0.8, 0.22, 1);
+}
+
+::view-transition-old(.auth-mode-card) {
+  animation: auth-card-out 180ms ease-in both;
+}
+
+::view-transition-new(.auth-mode-card) {
+  animation: auth-card-in 300ms cubic-bezier(0.22, 0.8, 0.22, 1) 45ms both;
+}
+
+@keyframes auth-card-out {
+  to {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+
+@keyframes auth-card-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:active-view-transition-type(auth-mode)::view-transition-group(root),
+  ::view-transition-group(.auth-mode-card),
+  ::view-transition-old(.auth-mode-card),
+  ::view-transition-new(.auth-mode-card) {
+    animation: none;
+  }
+}
+
 /* 表单控件继承应用字体，避免按钮和输入框看起来像系统默认控件。 */
 button,
 input,
 textarea,
 select {
   font: inherit;
-}
-
-button {
-  color: inherit;
 }
 
 #root {

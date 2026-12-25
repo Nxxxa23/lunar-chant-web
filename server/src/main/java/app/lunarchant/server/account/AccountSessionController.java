@@ -59,5 +59,14 @@ class AccountSessionController {
     return sessions.activeCredential(SessionHeaders.from(headers));
   }
 
+  @PostMapping("/active-credential/expire")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  void expireCredential(
+      @RequestHeader HttpHeaders headers, @Valid @RequestBody ExpireCredential input) {
+    sessions.expireCredential(SessionHeaders.from(headers), input.credentialVersion());
+  }
+
+  record ExpireCredential(@NotBlank String credentialVersion) {}
+
   record SwitchAccount(@NotBlank String accountId) {}
 }

@@ -9,7 +9,7 @@ import type { RecommendSectionKey } from '../recommendStore'
 interface FocusTrackCarouselProps {
   currentTrackId?: string
   favoriteTrackIds: string[]
-  loadingMessage: string
+  loading: boolean
   resolvingTrackId: string | null
   sectionKey: RecommendSectionKey
   selectedIndex: number
@@ -23,7 +23,7 @@ interface FocusTrackCarouselProps {
 export function FocusTrackCarousel({
   currentTrackId,
   favoriteTrackIds,
-  loadingMessage,
+  loading,
   resolvingTrackId,
   sectionKey,
   selectedIndex,
@@ -96,8 +96,18 @@ export function FocusTrackCarousel({
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
       >
-        {visibleTracks.length > 0 ? (
-          <div className="absolute inset-x-0 top-0 flex h-full items-center justify-center">
+        {loading ? (
+          <div aria-hidden="true" className="absolute inset-0">
+            {[-1, 0, 1].map((offset) => (
+              <div
+                key={offset}
+                className="absolute left-1/2 top-1/2 rounded-[32px] border border-app-border bg-app-panel shadow-app-panel"
+                style={carouselCardStyle(offset)}
+              />
+            ))}
+          </div>
+        ) : visibleTracks.length > 0 ? (
+          <div className="recommend-content-reveal absolute inset-x-0 top-0 flex h-full items-center justify-center">
             {visibleTracks.map((track, index) => (
               <RecommendFocusCard
                 key={track.id}
@@ -115,12 +125,26 @@ export function FocusTrackCarousel({
           </div>
         ) : (
           <div className="flex h-full items-center justify-center rounded-app-3xl text-app-muted shadow-app-panel backdrop-blur-app-panel">
-            {loadingMessage || '暂时没有推荐歌曲'}
+            暂时没有推荐歌曲
           </div>
         )}
       </div>
     </section>
   )
+}
+
+function carouselCardStyle(offset: number) {
+  const distance = Math.abs(offset)
+  const translateX = offset * (distance <= 1 ? 138 : 112)
+  const translateY = distance === 0 ? 0 : distance === 1 ? 8 : 20
+  return {
+    width: distance === 0 ? 300 : distance === 1 ? 260 : distance === 2 ? 200 : 128,
+    height: distance === 0 ? 400 : distance === 1 ? 330 : distance === 2 ? 260 : 226,
+    transform: `translate(calc(-50% + ${translateX}px), calc(-50% + ${translateY}px))`,
+    zIndex: 30 - distance,
+    opacity: distance > 3 ? 0 : 1,
+    filter: distance === 0 ? 'brightness(1)' : `brightness(${Math.max(0.38, 0.76 - distance * 0.12)})`,
+  }
 }
 
 interface RecommendFocusCardProps {
@@ -147,13 +171,6 @@ function RecommendFocusCard({
   onSelect,
 }: RecommendFocusCardProps) {
   const offset = carouselIndex - focusIndex
-  const isFocused = offset === 0
-  const distance = Math.abs(offset)
-  const hidden = Math.abs(offset) > 3
-  const cardWidth = distance === 0 ? 300 : distance === 1 ? 260 : distance === 2 ? 200 : 128
-  const cardHeight = distance === 0 ? 400 : distance === 1 ? 330 : distance === 2 ? 260 : 226
-  const translateX = offset * (distance <= 1 ? 138 : 112)
-  const translateY = distance === 0 ? 0 : distance === 1 ? 8 : 20
 
   return (
     <MediaCard
@@ -162,16 +179,9 @@ function RecommendFocusCard({
       overlayClassName="bg-gradient-to-t from-black/84 via-black/20 to-white/8"
       className={cn(
         'absolute left-1/2 top-1/2 transition-all duration-500',
-        hidden && 'pointer-events-none opacity-0',
+        Math.abs(offset) > 3 && 'pointer-events-none',
       )}
-      style={{
-        width: cardWidth,
-        height: cardHeight,
-        transform: `translate(calc(-50% + ${translateX}px), calc(-50% + ${translateY}px))`,
-        zIndex: 30 - Math.abs(offset),
-        opacity: hidden ? 0 : 1,
-        filter: isFocused ? 'brightness(1)' : `brightness(${Math.max(0.38, 0.76 - distance * 0.12)})`,
-      }}
+      style={carouselCardStyle(offset)}
     >
       <button type="button" className="absolute inset-0 z-0 text-left" onClick={onSelect}>
         <div className="absolute bottom-5 left-5 right-5 z-10">

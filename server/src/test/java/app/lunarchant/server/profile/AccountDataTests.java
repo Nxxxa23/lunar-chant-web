@@ -4,15 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import app.lunarchant.server.AccountTestClient;
 import app.lunarchant.server.SqlServerTestSchema;
-import app.lunarchant.server.account.SessionView;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Map;
@@ -63,7 +62,8 @@ class AccountDataTests {
         dataSource,
         "V1__account_session_and_track.sql",
         "V2__session_confirmation_and_account_order.sql",
-        "V5__account_preferences_and_assets.sql");
+        "V5__account_preferences_and_assets.sql",
+        "V6__site_users_and_platform_bindings.sql");
   }
 
   @Test
@@ -197,34 +197,10 @@ class AccountDataTests {
   }
 
   private Scope login(String provider, String user) throws Exception {
-    String session = UUID.randomUUID().toString();
-    byte[] response =
-        mvc.perform(
-                post("/internal/v1/session/confirm")
-                    .header(HttpHeaders.AUTHORIZATION, TOKEN)
-                    .header("X-Session-Token", session)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(
-                        json.writeValueAsBytes(
-                            Map.of(
-                                "attemptId",
-                                UUID.randomUUID(),
-                                "provider",
-                                provider,
-                                "providerUserId",
-                                user,
-                                "nickname",
-                                "平台昵称",
-                                "credential",
-                                "fixture=data",
-                                "vip",
-                                false))))
-            .andExpect(status().isOk())
-            .andReturn()
-            .getResponse()
-            .getContentAsByteArray();
-    var view = json.readValue(response, SessionView.class);
-    return new Scope(session, view.activeAccount().id(), view.revision());
+    String token = AccountTestClient.newToken();
+    var session =
+        new AccountTestClient(mvc, json, TOKEN).fixture(token, provider, user, UUID.randomUUID());
+    return new Scope(token, session.activeAccount().id(), session.revision());
   }
 
   private static <T extends AbstractMockHttpServletRequestBuilder<T>> T scoped(

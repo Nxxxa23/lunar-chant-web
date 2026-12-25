@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { Heart, Music2, Search } from 'lucide-react'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
 import { setTrackFavorite } from '@/features/favorites/remoteFavoriteApi'
 import { useLibraryPlayback } from '@/features/music/useLibraryPlayback'
@@ -19,6 +20,7 @@ export function LocalMusicPage() {
   if (!isHydrated || isSwitching) return null
   const id = isHydrated && !isSwitching ? session.activeAccount?.id : undefined
   const account = id ? { accountId: id, revision: session.revision } : null
+  if (!account) return <MusicAccountNotice />
   return <LocalMusic key={account ? `${id}:${account.revision}` : 'guest'} account={account} />
 }
 
@@ -61,7 +63,10 @@ function LocalMusic({ account }: { account: AccountContext | null }) {
         <p role="alert" className="mt-5 rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm text-app-text">
           {errorMessage || history.error}
           {history.error ? (
-            <button type="button" className="ml-2 underline" onClick={history.retry}>重试</button>
+            <button type="button" className="ml-2 underline" onClick={() => {
+              history.retry()
+              void refreshAccount().catch(() => {})
+            }}>重试</button>
           ) : null}
         </p>
       ) : null}
@@ -109,7 +114,7 @@ function LocalMusic({ account }: { account: AccountContext | null }) {
             没有匹配的歌曲，换个关键词试试。
           </div>
         ) : (
-          <MusicEmptyState />
+          history.data && !history.error ? <MusicEmptyState /> : null
         )}
       </div>
     </section>

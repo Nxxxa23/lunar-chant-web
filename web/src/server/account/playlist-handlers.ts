@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isRejectedPlatformCredential, withPlatformRequest } from "@/server/platform/request";
+
 import type {
   AccountLibrary,
   PlatformCredential,
@@ -9,13 +11,16 @@ import type {
   Track,
 } from "@/shared/contracts";
 import {
-  getActiveCredential,
+  withActiveCredential,
   requireActiveAccount,
+  readSession,
   type ActiveAccount,
 } from "./client";
 import {
   AccountHttpError,
+  accountChanged,
   accountResponse,
+  sessionExpired,
   asRecord,
   invalidRequest,
   jsonObject,
@@ -53,7 +58,7 @@ type SnapshotResult = {
   syncedAt: string;
   favoriteTrackIds: string[];
 };
-type ScopedOperation = (auth: ActiveAccount) => Promise<Response>;
+type ScopedOperation = (auth: ActiveAccount, credential: PlatformCredential) => Promise<Response>;
 
 function upstreamError(error: unknown): AccountHttpError {
   if (
@@ -133,11 +138,19 @@ function assertTrackProvider(trackId: string, credential: PlatformCredential) {
   if (!trackId.startsWith(`${credential.provider}:`)) throw providerMismatch();
 }
 
+async function writeRemote<T>(auth: ActiveAccount, operation: () => Promise<T>) {
+  const session = await readSession(auth.sessionToken, auth.requestId ?? "");
+  if (!session.user) throw sessionExpired();
+  if (session.revision !== auth.revision || session.activeAccount?.id !== auth.accountId) throw accountChanged();
+  return operation();
+}
+
 async function mutationError(operation: () => Promise<unknown>) {
   try {
     await operation();
     return undefined;
   } catch (error) {
+    if (isRejectedPlatformCredential(error) || error instanceof AccountHttpError) throw error;
     return upstreamError(error);
   }
 }
@@ -182,7 +195,9 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
       // Keep an older readback from overwriting a later write from another browser of this account.
       const job = (
         accountOperations.get(auth.accountId) ?? Promise.resolve()
-      ).then(() => run(auth));
+      ).then(() => withPlatformRequest(auth.requestId ?? "", request.signal, () =>
+        withActiveCredential(auth, (credential) => run(auth, credential)),
+      ));
       const settled = job.then(
         () => {},
         () => {},
@@ -216,6 +231,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
       }
       return lists;
     } catch (error) {
+      if (isRejectedPlatformCredential(error)) throw error;
       throw afterWrite ? stateUnknown() : upstreamError(error);
     }
   }
@@ -265,7 +281,8 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
           knownTracks: [...knownTracks.values()],
         }));
       } catch (error) {
-        throw afterWrite ? stateUnknown() : upstreamError(error);
+        if (isRejectedPlatformCredential(error)) throw error;
+      throw afterWrite ? stateUnknown() : upstreamError(error);
       }
       if (favoriteTarget) {
         confirmResult(
@@ -304,6 +321,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
   }
 
   async function changeMembers(
+    auth: ActiveAccount,
     credential: PlatformCredential,
     playlist: PlatformPlaylist,
     track: Track,
@@ -327,21 +345,20 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
     }
     return mutationError(async () => {
       for (const providerEntryId of providerEntryIds) {
-        await platform.setMembership({
+        await writeRemote(auth, () => platform.setMembership({
           ...credential,
           providerPlaylistId: playlist.providerPlaylistId,
           track,
           providerEntryId,
           present,
-        });
+        }));
       }
     });
   }
 
   return {
     sync(request: Request) {
-      return scopedOperation(request, async (auth) => {
-        const credential = await getActiveCredential(auth);
+      return scopedOperation(request, async (auth, credential) => {
         const items = await readPlaylists(credential);
         return Response.json(
           await saveSnapshot(auth, credential, items, {
@@ -353,7 +370,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
     },
 
     create(request: Request) {
-      return scopedOperation(request, async (auth) => {
+      return scopedOperation(request, async (auth, credential) => {
         assertWritable(auth);
         const { title, tracks } = await jsonObject(request);
         if (
@@ -368,15 +385,15 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
           if (typeof id !== "string") throw invalidRequest();
           return checkedTrack(id, value);
         });
-        const credential = await getActiveCredential(auth);
         let id: string;
         try {
-          ({ providerPlaylistId: id } = await platform.createPlaylist({
+          ({ providerPlaylistId: id } = await writeRemote(auth, () => platform.createPlaylist({
             ...credential,
             title: title.trim() || "新建歌单",
-          }));
+          })));
           if (!id?.trim()) throw new Error("Missing platform playlist ID");
         } catch (error) {
+          if (isRejectedPlatformCredential(error) || error instanceof AccountHttpError) throw error;
           const failure = upstreamError(error);
           if (failure.status < 500) throw failure;
           await readPlaylists(credential, true);
@@ -389,12 +406,12 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
           const failure =
             track.provider === credential.provider
               ? await mutationError(() =>
-                  platform.setMembership({
+                  writeRemote(auth, () => platform.setMembership({
                     ...credential,
                     providerPlaylistId: id,
                     track,
                     present: true,
-                  }),
+                  })),
                 )
               : providerMismatch();
           attempts.set(track.id, failure);
@@ -435,13 +452,12 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
     },
 
     remove(request: Request, id: string) {
-      return scopedOperation(request, async (auth) => {
+      return scopedOperation(request, async (auth, credential) => {
         const local = await scopedLibraryRequest<Playlist>(
           auth,
           `/playlists/${checkedPlaylistId(id)}`,
         );
         assertWritable(auth, local);
-        const credential = await getActiveCredential(auth);
         let playlists = await readPlaylists(credential);
         const remote = playlists.find(
           (item) => item.providerPlaylistId === local.providerPlaylistId,
@@ -449,10 +465,10 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
         if (remote) {
           assertWritable(auth, remote);
           const failure = await mutationError(() =>
-            platform.deletePlaylist({
+            writeRemote(auth, () => platform.deletePlaylist({
               ...credential,
               providerPlaylistId: remote.providerPlaylistId,
-            }),
+            })),
           );
           playlists = await readPlaylists(credential, true);
           confirmResult(
@@ -478,14 +494,13 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
     },
 
     membership(request: Request, id: string, trackId: string) {
-      return scopedOperation(request, async (auth) => {
+      return scopedOperation(request, async (auth, credential) => {
         const { present, track } = await membershipInput(request, trackId);
         const local = await scopedLibraryRequest<Playlist>(
           auth,
           `/playlists/${checkedPlaylistId(id)}`,
         );
         assertWritable(auth, local);
-        const credential = await getActiveCredential(auth);
         assertTrackProvider(trackId, credential);
         let playlists = await readPlaylists(credential);
         let remote = playlists.find(
@@ -504,6 +519,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
               matchingMembers(local, trackId)[0]?.track,
           );
           const failure = await changeMembers(
+            auth,
             credential,
             remote,
             selected,
@@ -534,7 +550,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
     },
 
     favorite(request: Request, trackId: string) {
-      return scopedOperation(request, async (auth) => {
+      return scopedOperation(request, async (auth, credential) => {
         const { present, track } = await membershipInput(request, trackId);
         if (auth.session.activeAccount?.provider === "qq") {
           if (!trackId.startsWith("qq:")) throw providerMismatch();
@@ -546,7 +562,6 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
             ),
           );
         }
-        const credential = await getActiveCredential(auth);
         assertTrackProvider(trackId, credential);
         let playlists = await readPlaylists(credential);
         const favorite = platform.findFavoritePlaylist(
@@ -570,6 +585,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
             members.length > 1
           ) {
             failure = await changeMembers(
+              auth,
               credential,
               favorite,
               selected,
@@ -588,7 +604,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
               );
             }
             failure = await mutationError(() =>
-              platform.setFavorite({ ...credential, track: selected, present }),
+              writeRemote(auth, () => platform.setFavorite({ ...credential, track: selected, present })),
             );
           }
           playlists = await readPlaylists(credential, true);

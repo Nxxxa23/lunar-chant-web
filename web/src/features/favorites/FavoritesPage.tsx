@@ -2,7 +2,8 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
-import { isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
+import { accountStore, isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
 import { usePlayerActions } from '@/features/player/usePlayerActions'
 import { usePlayerStore } from '@/features/player/playerStore'
 import { ApiError } from '@/shared/api/browser'
@@ -36,19 +37,27 @@ type ScrollMemory = {
 }
 
 const scrollMemoryByAccount = new Map<string, ScrollMemory>()
+accountStore.subscribe((state, previous) => {
+  if (state.session.user?.id !== previous.session.user?.id) scrollMemoryByAccount.clear()
+})
 const emptyData: PlaylistData = { playlists: [], library: [] }
 
 export function FavoritesPage() {
   const { session, isHydrated, isSwitching, playlistData } = useAccountState()
   const activeAccount = isHydrated && !isSwitching ? session.activeAccount : null
 
+  if (!activeAccount) return <MusicAccountNotice />
+
   return (
-    <AccountFavorites
-      key={activeAccount ? `${activeAccount.id}:${session.revision}` : 'guest'}
-      activeAccount={activeAccount}
-      revision={session.revision}
-      data={activeAccount ? playlistData ?? emptyData : emptyData}
-    />
+    <div>
+      <MusicAccountNotice compact />
+      <AccountFavorites
+        key={`${activeAccount.id}:${session.revision}`}
+        activeAccount={activeAccount}
+        revision={session.revision}
+        data={playlistData ?? emptyData}
+      />
+    </div>
   )
 }
 
@@ -62,7 +71,8 @@ function AccountFavorites({ activeAccount, revision, data }: {
   const accountId = activeAccount?.id
   const account = accountId ? { accountId, revision } : null
   const providerLabel = getMusicProviderLabel(activeAccount?.provider)
-  const canCreate = activeAccount !== null && activeAccount.provider !== 'qq'
+  const canSync = activeAccount?.authorizationStatus === 'AUTHORIZED'
+  const canCreate = canSync && activeAccount?.provider !== 'qq'
   const currentTrackId = usePlayerStore((state) => state.currentTrack?.id)
   const { playTrackFromQueue } = usePlayerActions()
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
@@ -261,7 +271,6 @@ function AccountFavorites({ activeAccount, revision, data }: {
       await playTrackFromQueue({
         track,
         queue: selectedPlaylist.members.map((member) => member.track),
-        addTrackToLibrary: false,
         onResolvingChange: setResolvingTrackId,
       })
     } catch (error) {
@@ -281,7 +290,7 @@ function AccountFavorites({ activeAccount, revision, data }: {
           variant="ghost"
           size="sm"
           className="gap-2 rounded-app-pill border border-app-border bg-app-panel px-4 text-app-text hover:bg-app-panel-strong disabled:cursor-not-allowed disabled:opacity-55"
-          disabled={!activeAccount || operation !== null}
+          disabled={!canSync || operation !== null}
           onClick={() => void handleSyncRemotePlaylists()}
         >
           <RefreshCw className={cn('size-4', operation === 'sync' && 'animate-spin')} />
@@ -357,7 +366,6 @@ function AccountFavorites({ activeAccount, revision, data }: {
                 <Button
                   type="button"
                   size="icon"
-                  className="!bg-control-solid-bg !text-control-solid-text shadow-app-panel hover:!bg-control-solid-bg-hover [&_svg]:!stroke-current [&_svg]:!text-current"
                   aria-label="添加歌曲"
                   disabled={operation !== null}
                   onClick={() => openDialog('add')}

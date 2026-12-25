@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { fromProviderTrack } from '@/shared/lib/trackContract'
-import { persistPlayback } from './playbackPersistence'
+import { persistPlayback, type PlaybackSaveResult } from './playbackPersistence'
 import type { PersistedPlaybackState, Track } from '@/shared/types'
 
 export type PlayMode = 'sequence' | 'shuffle' | 'repeat-one'
@@ -10,6 +10,7 @@ interface PlayerStore {
   queue: Track[]
   playMode: PlayMode
   isPlaying: boolean
+  playbackError: string | null
   currentTime: number
   duration: number
   volume: number
@@ -31,8 +32,9 @@ interface PlayerStore {
   setPlaybackTime: (currentTime: number, duration: number) => void
   setAudioElement: (audioElement: HTMLAudioElement | null) => void
   setAudioAnalyser: (audioAnalyser: AnalyserNode | null) => void
+  setPlaybackError: (playbackError: string | null) => void
   resetAccount: () => void
-  flushPlaybackState: (keepalive?: boolean) => Promise<void>
+  flushPlaybackState: (keepalive?: boolean) => Promise<PlaybackSaveResult>
 }
 
 function snapshot(state: PlayerStore) {
@@ -63,6 +65,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   queue: [],
   playMode: 'sequence',
   isPlaying: false,
+  playbackError: null,
   currentTime: 0,
   duration: 0,
   volume: 0.85,
@@ -100,6 +103,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         currentTrack: track,
         queue: queue ?? state.queue,
         isPlaying: true,
+        playbackError: null,
         playInstance: state.playInstance + 1,
         currentTime: isSameTrack ? state.currentTime : 0,
         duration: track.duration,
@@ -120,12 +124,12 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   },
 
   togglePlay: () => {
-    set((state) => ({ isPlaying: Boolean(state.currentTrack) && !state.isPlaying }))
+    set((state) => ({ isPlaying: Boolean(state.currentTrack) && !state.isPlaying, playbackError: null }))
     persistPlaybackStateNow(get)
   },
 
   play: () => {
-    set((state) => ({ isPlaying: Boolean(state.currentTrack) }))
+    set((state) => ({ isPlaying: Boolean(state.currentTrack), playbackError: null }))
     persistPlaybackStateNow(get)
   },
 
@@ -147,6 +151,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
         currentTrack: { ...currentTrack },
         queue,
         isPlaying: true,
+        playbackError: null,
         playInstance: get().playInstance + 1,
         currentTime: 0,
         duration: currentTrack.duration,
@@ -206,8 +211,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
 
   setAudioAnalyser: (audioAnalyser) => set({ audioAnalyser }),
 
+  setPlaybackError: (playbackError) => set({ playbackError }),
   resetAccount: () => set((state) => ({ currentTrack: null, queue: [], isPlaying: false,
-    duration: 0, currentTime: 0, volume: 0.85, playMode: 'sequence', playInstance: state.playInstance + 1 })),
+    playbackError: null, duration: 0, currentTime: 0, volume: 0.85, playMode: 'sequence', playInstance: state.playInstance + 1 })),
 
   flushPlaybackState: (keepalive) => persistPlaybackStateNow(get, keepalive),
 }))

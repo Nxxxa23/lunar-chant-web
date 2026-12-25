@@ -16,6 +16,7 @@ const netease: AccountSummary = {
   nickname: "网易云账号",
   avatarUrl: null,
   vip: true,
+  authorizationStatus: "AUTHORIZED",
 };
 const kugou: AccountSummary = {
   ...netease,
@@ -69,7 +70,13 @@ async function interceptAccount(
       const url = new URL(route.request().url());
       if (url.pathname.endsWith("/session")) {
         return route.fulfill({
-          json: { activeAccount: account, accounts: [account], revision: 6 },
+          json: {
+            user: { id: "1", username: "fixture_user" },
+            bindingRevision: 1,
+            activeAccount: account,
+            accounts: [account],
+            revision: 6,
+          },
         });
       }
       expect(route.request().headers()["x-account-id"]).toBe(account.id);
@@ -190,7 +197,7 @@ test("music distinguishes a failed history read from an empty account and retrie
   ).toBeVisible();
   await expect(page.getByText("还没有播放记录")).toHaveCount(0);
   state.failHistory = false;
-  await page.getByRole("button", { name: "重试" }).click();
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "还没有播放记录" }),
   ).toBeVisible();
@@ -284,7 +291,7 @@ test("profile keeps ranking and recent history independent and uses the account 
     library.map(({ id }) => id),
   );
   await page.getByRole("button", { name: "切换账号" }).click();
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(/\/settings\/accounts$/);
 });
 
 test("Kugou avatar changes only when both upload and profile write succeed", async ({

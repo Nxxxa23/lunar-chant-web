@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ChangeEvent } from 'react'
 import { useRouter } from 'next/navigation'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
 import { useLibraryPlayback } from '@/features/music/useLibraryPlayback'
 import { useListeningHistory } from '@/features/music/useListeningHistory'
@@ -21,6 +22,7 @@ export function ProfilePage() {
   if (!isHydrated || isSwitching) return null
   const active = isHydrated && !isSwitching ? session.activeAccount : null
   const account = active ? { accountId: active.id, revision: session.revision } : null
+  if (!account) return <MusicAccountNotice />
   return (
     <AccountProfile
       key={account ? `${account.accountId}:${account.revision}` : 'guest'}
@@ -57,7 +59,7 @@ function AccountProfile({ active, account, library }: {
         <ProfileIdentity
           active={active}
           account={account}
-          onSwitchAccount={() => router.push('/login')}
+          onSwitchAccount={() => router.push('/settings/accounts')}
           setErrorMessage={setErrorMessage}
         />
         <div className="min-w-0">

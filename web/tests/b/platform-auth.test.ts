@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import {
   pollAuth,
@@ -6,13 +9,104 @@ import {
   submitChallenge,
   verifyAuth,
 } from "../../src/server/platform/auth";
-import { PlatformError } from "../../src/server/platform/request";
+import {
+  PlatformError,
+  withPlatformRequest,
+} from "../../src/server/platform/request";
+
+const netease = createRequire(import.meta.url)(
+  "@neteasecloudmusicapienhanced/api",
+);
 
 const expired = {
   id: "expired-1",
   status: "sms_sent",
   expiresAt: "2000-01-01T00:00:00.000Z",
 } as const;
+
+test(
+  "cancelling a QR operation aborts the SDK's underlying HTTP request",
+  { timeout: 6000 },
+  async (t) => {
+    const server = createServer();
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const controller = new AbortController();
+    const closed = new Promise<void>((resolve) => {
+      server.once("request", (_request, response) => {
+        response.once("close", resolve);
+        controller.abort();
+      });
+    });
+    const nativeKey = netease.login_qr_key;
+    t.mock.method(netease, "login_qr_key", () =>
+      nativeKey({
+        domain: `http://127.0.0.1:${address.port}`,
+        crypto: "api",
+      }),
+    );
+    await assert.rejects(
+      withPlatformRequest("qr-cancel-fixture", controller.signal, () =>
+        startAuth({ provider: "netease", flow: "qr" }),
+      ),
+      { name: "AbortError" },
+    );
+    await closed;
+  },
+);
+
+test("a confirmed QR without a verified Netease user ID cannot create a binding", async (t) => {
+  t.mock.method(netease, "login_qr_check", async () => ({
+    body: { code: 803, cookie: "MUSIC_U=fixture" },
+  }));
+  t.mock.method(netease, "login_status", async () => ({
+    body: { data: { account: null, profile: null } },
+  }));
+  await assert.rejects(
+    pollAuth({
+      provider: "netease",
+      attempt: {
+        id: "qr-fixture",
+        status: "pending",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      context: { flow: "qr", qrKey: "identity-fixture" },
+    }),
+    { code: "PLATFORM_IDENTITY_UNAVAILABLE" },
+  );
+});
+
+test("Netease QR creation retries a temporary key request failure", async (t) => {
+  const requestKey = t.mock.method(netease, "login_qr_key", async () => {
+    if (requestKey.mock.callCount() === 0) {
+      throw { status: 502, body: { code: 502, msg: "upstream unavailable" } };
+    }
+    return { status: 200, body: { data: { unikey: "fixture-key" } } };
+  });
+  const createImage = t.mock.method(netease, "login_qr_create", async () => ({
+    status: 200,
+    body: {
+      data: {
+        qrurl: "https://music.163.com/",
+        qrimg: "data:image/png;base64,AA==",
+      },
+    },
+  }));
+
+  const result = await startAuth({ provider: "netease", flow: "qr" });
+
+  assert.equal(requestKey.mock.callCount(), 2);
+  assert.equal(createImage.mock.callCount(), 1);
+  assert.equal(result.attempt.status, "pending");
+  assert.equal(result.attempt.qrUrl, "data:image/png;base64,AA==");
+  assert.equal(result.context.qrKey, "fixture-key");
+});
 
 test("expired attempts stop before calling a platform", async () => {
   const result = await verifyAuth(

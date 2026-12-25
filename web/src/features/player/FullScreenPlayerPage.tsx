@@ -3,6 +3,7 @@
 import { useCallback, useMemo, type PointerEvent } from 'react'
 import { ChevronDown, ListMusic, MoreHorizontal, Pause, Play, Plus, SkipBack, SkipForward } from 'lucide-react'
 import { useRouter } from 'next/navigation'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { useAccountState } from '@/features/auth/useAccountState'
 import type { AccountContext, Playlist } from '@/shared/contracts'
 import { usePlayerPreferences } from './player-settings-panel/usePlayerPreferences'
@@ -29,6 +30,7 @@ import { VolumeOverlay } from './volume-overlay/VolumeOverlay'
 export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: boolean }) {
   const router = useRouter()
   const { session, isHydrated, isSwitching, playerData, refreshAccount } = useAccountState()
+  const authorized = !isSwitching && session.activeAccount?.authorizationStatus === 'AUTHORIZED'
   const accountId = isHydrated && !isSwitching ? session.activeAccount?.id : undefined
   const revision: number = session.revision
   const currentSession = useMemo<AccountContext | null>(() => accountId ? { accountId, revision } : null, [accountId, revision])
@@ -99,13 +101,13 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
     isPageExitingRef,
     onExitFullScreen: handleExitFullScreen,
     onShowVolumeOverlay: showVolumeOverlayTemporarily,
-    onTogglePlay: togglePlay,
+    onTogglePlay: () => { if (authorized) togglePlay() },
   })
 
   // 歌词加载、逐帧高亮、手动滚动暂停跟随都封装在 hook 里，页面只负责把计算结果传给 LyricsPanel。
   const fullscreenLyrics = useFullscreenLyrics({
     audioElement,
-    currentSession,
+    currentSession: authorized ? currentSession : null,
     currentTime,
     lyricFontFamily: playerSettings.lyricFontFamily,
     lyricFontSize: playerSettings.lyricFontSize,
@@ -167,6 +169,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
 
         <div className="relative z-10 grid h-full grid-rows-[60px_1fr_100px] overflow-hidden px-10 py-7">
           <header className="app-region-no-drag relative z-50 flex items-start justify-end">
+            <MusicAccountNotice compact />
             <div className="app-region-no-drag relative z-50 flex items-center gap-2">
               <Button
                 type="button"
@@ -174,7 +177,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 size="icon"
                 className={cn('player-control-button', 'player-panel-trigger', isAddToPlaylistOpen && 'player-mode-selected')}
                 aria-label="添加当前歌曲到歌单"
-                disabled={!currentTrack}
+                disabled={!currentTrack || !authorized}
                 onClick={handleOpenAddToPlaylistPanel}
               >
                 <Plus />
@@ -210,6 +213,8 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               titleColor={playerSettings.lyricActiveColor}
             />
             <LyricsPanel
+              lyricsError={fullscreenLyrics.lyricsError}
+              onRetryLyrics={fullscreenLyrics.retryLyrics}
               activeLyricIndex={fullscreenLyrics.activeLyricIndex}
               currentTime={fullscreenLyrics.currentTime}
               displayedLyrics={fullscreenLyrics.displayedLyrics}
@@ -292,6 +297,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 className={cn('player-control-button', 'player-skip-control-motion')}
                 data-skip-direction="previous"
                 aria-label="上一首"
+                disabled={!authorized}
                 onClick={previous}
               >
                 <SkipBack />
@@ -300,7 +306,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 type="button"
                 className={cn('player-control-button', 'player-primary-button', 'player-primary-control-motion')}
                 aria-label={isPlaying ? '暂停' : '播放'}
-                disabled={!currentTrack}
+                disabled={!currentTrack || !authorized}
                 onClick={togglePlay}
               >
                 {isPlaying ? <Pause className="size-6" /> : <Play className="size-6 fill-current stroke-current" />}
@@ -312,6 +318,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 className={cn('player-control-button', 'player-skip-control-motion')}
                 data-skip-direction="next"
                 aria-label="下一首"
+                disabled={!authorized}
                 onClick={next}
               >
                 <SkipForward />

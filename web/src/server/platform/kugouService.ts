@@ -1,4 +1,4 @@
-import { platformFetch } from './request'
+import { PlatformError, platformFetch, rejectedPlatformCredential, isRejectedPlatformCredential, reportPlatformFailure, upstreamFailure } from './request'
 import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import type {
@@ -86,7 +86,7 @@ export async function sendKugouCaptcha(mobile: string): Promise<KugouCaptchaResu
   assertMobile(mobile)
 
   const response = await kugouRequest({
-    baseURL: 'http://login.user.kugou.com',
+    baseURL: 'https://loginservice.kugou.com',
     url: '/v7/send_mobile_code',
     method: 'POST',
     data: {
@@ -438,7 +438,7 @@ export async function resolveKugouTrack(track: Track, cookieText: string): Promi
 
   if (!audioUrl) {
     logKugouUrlDiagnostic(response.body, track)
-    throw new Error('酷狗没有返回可播放地址，可能是版权限制或登录态失效')
+    throw new PlatformError(404, 'SOURCE_NOT_FOUND', '酷狗未提供这首歌的可播放音源')
   }
 
   return {
@@ -451,75 +451,25 @@ export async function resolveKugouTrack(track: Track, cookieText: string): Promi
 }
 
 async function resolveKugouPlayableUrl(track: Track, cookie: Record<string, string>) {
-  const refreshedCookie = await refreshKugouCookie(cookie)
-  const vipState = getVipCookieState(refreshedCookie)
-  const privilege = await getKugouConceptPrivilege(track, refreshedCookie)
-
-  console.warn(
-    '[auralis:kugou-vip-state]')
-
-  if (vipState.isVip) {
-    try {
-      return await kugouVipSongUrlRequest(track, refreshedCookie)
-    } catch (error) {
-      console.warn(
-        '[auralis:kugou-vip-url-fallback]')
+  async function requestSource(credential: Record<string, string>) {
+    if (getVipCookieState(credential).isVip) {
+      try {
+        return await kugouVipSongUrlRequest(track, credential)
+      } catch (error) {
+        if (isRejectedPlatformCredential(error)) throw error
+        reportPlatformFailure('kugou-vip-source', error)
+      }
     }
+    return kugouSongUrlRequest(track, credential)
   }
 
-  return kugouSongUrlRequest(track, refreshedCookie)
-}
-
-async function getKugouConceptPrivilege(track: Track, cookie: Record<string, string>) {
-  const requestCookie = withDeviceCookie(cookie)
-  const hash = track.kugouHash?.toLowerCase() ?? ''
-
   try {
-    const response = await kugouRequest({
-      baseURL: 'https://gateway.kugou.com',
-      url: '/v2/get_res_privilege/lite',
-      method: 'POST',
-      data: {
-        appid: APP_ID,
-        area_code: 1,
-        behavior: 'play',
-        clientver: CLIENT_VERSION,
-        need_hash_offset: 1,
-        relate: 1,
-        support_verify: 1,
-        resource: [
-          {
-            type: 'audio',
-            page_id: 0,
-            hash,
-            album_id: 0,
-          },
-        ],
-        qualities: ['128', '320', 'flac', 'high', 'viper_atmos', 'viper_tape', 'viper_clear', 'super', 'multitrack'],
-      },
-      cookie: requestCookie,
-      headers: {
-        'x-router': 'media.store.kugou.com',
-        'Content-Type': 'application/json',
-      },
-      allowStatusError: true,
-    })
-    const summary = summarizeConceptPrivilege(response.body)
-
-    console.warn(
-      '[auralis:kugou-concept-privilege]')
-
-    return { body: response.body, summary }
+    return await requestSource(cookie)
   } catch (error) {
-    const summary = {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-    }
-
-    console.warn(
-      '[auralis:kugou-concept-privilege]')
-
-    return { body: {}, summary }
+    if (!isRejectedPlatformCredential(error)) throw error
+    const refreshed = await refreshKugouCookie(cookie)
+    if (refreshed.token === cookie.token && refreshed.vip_token === cookie.vip_token) throw error
+    return requestSource(refreshed)
   }
 }
 
@@ -1858,19 +1808,6 @@ function shouldSkipDiagnosticKey(key: string) {
   return /cookie|token|vip_token|authorization|password|secu/i.test(key)
 }
 
-function summarizeConceptPrivilege(body: Record<string, unknown>) {
-  const item = findFirstObjectWithAnyKey(body, ['priv_status', 'auth_through', 'fail_process', 'hash_offset', 'tracker_through'])
-
-  return {
-    hasPrivilegeItem: Boolean(item),
-    privStatus: pickNumber(item, ['priv_status', 'data.priv_status']),
-    failProcess: pickStringArray(item, ['fail_process']),
-    authThrough: pickStringArray(item, ['auth_through']),
-    hashOffsetEndMs: pickNumber(item, ['hash_offset.end_ms']),
-    trackerThrough: sanitizeForDiagnostic(pickObject(item, ['tracker_through'])),
-  }
-}
-
 function summarizeVipDetail(body: Record<string, unknown>) {
   const data = pickObject(body, ['data']) ?? body
   const busiVip = pickByPath(data, 'busi_vip')
@@ -2028,7 +1965,7 @@ async function kugouLoginByTokenRequest(cookie: Record<string, string>): Promise
     dev: cookie.KUGOU_API_DEV ?? device.dev,
   }
   const response = await kugouRequest({
-    baseURL: 'http://login.user.kugou.com',
+    baseURL: 'https://loginservice.kugou.com',
     url: '/v5/login_by_token',
     method: 'POST',
     data,
@@ -2091,7 +2028,7 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
     ...(requestCookie.userid ? { userid: requestCookie.userid } : {}),
   }
   params.signature = signatureAndroidParams(params, dataText)
-  const requestUrl = new URL('/v6/priv_url', 'http://tracker.kugou.com')
+  const requestUrl = new URL('/v6/priv_url', 'https://tracker.kugou.com')
 
   console.warn(
     '[auralis:kugou-vip-url-request]')
@@ -2119,12 +2056,13 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
   const text = await response.text()
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
+  checkKugouCredential(requestCookie, response, body)
   const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
   const explicitPlayableUrl = extractExplicitPlayableUrl(body)
 
   if (status !== 200) {
-    throw new Error(pickMessage(body) ?? '酷狗 VIP 播放地址接口请求失败')
+    throw upstreamFailure(response.status)
   }
 
   console.warn(
@@ -2196,11 +2134,12 @@ async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>)
   const text = await response.text()
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
+  checkKugouCredential(requestCookie, response, body)
   const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
 
   if (status !== 200) {
-    throw new Error(pickMessage(body) ?? '酷狗播放地址接口请求失败')
+    throw upstreamFailure(response.status)
   }
 
   return { status, body, cookies }
@@ -2262,16 +2201,23 @@ async function kugouRequest(options: {
   const headers = readKugouHeaders(response.headers)
   const errorCode = pickNumber(body, ['error_code'])
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
+  checkKugouCredential(cookie, response, body)
 
   if (status !== 200) {
     logKugouRequestDiagnostic(options, response.status, body, headers)
     if (options.allowStatusError) {
       return { status, body, cookies, headers }
     }
-    throw new Error(pickMessage(body) ?? '酷狗接口请求失败')
+    throw upstreamFailure(response.status)
   }
 
   return { status, body, cookies, headers }
+}
+
+function checkKugouCredential(cookie: Record<string, string>, response: Response, body: Record<string, unknown>) {
+  const message = pickMessage(body)?.trim() ?? ''
+  const tokenRejected = /^(?:(?:用户)?token(?:已)?(?:过期|失效|无效)|(?:登录状态|登录态)(?:已)?(?:失效|过期)|invalid token|token expired)[。.!！]?$/i.test(message)
+  if (cookie.token && (response.status === 401 || tokenRejected)) throw rejectedPlatformCredential()
 }
 
 async function deleteKugouRemotePlaylistRequest(cookieText: string, listId: string): Promise<KugouResponse> {

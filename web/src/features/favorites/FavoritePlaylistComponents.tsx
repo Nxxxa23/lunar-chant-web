@@ -121,7 +121,7 @@ export function PlaylistTrackPickerDialog({
 
         <Button
           type="button"
-          className="mt-6 w-full !bg-control-solid-bg !text-control-solid-text shadow-app-panel hover:!bg-control-solid-bg-hover [&_svg]:!stroke-current [&_svg]:!text-current"
+          className="mt-6 w-full"
           onClick={onConfirm}
           disabled={isSubmitting}
         >

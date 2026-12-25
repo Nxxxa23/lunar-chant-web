@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { ApiError } from '@/shared/api/browser'
 import type { AuthAttempt } from '@/shared/contracts'
 import { submitChallenge, verifyAuth } from './authApi'
 import { authErrorMessage, providerLabels } from './loginSessionUtils'
@@ -7,26 +8,24 @@ import { useAccountState } from './useAccountState'
 import { startLogin, useLoginAttempt } from './useLoginAttempt'
 
 type Provider = 'kugou' | 'netease'
-type LoginStatus = 'idle' | 'sendingCode' | 'needVerify' | 'verifying' | 'codeSent' | 'loggingIn' | 'loggedIn'
+type LoginStatus = 'idle' | 'sendingCode' | 'needVerify' | 'verifying' | 'codeSent' | 'loggingIn' | 'confirmed'
 
 const labels: Record<LoginStatus, string> = {
-  idle: '尚未登录',
+  idle: '短信验证码授权',
   sendingCode: '正在发送验证码',
   needVerify: '等待安全验证',
   verifying: '正在安全验证',
   codeSent: '验证码已发送',
-  loggingIn: '正在登录',
-  loggedIn: '已登录酷狗',
+  loggingIn: '正在授权',
+  confirmed: '授权成功',
 }
 
-export function useSmsLoginFlow(provider: Provider) {
-  const { session, isSwitching, acceptLogin, removeAccount } = useAccountState()
-  const currentAccount = session.activeAccount
-  const isLoggedIn = currentAccount?.provider === provider
+export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
+  const { isSwitching, acceptLogin, refreshAccount } = useAccountState()
   const attempt = useLoginAttempt()
   const [mobile, setMobileValue] = useState('')
   const [code, setCode] = useState('')
-  const [status, setStatus] = useState<Exclude<LoginStatus, 'loggedIn'>>('idle')
+  const [status, setStatus] = useState<Exclude<LoginStatus, 'confirmed'>>('idle')
   const [message, setMessage] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [verification, setVerification] = useState<{ vType: number; txAppId: string } | null>(null)
@@ -51,6 +50,14 @@ export function useSmsLoginFlow(provider: Provider) {
     cancelLogin()
     setMobileValue(value)
     setCode('')
+  }
+
+  function restoreAfterLostAttempt(error: unknown) {
+    if (!(error instanceof ApiError) || error.code !== 'RESOURCE_NOT_FOUND') return false
+    cancelLogin()
+    setCode('')
+    setErrorMessage('短信授权已失效，请重新获取验证码。')
+    return true
   }
 
   function applyAttempt(next: AuthAttempt) {
@@ -78,13 +85,13 @@ export function useSmsLoginFlow(provider: Provider) {
       attempt.finish()
       cancelLogin()
       setCode('')
-      setMessage(provider === 'kugou' ? '登录成功，已保存酷狗认证信息。' : '网易云登录成功。')
+      setMessage(targetAccountId ? `${name}重新授权成功。` : `${name}绑定成功。`)
       acceptLogin(next.session)
       return
     }
 
     cancelLogin()
-    setErrorMessage(next.status === 'expired' ? '登录尝试已过期，请重新获取验证码。' : `${name}登录失败，请重新获取验证码。`)
+    setErrorMessage(next.status === 'expired' ? '授权尝试已过期，请重新获取验证码。' : `${name}授权失败，请重新获取验证码。`)
   }
 
   async function handleSendCode() {
@@ -94,7 +101,7 @@ export function useSmsLoginFlow(provider: Provider) {
     setStatus('sendingCode')
     clearFeedback()
     try {
-      const next = await startLogin(run, { provider, flow: 'sms', phone: mobile })
+      const next = await startLogin(run, { provider, flow: 'sms', phone: mobile, targetAccountId })
       if (next && !run.controller.signal.aborted) applyAttempt(next)
     } catch (error) {
       if (run.controller.signal.aborted) return
@@ -118,6 +125,7 @@ export function useSmsLoginFlow(provider: Provider) {
       if (!signal.aborted) applyAttempt(next)
     } catch (error) {
       if (signal.aborted) return
+      if (restoreAfterLostAttempt(error)) return
       setMessage(null)
       setStatus('needVerify')
       setErrorMessage(authErrorMessage(error, '安全验证失败，请重新尝试。'))
@@ -140,32 +148,17 @@ export function useSmsLoginFlow(provider: Provider) {
       if (!run.controller.signal.aborted) applyAttempt(next)
     } catch (error) {
       if (run.controller.signal.aborted) return
+      void refreshAccount().catch(() => {})
+      if (restoreAfterLostAttempt(error)) return
       setStatus('codeSent')
-      setErrorMessage(authErrorMessage(error, provider === 'kugou' ? '验证码登录失败，请检查手机号和验证码。' : '网易云验证码登录失败，请检查手机号和验证码。'))
-    }
-  }
-
-  async function handleLogout() {
-    if (isSwitching) return
-    clearFeedback()
-    if (!isLoggedIn) {
-      setErrorMessage(`当前没有选中的${name}登录记录可删除。`)
-      return
-    }
-    cancelLogin()
-    try {
-      await removeAccount(currentAccount.id)
-      setCode('')
-      setMessage(`已删除当前${name}账号登录记录，云端数据已保留。`)
-    } catch (error) {
-      setErrorMessage(authErrorMessage(error, `删除${name}账号登录记录失败，请重试。`))
+      setErrorMessage(authErrorMessage(error, provider === 'kugou' ? '验证码授权失败，请检查手机号和验证码。' : '网易云验证码授权失败，请检查手机号和验证码。'))
     }
   }
 
   return {
-    busy, cancelLogin, code, errorMessage, handleLogin, handleLogout, handleSendCode, handleStartTencentCaptcha,
-    isLoggedIn, isLoggingIn: status === 'loggingIn', isSendingCode: status === 'sendingCode',
+    busy, cancelLogin, code, errorMessage, handleLogin, handleSendCode, handleStartTencentCaptcha,
+    isLoggingIn: status === 'loggingIn', isSendingCode: status === 'sendingCode',
     isVerifying: status === 'verifying', message, mobile, setCode, setMobile,
-    statusLabel: labels[status === 'idle' && isLoggedIn ? 'loggedIn' : status], verification,
+    statusLabel: labels[status], verification,
   }
 }

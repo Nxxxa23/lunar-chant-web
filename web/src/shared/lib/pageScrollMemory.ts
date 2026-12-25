@@ -16,10 +16,10 @@ export function usePageScrollMemory<T extends HTMLElement>(
   { deps = [], container = 'self' }: PageScrollMemoryOptions = {},
 ): RefObject<T | null> {
   const ref = useRef<T | null>(null)
-  const { session, isHydrated, isSwitching, generation } = useAccountState()
+  const { session, isHydrated, isSwitching, generation, playerData } = useAccountState()
   const id = session.activeAccount?.id
   const revision = session.revision
-  const ready = isHydrated && !isSwitching
+  const ready = isHydrated && !isSwitching && playerData !== null
   const depsKey = JSON.stringify(deps)
 
   useLayoutEffect(() => {

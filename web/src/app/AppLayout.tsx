@@ -1,6 +1,8 @@
 'use client'
 
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, ViewTransition, type ReactNode } from 'react'
+import { GeistSans } from 'geist/font/sans'
+import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { Settings, UserRound } from 'lucide-react'
@@ -35,16 +37,28 @@ export function AppLayout({ children }: { children: ReactNode }) {
     applyThemeVariables(appearance)
   }, [appearance])
 
+  if (pathname === '/login' || pathname === '/register') return children
+
   return (
-    <div className="app-region-no-drag relative h-screen overflow-hidden bg-app-bg text-app-text">
-      <BackgroundLayer config={appearance.background} />
+    <div data-theme={appearance.themeMode} className={`${GeistSans.variable} app-region-no-drag relative h-screen overflow-hidden bg-app-bg text-app-text`}>
+      <BackgroundLayer config={appearance.background} showMoon={appearance.themeMode === 'night'} />
 
       <div className="relative z-10 grid h-full grid-rows-[96px_1fr_0px]">
         <header className="app-shell-reveal app-shell-reveal-header app-region-no-drag relative grid grid-cols-[1fr_auto_1fr] items-start px-9 pt-8">
 
           <div className="app-region-no-drag relative z-10 flex items-center gap-3">
-            <h1 className="text-3xl font-semibold tracking-[-0.04em]">LunarChant</h1>
-            <Button asChild variant="ghost" size="icon" className="app-region-no-drag">
+            <ViewTransition
+              name="entry-brand"
+              default="none"
+              share={{ default: 'none', 'auth-enter': 'auth-entry-brand' }}
+              enter={{ default: 'none', 'auth-enter': 'auth-entry-nav' }}
+            >
+              <h1 className="app-brand flex items-center gap-3 text-[1.375rem] font-[550] tracking-[-0.045em]">
+                <Image alt="" height={32} src="/auth-mark.png" unoptimized width={32} />
+                LunarChant
+              </h1>
+            </ViewTransition>
+            <Button asChild variant="ghost" size="icon" className="auth-entry-nav app-region-no-drag">
               <Link href="/settings" aria-label="打开设置">
                 <Settings />
               </Link>
@@ -53,28 +67,30 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
           <TopNavigation />
 
-          <div className="app-region-no-drag relative z-10 flex items-start justify-end gap-5">
+          <div className="auth-entry-nav app-region-no-drag relative z-10 flex items-start justify-end gap-5">
             <AppSearchBar />
 
-              <Link
-                aria-label={currentSession ? '打开个人主页' : '查看个人主页'}
-                className="app-region-no-drag relative flex size-9 items-center justify-center rounded-full text-app-muted transition hover:text-app-text"
-                href="/profile"
-              >
-                {displayAvatarUrl ? (
-                  <span className="flex size-8 overflow-hidden rounded-full">
-                    <CachedImage alt="个人头像" className="size-full object-cover" imageSize={96} src={displayAvatarUrl} />
-                  </span>
-                ) : (
-                  <UserRound />
-                )}
-                {hasVip ? <VipBadge className="absolute right-0 top-0 size-3 text-[6px]" /> : null}
-              </Link>
-
+            <Link
+              aria-label="打开个人主页"
+              className="app-region-no-drag relative flex h-9 items-center rounded-full text-app-muted transition hover:text-app-text"
+              href="/profile"
+            >
+              {displayAvatarUrl ? (
+                <span className="flex size-8 overflow-hidden rounded-full">
+                  <CachedImage alt="个人头像" className="size-full object-cover" imageSize={96} src={displayAvatarUrl} />
+                </span>
+              ) : (
+                <UserRound />
+              )}
+              {hasVip ? <VipBadge className="absolute right-0 top-0 size-3 text-[6px]" /> : null}
+            </Link>
+            <Link aria-label="账号与音乐平台" className="max-w-32 truncate py-2 text-sm text-app-muted hover:text-app-text" href="/settings/accounts">
+              {session.user?.username}
+            </Link>
           </div>
         </header>
 
-        <main ref={pageScrollRef} className="app-shell-reveal app-shell-reveal-main app-region-no-drag min-h-0 overflow-y-auto px-9 scrollbar-hide">
+        <main ref={pageScrollRef} className="auth-entry-content app-shell-reveal app-shell-reveal-main app-region-no-drag min-h-0 overflow-y-auto px-9 scrollbar-hide">
           {children}
         </main>
         <MiniPlayer />

@@ -4,7 +4,7 @@ import { parseLrc } from '@/features/lyrics/parseLrc'
 import { getKugouLyrics, getKugouTopCardSongs, resolveKugouTrack, searchKugouTracks } from './kugouService'
 import { getNeteaseDailyRecommend, getNeteaseLyrics, getNeteaseMoreSongs, resolveNeteaseTrack, searchNeteaseTracks } from './neteaseService'
 import { getQqDailyRecommend, getQqLyrics, getQqMoreSongs, resolveQqTrack, searchQqTracks } from './qqMusicService'
-import { PlatformError } from './request'
+import { PlatformError, isRejectedPlatformCredential, reportPlatformFailure } from './request'
 
 type ProviderTrack = Parameters<typeof fromProviderTrack>[1]
 
@@ -30,9 +30,27 @@ export async function recommendations({ provider, credential }: PlatformCredenti
       result.status === 'fulfilled' ? result.value : { key: cards[index][0], items: [] }) }
   }
 
-  const daily = provider === 'netease' ? await getNeteaseDailyRecommend(credential) : await getQqDailyRecommend(credential)
-  const more = await (provider === 'netease' ? getNeteaseMoreSongs(credential) : getQqMoreSongs(credential)).catch(() => [])
-  const items = canonicalTracks(provider, [...daily, ...more]).slice(0, 60)
+  const [daily, more] = await Promise.allSettled([
+    provider === 'netease' ? getNeteaseDailyRecommend(credential) : getQqDailyRecommend(credential),
+    provider === 'netease' ? getNeteaseMoreSongs(credential) : getQqMoreSongs(credential),
+  ])
+  if (daily.status === 'rejected' && isRejectedPlatformCredential(daily.reason)) throw daily.reason
+  if (more.status === 'rejected') {
+    if (isRejectedPlatformCredential(more.reason)) throw more.reason
+    reportPlatformFailure(`${provider}-more-recommendations`, more.reason)
+  }
+  const extra = more.status === 'fulfilled' ? more.value : []
+  if (daily.status === 'rejected') {
+    if (!extra.length) throw daily.reason
+    reportPlatformFailure(`${provider}-daily-recommendations`, daily.reason)
+    const items = canonicalTracks(provider, extra).slice(0, 36)
+    const split = Math.ceil(items.length / 2)
+    return { sections: [
+      { key: 'vip', items: [] }, { key: 'private', items: [] },
+      { key: 'treasure', items: items.slice(0, split) }, { key: 'trend', items: items.slice(split) },
+    ] }
+  }
+  const items = canonicalTracks(provider, [...daily.value, ...extra]).slice(0, 60)
   const split = provider === 'netease' ? 24 + Math.ceil(Math.max(0, items.length - 24) / 2) : 42
   return { sections: [
     { key: 'vip', items: items.slice(0, 12) },

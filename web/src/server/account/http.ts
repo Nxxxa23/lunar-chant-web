@@ -131,6 +131,13 @@ export function writeCookie(
   );
 }
 
+export function checkWriteOrigin(request: Request) {
+  if (request.method !== "GET" && request.method !== "HEAD" &&
+      request.headers.get("Origin") !== publicOrigin(request).origin) {
+    throw new AccountHttpError(403, "ACCOUNT_ACCESS_DENIED", "请求来源无效");
+  }
+}
+
 export async function accountResponse(
   request: Request,
   run: () => Promise<Response>,
@@ -138,15 +145,7 @@ export async function accountResponse(
   const requestId = requestIdFor(request);
   let response: Response;
   try {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      if (request.headers.get("Origin") !== publicOrigin(request).origin) {
-        throw new AccountHttpError(
-          403,
-          "ACCOUNT_ACCESS_DENIED",
-          "请求来源无效",
-        );
-      }
-    }
+    checkWriteOrigin(request);
     response = await run();
   } catch (error) {
     const failure = error instanceof AccountHttpError ? error : unavailable();

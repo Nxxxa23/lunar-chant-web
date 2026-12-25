@@ -7,6 +7,7 @@ import type {
   PlatformAuthResult,
   PlatformAuthState,
 } from "@/shared/contracts";
+import { reportPlatformFailure, withPlatformRequest } from "@/server/platform/request";
 import {
   internalRequest,
   readSession,
@@ -20,17 +21,15 @@ import {
   asRecord,
   invalidRequest,
   jsonObject,
-  publicOrigin,
   readCookie,
   requestIdFor,
-  writeCookie,
-} from "./http";
+  sessionExpired,
+ } from "./http";
 import {
   beginAttempt,
   checkCurrent,
   findAttempt,
   issueBrowserCookie,
-  newToken,
   publicAttempt,
   reserveSms,
   serializeAttempt,
@@ -68,11 +67,15 @@ function upstreamError(): AccountHttpError {
 }
 
 async function platformCall(
+  request: Request,
+  operation: string,
   run: () => Promise<PlatformAuthResult>,
 ): Promise<PlatformAuthResult> {
+  const requestId = requestIdFor(request);
   try {
-    return await run();
+    return await withPlatformRequest(requestId, request.signal, run);
   } catch (error) {
+    reportPlatformFailure(operation, error, requestId);
     if (
       error instanceof Error &&
       error.name === "PlatformError" &&
@@ -130,6 +133,21 @@ function savePlatformResult(
   return state;
 }
 
+async function requireAttemptSession(request: Request, record: LoginAttempt, replay = false) {
+  const token = readCookie(request, SESSION_COOKIE);
+  const expected = replay ? record.confirmedSession : record.originalSession;
+  if (!token || !expected?.user) throw sessionExpired();
+  if (token !== record.token) throw accountChanged();
+  const current = await readSession(token, requestIdFor(request));
+  if (!current.user) throw sessionExpired();
+  if (current.user.id !== expected.user.id || current.revision !== expected.revision ||
+      current.bindingRevision !== expected.bindingRevision ||
+      current.activeAccount?.id !== expected.activeAccount?.id) {
+    throw accountChanged();
+  }
+  return current;
+}
+
 async function finishAttempt(
   request: Request,
   browser: Browser,
@@ -146,8 +164,8 @@ async function finishAttempt(
     const original = record.originalSession;
     if (!sessionToken || !original) throw wrongState();
     const incoming = readCookie(request, SESSION_COOKIE);
-    if (incoming !== record.initialToken && incoming !== sessionToken)
-      throw accountChanged();
+    if (!incoming) throw sessionExpired();
+    if (incoming !== sessionToken) throw accountChanged();
     if (record.expires <= Date.now()) {
       record.confirmation = undefined;
       return Response.json(publicAttempt({ ...attempt, status: "expired" }), {
@@ -177,33 +195,17 @@ async function finishAttempt(
             avatarUrl: confirmed.avatarUrl,
             vip: confirmed.vip,
             credential: confirmed.credential,
+            targetAccountId: record.targetAccountId,
+            expectedBindingRevision: original.bindingRevision,
+            attemptExpiresAt: new Date(record.expires).toISOString(),
           },
         }),
       );
       record.confirmation = undefined;
     }
-    // A replay may recover a lost response, but it must not write a cookie after the session changes.
-    const current = await readSession(sessionToken, requestId);
+    const current = await requireAttemptSession(request, record, true);
     checkCurrent(browser, record, request);
-    if (
-      current.revision !== record.confirmedSession.revision ||
-      current.activeAccount?.id !== record.confirmedSession.activeAccount?.id
-    )
-      throw accountChanged();
-
-    const response = Response.json(
-      publicAttempt(attempt, record.confirmedSession),
-      { status },
-    );
-    if (incoming !== sessionToken)
-      writeCookie(
-        response,
-        publicOrigin(request),
-        SESSION_COOKIE,
-        sessionToken,
-        "/",
-      );
-    return response;
+    return Response.json(publicAttempt(attempt, current), { status });
   });
 }
 
@@ -211,7 +213,11 @@ export function createAuthHandlers(platform: AuthPlatform) {
   return {
     start(request: Request): Promise<Response> {
       return accountResponse(request, async () => {
-        const { provider, flow, phone } = await jsonObject(request);
+        const { provider, flow, phone, targetAccountId } = await jsonObject(request);
+        if (targetAccountId !== undefined &&
+            (typeof targetAccountId !== "string" || !/^[1-9]\d{0,18}$/.test(targetAccountId))) {
+          throw invalidRequest();
+        }
         if (
           (provider !== "netease" && provider !== "kugou") ||
           (flow !== "qr" && flow !== "sms") ||
@@ -231,7 +237,9 @@ export function createAuthHandlers(platform: AuthPlatform) {
             "请输入有效的手机号",
           );
         }
-        if (flow === "sms") reserveSms(provider, mobile);
+        const token = readCookie(request, SESSION_COOKIE);
+        const initial = await readSession(token, requestIdFor(request));
+        if (!token || !initial.user) throw sessionExpired();
         const {
           id,
           browser,
@@ -240,16 +248,18 @@ export function createAuthHandlers(platform: AuthPlatform) {
         try {
           await browser.queue;
           checkCurrent(browser, record, request);
-          record.initialToken = readCookie(request, SESSION_COOKIE);
-          record.originalSession = await readSession(
-            record.initialToken,
-            requestIdFor(request),
-          );
-          record.token = record.originalSession.revision
-            ? record.initialToken
-            : newToken();
+          record.token = token;
+          record.originalSession = initial;
+          const current = await requireAttemptSession(request, record);
+          if (targetAccountId !== undefined) {
+            const target = current.accounts.find((account) => account.id === targetAccountId);
+            if (!target) throw new AccountHttpError(403, "ACCOUNT_ACCESS_DENIED", "音乐账号不在绑定列表中");
+            if (target.provider !== provider) throw new AccountHttpError(409, "PLATFORM_ACCOUNT_MISMATCH", "所选音乐账号与平台不同");
+            record.targetAccountId = targetAccountId;
+          }
           checkCurrent(browser, record, request);
-          const result = await platformCall(() =>
+          if (flow === "sms") reserveSms(provider, mobile);
+          const result = await platformCall(request, `${provider}-${flow}-start`, () =>
             platform.startAuth({
               provider,
               flow,
@@ -287,14 +297,16 @@ export function createAuthHandlers(platform: AuthPlatform) {
           const state = record.state;
           if (!state) throw wrongState();
           const incoming = readCookie(request, SESSION_COOKIE);
-          if (incoming !== record.initialToken && incoming !== record.token)
-            throw accountChanged();
+          if (!incoming) throw sessionExpired();
+          if (incoming !== record.token) throw accountChanged();
           if (
             (operation === "poll") !== (record.flow === "qr") ||
             (operation === "challenge" && record.provider !== "kugou")
           )
             throw wrongState();
           const { attempt } = state;
+          if (attempt.status !== "confirmed") await requireAttemptSession(request, record);
+          checkCurrent(browser, record, request);
           if (record.expires <= Date.now()) {
             record.confirmation = undefined;
             record.state = {
@@ -313,7 +325,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
             if (Date.now() < record.nextPollAt)
               return Response.json(publicAttempt(attempt));
             record.nextPollAt = Date.now() + (attempt.pollAfterMs ?? 1800);
-            result = await platformCall(() => platform.pollAuth(state));
+            result = await platformCall(request, `${record.provider}-qr-poll`, () => platform.pollAuth(state));
           } else if (operation === "challenge") {
             if (attempt.status !== "challenge_required") throw wrongState();
             const payload = asRecord((await jsonObject(request)).result);
@@ -325,7 +337,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
               throw invalidRequest();
             checkCurrent(browser, record, request);
             const { ticket, randstr } = payload;
-            result = await platformCall(() =>
+            result = await platformCall(request, `${record.provider}-challenge`, () =>
               platform.submitChallenge(state, { ticket, randstr }),
             );
           } else {
@@ -334,7 +346,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
             if (typeof code !== "string" || !/^\d{4,8}$/.test(code.trim()))
               throw invalidRequest();
             checkCurrent(browser, record, request);
-            result = await platformCall(() =>
+            result = await platformCall(request, `${record.provider}-sms-verify`, () =>
               platform.verifyAuth(state, code.trim()),
             );
           }
@@ -347,7 +359,8 @@ export function createAuthHandlers(platform: AuthPlatform) {
 
     cancel(request: Request, id: string): Promise<Response> {
       return accountResponse(request, async () => {
-        const { browser } = findAttempt(request, id);
+        const { browser, attempt } = findAttempt(request, id);
+        if (readCookie(request, SESSION_COOKIE) !== attempt.token) throw accountChanged();
         browser.current = undefined;
         return new Response(null, { status: 204 });
       });

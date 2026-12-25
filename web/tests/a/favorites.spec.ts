@@ -14,6 +14,7 @@ const account: AccountSummary = {
   nickname: "测试账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const syncedAt = "2026-12-21T00:00:00Z";
 
@@ -61,6 +62,9 @@ async function interceptFavorites(
 ) {
   const state = { playlists: initial, favorites: [] as string[] };
   await interceptAccountData(page);
+  await page.route("**/api/v1/music/recommendations", (route) =>
+    route.fulfill({ json: { sections: [] } }),
+  );
   await page.route(
     /\/api\/v1\/(?:session|favorites|me\/library|playlists)$/,
     async (route) => {
@@ -68,7 +72,13 @@ async function interceptFavorites(
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith("/session"))
         return route.fulfill({
-          json: { activeAccount: account, accounts: [account], revision: 5 },
+          json: {
+            user: { id: "1", username: "fixture_user" },
+            bindingRevision: 1,
+            activeAccount: account,
+            accounts: [account],
+            revision: 5,
+          },
         });
       expect(route.request().headers()["x-account-id"]).toBe(account.id);
       expect(route.request().headers()["x-session-revision"]).toBe("5");
@@ -270,6 +280,16 @@ test("restore detail and list scroll positions and keep the selected playlist on
   ];
   const state = await interceptFavorites(page, tracks, lists);
   let syncs = 0;
+  let uiState: { version: number; data: unknown } = { version: 0, data: null };
+  await page.route("**/api/v1/me/ui-state", (route) => {
+    if (route.request().method() === "PUT") {
+      uiState = {
+        version: uiState.version + 1,
+        data: route.request().postDataJSON().data,
+      };
+    }
+    return route.fulfill({ json: uiState });
+  });
   await page.route("**/api/v1/playlists/sync", async (route) => {
     if (++syncs === 1)
       return route.fulfill({

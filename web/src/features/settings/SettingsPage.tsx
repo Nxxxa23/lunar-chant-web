@@ -1,5 +1,7 @@
 'use client'
 
+import Link from 'next/link'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { normalizeColorInput } from '@/shared/lib/color'
@@ -23,9 +25,9 @@ const colorFields: Array<{
 ]
 
 export function SettingsPage() {
-  const { generation, session, isHydrated, isSwitching } = useAccountState()
+  const { generation, session, isHydrated, isSwitching, playerData } = useAccountState()
   return <SettingsForm key={`${session.activeAccount?.id}:${session.revision}:${isHydrated && !isSwitching}`}
-    enabled={isHydrated && !isSwitching && !generation.aborted && Boolean(session.activeAccount)} />
+    enabled={isHydrated && !isSwitching && !generation.aborted && playerData !== null} />
 }
 
 function SettingsForm({ enabled }: { enabled: boolean }) {
@@ -108,6 +110,13 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
           <RotateCcw />
           重置设置
         </Button>
+      </div>
+
+      <div className="mt-5">
+        <Button asChild variant="subtle" className="rounded-app-pill">
+          <Link href="/settings/accounts">账号与音乐平台</Link>
+        </Button>
+        {!enabled ? <MusicAccountNotice compact /> : null}
       </div>
 
       {uploadError || saveError ? (
@@ -224,11 +233,11 @@ function ThemeButton({ active, icon, label, onClick }: { active: boolean; icon: 
   return (
     <Button
       type="button"
-      variant="ghost"
+      variant={active ? 'default' : 'ghost'}
       className={[
         'h-20 flex-col rounded-app-2xl border shadow-app-panel [&_svg]:stroke-current [&_svg]:text-current',
         active
-          ? '!border-control-solid-bg !bg-control-solid-bg !text-control-solid-text hover:!bg-control-solid-bg-hover hover:!text-control-solid-text'
+          ? 'border-control-solid-bg'
           : 'border-app-border bg-app-panel-strong text-app-text hover:bg-app-panel hover:text-app-text',
       ].join(' ')}
       onClick={onClick}

@@ -10,6 +10,7 @@ const kugou: AccountSummary = {
   nickname: "测试酷狗",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const netease: AccountSummary = {
   ...kugou,
@@ -18,16 +19,22 @@ const netease: AccountSummary = {
   nickname: "测试网易云",
 };
 const first: SessionView = {
+  user: { id: "1", username: "fixture_user" },
+  bindingRevision: 1,
   activeAccount: kugou,
   accounts: [kugou, netease],
   revision: 1,
 };
 const removed: SessionView = {
+  user: { id: "1", username: "fixture_user" },
+  bindingRevision: 1,
   activeAccount: null,
   accounts: [netease],
   revision: 2,
 };
 const switched: SessionView = {
+  user: { id: "1", username: "fixture_user" },
+  bindingRevision: 1,
   activeAccount: netease,
   accounts: [netease],
   revision: 3,
@@ -179,6 +186,8 @@ test("session transitions ignore an old refresh and switch from an empty active 
   assert.equal(store.getState().isSwitching, false);
   await logout();
   assert.deepEqual(store.getState().session, {
+    user: null,
+    bindingRevision: 0,
     activeAccount: null,
     accounts: [],
     revision: 0,
@@ -380,13 +389,13 @@ test("a failed switched-account batch stays isolated until all resources can be 
   await refreshAccount();
   const oldGeneration = store.getState().generation;
   assert.equal(store.getState().profile?.accountId, kugou.id);
-  await assert.rejects(switchAccount(netease.id));
+  await switchAccount(netease.id);
   assert.equal(oldGeneration.aborted, true);
-  assert.equal(store.getState().isHydrated, false);
-  assert.equal(store.getState().session.activeAccount, null);
+  assert.equal(store.getState().isHydrated, true);
+  assert.equal(store.getState().session.activeAccount?.id, netease.id);
   assert.equal(store.getState().profile, null);
   assert.equal(store.getState().playerData, null);
-  assert.match(store.getState().hydrationError ?? "", /无法读取界面记忆/);
+  assert.match(store.getState().accountDataError ?? "", /无法读取界面记忆/);
 
   reportErrors = false;
   await refreshAccount();

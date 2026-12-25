@@ -6,6 +6,7 @@ import type {
   MusicProvider,
   SessionView,
 } from "@/shared/contracts";
+import { isRejectedPlatformCredential } from "@/server/platform/request";
 import {
   AccountHttpError,
   accountChanged,
@@ -105,7 +106,10 @@ export async function internalJson<T>(response: Response): Promise<T> {
     typeof error.message === "string" &&
     error.code !== "INTERNAL_UNAUTHORIZED"
   )
-    throw new AccountHttpError(response.status, error.code, error.message);
+    throw new AccountHttpError(
+      response.status, error.code, error.message,
+      Number(response.headers.get("Retry-After")) || undefined,
+    );
   throw unavailable();
 }
 
@@ -122,7 +126,8 @@ function accountSummary(value: unknown): AccountSummary {
     typeof account.providerUserId !== "string" ||
     typeof account.nickname !== "string" ||
     (account.avatarUrl !== null && typeof account.avatarUrl !== "string") ||
-    typeof account.vip !== "boolean"
+    typeof account.vip !== "boolean" ||
+    (account.authorizationStatus !== "AUTHORIZED" && account.authorizationStatus !== "REAUTH_REQUIRED")
   )
     throw unavailable();
   return {
@@ -132,13 +137,19 @@ function accountSummary(value: unknown): AccountSummary {
     nickname: account.nickname,
     avatarUrl: account.avatarUrl,
     vip: account.vip,
+    authorizationStatus: account.authorizationStatus,
   };
 }
 
 export function sessionView(value: unknown): SessionView {
   const session = asRecord(value);
+  const user = asRecord(session?.user);
   if (
     !session ||
+    (session.user !== null && (!user || typeof user.id !== "string" || typeof user.username !== "string")) ||
+    typeof session.bindingRevision !== "number" ||
+    !Number.isSafeInteger(session.bindingRevision) ||
+    session.bindingRevision < 0 ||
     !Array.isArray(session.accounts) ||
     typeof session.revision !== "number" ||
     !Number.isSafeInteger(session.revision) ||
@@ -146,6 +157,8 @@ export function sessionView(value: unknown): SessionView {
   )
     throw unavailable();
   return {
+    user: user ? { id: user.id as string, username: user.username as string } : null,
+    bindingRevision: session.bindingRevision,
     activeAccount:
       session.activeAccount === null
         ? null
@@ -159,7 +172,7 @@ export async function readSession(
   sessionToken: string | undefined,
   requestId: string,
 ): Promise<SessionView> {
-  if (!sessionToken) return { activeAccount: null, accounts: [], revision: 0 };
+  if (!sessionToken) return { user: null, activeAccount: null, accounts: [], revision: 0, bindingRevision: 0 };
   return sessionView(
     await internalRequest("/session", { sessionToken, requestId }),
   );
@@ -206,7 +219,7 @@ export async function requireActiveAccount(
   if (!sessionToken) throw sessionExpired();
   const requestId = requestIdFor(request);
   const session = await readSession(sessionToken, requestId);
-  if (session.revision === 0) throw sessionExpired();
+  if (!session.user) throw sessionExpired();
   if (!(
     options?.allowMissingAccountHeaders &&
     !request.headers.has("X-Account-Id") &&
@@ -215,7 +228,7 @@ export async function requireActiveAccount(
     matchSessionHeaders(request, session);
   }
   if (!session.activeAccount)
-    throw new AccountHttpError(403, "ACCOUNT_ACCESS_DENIED", "没有活动账号");
+    throw new AccountHttpError(409, "PLATFORM_ACCOUNT_REQUIRED", "请先绑定或选择音乐账号");
   return {
     accountId: session.activeAccount.id,
     revision: session.revision,
@@ -225,10 +238,31 @@ export async function requireActiveAccount(
   };
 }
 
+export async function withActiveCredential<T>(
+  auth: ActiveAccount,
+  run: (credential: Awaited<ReturnType<typeof getActiveCredential>>) => Promise<T>,
+): Promise<T> {
+  const credential = await getActiveCredential(auth);
+  try {
+    return await run(credential);
+  } catch (error) {
+    if (!isRejectedPlatformCredential(error)) throw error;
+    await internalRequest("/session/active-credential/expire", {
+      method: "POST",
+      sessionToken: auth.sessionToken,
+      account: auth,
+      requestId: auth.requestId,
+      json: { credentialVersion: credential.credentialVersion },
+    });
+    throw new AccountHttpError(409, "PLATFORM_REAUTH_REQUIRED", "音乐账号需要重新授权");
+  }
+}
+
 export async function getActiveCredential(auth: ActiveAccount): Promise<{
   accountId: string;
   provider: MusicProvider;
   credential: string;
+  credentialVersion: string;
 }> {
   const result = asRecord(
     await internalRequest("/session/active-credential", {
@@ -240,7 +274,9 @@ export async function getActiveCredential(auth: ActiveAccount): Promise<{
   if (
     !result ||
     !isProvider(result.provider) ||
-    typeof result.credential !== "string"
+    typeof result.credential !== "string" ||
+    typeof result.credentialVersion !== "string" ||
+    !/^[1-9]\d*$/.test(result.credentialVersion)
   )
     throw unavailable();
   if (
@@ -252,5 +288,6 @@ export async function getActiveCredential(auth: ActiveAccount): Promise<{
     accountId: auth.accountId,
     provider: result.provider,
     credential: result.credential,
+    credentialVersion: result.credentialVersion,
   };
 }

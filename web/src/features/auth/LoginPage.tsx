@@ -1,191 +1,177 @@
+
 'use client'
 
-import { CheckCircle2 } from 'lucide-react'
-import { useRouter } from 'next/navigation'
-import { useEffect, useEffectEvent, useState } from 'react'
-import { cn } from '@/shared/lib/utils'
-import type { AccountSummary } from '@/shared/contracts'
+import { ArrowRight } from 'lucide-react'
+import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { useEffect, useState, ViewTransition, type FormEvent } from 'react'
+import { loadRecommendSections } from '@/features/recommend/recommendStore'
+import { ApiError, requestJson } from '@/shared/api/browser'
+import type { SessionView } from '@/shared/contracts'
 import { Button } from '@/shared/ui/button'
-import { KugouLoginPanel, NeteaseLoginPanel, SavedAccountSwitcher, StatusMessages } from './LoginPanels'
-import { authErrorMessage, providerLabels } from './loginSessionUtils'
-import { useAccountState, useInitializeAccount } from './useAccountState'
-import { useNeteaseLoginFlow } from './useNeteaseLoginFlow'
-import { useSmsLoginFlow } from './useSmsLoginFlow'
+import { authErrorMessage, safeReturnPath } from './loginSessionUtils'
+import styles from './LoginPage.module.css'
+import { useAccountState } from './useAccountState'
 
-interface LoginPageProps {
-  embedded?: boolean
-}
-
-type LoginTab = 'kugou' | 'netease'
-
-export function LoginPage({ embedded = false }: LoginPageProps) {
-  useInitializeAccount()
-  const { isHydrated } = useAccountState()
-  return isHydrated ? <LoginContent embedded={embedded} /> : <AccountSessionError />
-}
-
-export function AccountSessionError() {
-  const { hydrationError, refreshAccount } = useAccountState()
-  if (!hydrationError) return null
-
-  return (
-    <div className="mx-auto w-full max-w-lg rounded-app-3xl border border-app-border bg-app-panel-strong p-8 text-app-text shadow-app-cover backdrop-blur-app-panel">
-      <p role="alert">{hydrationError}</p>
-      <Button className="mt-4 rounded-app-pill" type="button" onClick={() => void refreshAccount().catch(() => {})}>
-        重试
-      </Button>
-    </div>
-  )
-}
-
-function LoginContent({ embedded }: { embedded: boolean }) {
+export function LoginPage({ register = false }: { register?: boolean }) {
   const router = useRouter()
-  const { session, isSwitching, switchAccount } = useAccountState()
-  const { activeAccount, accounts } = session
-  const [activeTab, setActiveTab] = useState<LoginTab>(activeAccount?.provider === 'netease' ? 'netease' : 'kugou')
-  const [switchingSessionKey, setSwitchingSessionKey] = useState<string | null>(null)
-  const [switchError, setSwitchError] = useState<string | null>(null)
-  const kugouLogin = useSmsLoginFlow('kugou')
-  const neteaseLogin = useSmsLoginFlow('netease')
-  const neteaseQrLogin = useNeteaseLoginFlow()
-  const glassInputClass =
-    'h-12 rounded-app-xl border border-app-border bg-app-panel px-4 text-sm text-app-text outline-none transition placeholder:text-app-muted focus:border-app-border-strong focus:bg-app-panel-strong'
-  const glassButtonClass =
-    'rounded-app-pill border-app-border bg-app-panel-strong text-app-text shadow-app-panel backdrop-blur-app-panel hover:bg-app-panel hover:text-app-text disabled:bg-app-panel disabled:text-app-muted [&_svg]:text-app-text'
+  const { session, generation, acceptLogin, refreshAccount } = useAccountState()
+  const [username, setUsername] = useState('')
+  const [pending, setPending] = useState(false)
+  const [submitted, setSubmitted] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const returnTo = safeReturnPath(useSearchParams().get('next'))
+  const title = register ? '注册' : '登录'
 
-  function cancelLogins() {
-    kugouLogin.cancelLogin()
-    neteaseLogin.cancelLogin()
-    neteaseQrLogin.cancelLogin()
-  }
-
-  const handlePageHide = useEffectEvent(cancelLogins)
   useEffect(() => {
-    const onPageHide = () => handlePageHide()
-    window.addEventListener('pagehide', onPageHide)
-    return () => window.removeEventListener('pagehide', onPageHide)
-  }, [])
+    router.prefetch(returnTo)
+  }, [router, returnTo])
 
-  async function handleSwitchSavedSession(account: AccountSummary) {
-    if (isSwitching || switchingSessionKey || activeAccount?.id === account.id) return
+  useEffect(() => {
+    if (!session.user) return
+    if (!submitted) {
+      if (!pending) router.replace(returnTo)
+      return
+    }
 
-    cancelLogins()
-    setSwitchError(null)
-    setSwitchingSessionKey(account.id)
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const navigate = () => router.replace(returnTo, reducedMotion ? undefined : { transitionTypes: ['auth-enter'] })
+    const account = session.activeAccount
+    if (returnTo.split(/[?#]/, 1)[0] !== '/' || account?.authorizationStatus !== 'AUTHORIZED') {
+      navigate()
+      return
+    }
+
+    let finished = false
+    // 快速响应可在首屏直接显示。较慢的请求继续由推荐页使用。
+    const timer = window.setTimeout(finish, reducedMotion ? 0 : 500)
+    function finish() {
+      if (finished || generation.aborted) return
+      finished = true
+      window.clearTimeout(timer)
+      navigate()
+    }
+    void loadRecommendSections({ accountId: account.id, revision: session.revision }, generation).then(finish)
+    return () => {
+      finished = true
+      window.clearTimeout(timer)
+    }
+  }, [session, generation, pending, submitted, router, returnTo])
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending || session.user) return
+    const form = new FormData(event.currentTarget)
+    const password = String(form.get('password') ?? '')
+    if (!/^[A-Za-z0-9][A-Za-z0-9_]{3,31}$/.test(username)) {
+      setErrorMessage('用户名须为4至32个字母、数字或下划线，首字符须为字母或数字。')
+      return
+    }
+    const length = [...password].length
+    if (length < 10 || length > 128) {
+      setErrorMessage('密码须为10至128个字符。')
+      return
+    }
+    if (register && password !== form.get('confirmation')) {
+      setErrorMessage('两次输入的密码不同。')
+      return
+    }
+    setErrorMessage(null)
+    setPending(true)
     try {
-      await switchAccount(account.id)
-      setActiveTab(account.provider === 'netease' ? 'netease' : 'kugou')
+      const authenticated = await requestJson<SessionView>(register ? '/auth/register' : '/auth/login', {
+        method: 'POST', json: { username, password },
+      })
+      setSubmitted(true)
+      acceptLogin(authenticated)
     } catch (error) {
-      setSwitchError(authErrorMessage(error, '账号切换失败，请重试。'))
+      if (error instanceof ApiError && error.code === 'ALREADY_SIGNED_IN') {
+        void refreshAccount().catch(() => {})
+      }
+      setErrorMessage(authErrorMessage(error, `${title}失败，请重试。`))
     } finally {
-      setSwitchingSessionKey(null)
+      setPending(false)
     }
   }
 
-  const content = (
-    <div className="mx-auto flex w-full max-w-lg items-center justify-center gap-6 text-app-text">
-      <div
-        className={cn(
-          'relative w-full overflow-hidden rounded-app-3xl border border-app-border bg-app-panel-strong p-8 text-app-text shadow-app-cover backdrop-blur-app-panel',
-          accounts.length > 0 && 'pb-24',
-        )}
+  if (session.user && !submitted && !pending) return null
+  const busy = pending || Boolean(session.user)
+  const other = register ? '/login' : '/register'
+  return (
+    <ViewTransition
+      name="auth-card"
+      default="none"
+      share={{ default: 'none', 'auth-mode': 'auth-mode-card' }}
+      exit={{ default: 'none', 'auth-enter': 'auth-entry-form' }}
+    >
+      <form
+        aria-busy={busy}
+        aria-labelledby="auth-title"
+        className={styles.card}
+        data-entering={session.user ? '' : undefined}
+        onSubmit={submit}
       >
-        <div className="relative">
-          <div className="flex items-start justify-between gap-5">
-            <div>
-              <p className="text-sm text-app-muted">当前登录</p>
-              <h3 className="mt-2 text-3xl font-semibold tracking-[-0.04em] text-app-text">
-                {activeAccount ? `${providerLabels[activeAccount.provider]} 已登录` : '选择音乐平台登录'}
-              </h3>
-              {activeAccount ? (
-                <p className="mt-2 text-sm text-app-muted">
-                  {activeAccount.nickname ? `账号：${activeAccount.nickname}` : `用户 ID：${activeAccount.providerUserId}`}
-                </p>
-              ) : null}
-            </div>
+        <span aria-hidden="true" className={styles.reflection} />
+        <h1 id="auth-title" className={styles.title}>{register ? '注册账号' : '登录'}</h1>
 
-            {activeAccount ? (
-              <span className="flex items-center gap-2 rounded-app-pill border border-emerald-200/22 bg-emerald-200/12 px-3 py-1 text-xs text-app-text">
-                <CheckCircle2 className="size-4" />
-                Cookie 已保存
-              </span>
-            ) : null}
-          </div>
-
-          <div className="mt-8 grid grid-cols-2 gap-2 rounded-app-2xl border border-app-border bg-app-panel p-1">
-            {(['kugou', 'netease'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                className={cn(
-                  'rounded-app-xl px-3 py-2 text-sm font-medium transition',
-                  activeTab === tab
-                    ? 'border border-app-border-strong bg-app-panel-strong text-app-text shadow-app-panel'
-                    : 'border border-transparent text-app-muted hover:bg-app-panel-strong hover:text-app-text',
-                )}
-                disabled={isSwitching}
-                onClick={() => {
-                  if (activeTab === tab) return
-                  cancelLogins()
-                  setSwitchError(null)
-                  setActiveTab(tab)
-                }}
-              >
-                {providerLabels[tab]}
-              </button>
-            ))}
-          </div>
-
-          {activeTab === 'kugou' ? (
-            <KugouLoginPanel glassButtonClass={glassButtonClass} glassInputClass={glassInputClass} login={kugouLogin} />
-          ) : null}
-
-          {activeTab === 'netease' ? (
-            <NeteaseLoginPanel
-              captchaLogin={neteaseLogin}
-              glassButtonClass={glassButtonClass}
-              glassInputClass={glassInputClass}
-              isSwitching={isSwitching}
-              qrLogin={neteaseQrLogin}
+        <div className={styles.fields}>
+          <label className={styles.field}>
+            用户名
+            <input
+              autoCapitalize="none"
+              autoComplete="username"
+              className={styles.input}
+              maxLength={32}
+              name="username"
+              onChange={(event) => setUsername(event.target.value)}
+              required
+              spellCheck={false}
+              value={username}
             />
-          ) : null}
-
-          <StatusMessages errorMessage={switchError} message={null} />
-
-          {!embedded ? (
-            <div className="mt-6 flex justify-end">
-              <Button
-                type="button"
-                variant="ghost"
-                className="rounded-app-pill text-app-muted hover:bg-app-panel hover:text-app-text"
-                onClick={() => router.push('/local')}
-              >
-                前往音乐页
-              </Button>
-            </div>
+          </label>
+          <label className={styles.field}>
+            密码
+            <input
+              autoComplete={register ? 'new-password' : 'current-password'}
+              className={styles.input}
+              maxLength={256}
+              name="password"
+              required
+              type="password"
+            />
+          </label>
+          {register ? (
+            <label className={styles.field}>
+              确认密码
+              <input
+                autoComplete="new-password"
+                className={styles.input}
+                maxLength={256}
+                name="confirmation"
+                required
+                type="password"
+              />
+            </label>
           ) : null}
         </div>
 
-        {accounts.length > 0 ? (
-          <SavedAccountSwitcher
-            activeAccount={activeAccount}
-            accounts={accounts}
-            disabled={isSwitching}
-            switchingSessionKey={switchingSessionKey}
-            onSwitch={(account) => void handleSwitchSavedSession(account)}
-          />
-        ) : null}
-      </div>
-    </div>
-  )
+        {errorMessage ? <p className={styles.error} role="alert">{errorMessage}</p> : null}
 
-  if (embedded) {
-    return content
-  }
+        <Button className={styles.submit} disabled={busy} size="lg" type="submit">
+          {session.user ? '正在进入…' : pending ? `${title}中…` : title}
+          <ArrowRight aria-hidden="true" strokeWidth={1.5} />
+        </Button>
 
-  return (
-    <section className="mx-auto flex min-h-full w-full max-w-6xl items-center justify-center py-10">
-      {content}
-    </section>
+        <p className={styles.switchMode}>
+          {register ? '已有账号？' : '还没有账号？'}
+          <Link
+            href={returnTo === '/' ? other : `${other}?next=${encodeURIComponent(returnTo)}`}
+            transitionTypes={['auth-mode']}
+          >
+            {register ? '登录' : '注册'}
+          </Link>
+        </p>
+      </form>
+    </ViewTransition>
   )
 }

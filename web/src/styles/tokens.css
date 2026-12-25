@@ -125,11 +125,11 @@
   /* 全局弹窗遮罩：新建歌单等页面级 modal 背后的玻璃遮罩。 */
   --modal-backdrop: rgba(7, 10, 16, 0.38);
   /* 全局实心主按钮背景：搜索结果播放、确认添加、设置重置等非播放页主操作。 */
-  --control-solid-bg: var(--color-text);
+  --control-solid-bg: #f6f7fb;
   /* 全局实心主按钮 hover：主操作按钮悬停。 */
-  --control-solid-bg-hover: var(--color-accent);
+  --control-solid-bg-hover: #ffffff;
   /* 全局实心主按钮文字：保证实心按钮前景和背景有反差。 */
-  --control-solid-text: var(--color-bg);
+  --control-solid-text: #070a10;
 }
 
 /* Tailwind v4 映射层：生成 bg-app-bg、text-app-muted、rounded-app-lg 等语义 class。 */

@@ -32,6 +32,7 @@ const account: AccountSummary = {
   nickname: "测试账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const track: Track = {
   id: "netease:MTIz",
@@ -101,6 +102,8 @@ function useBackend(
     assert.equal(headers.get("Cookie"), null);
     if (url.pathname === "/internal/v1/session") {
       return Response.json({
+        user: { id: "1", username: "fixture_user" },
+        bindingRevision: 1,
         activeAccount: account,
         accounts: [account],
         revision: 3,

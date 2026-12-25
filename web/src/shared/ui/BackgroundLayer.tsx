@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, ViewTransition } from 'react'
+import Image from 'next/image'
 import type { AppBackgroundConfig } from '../types'
 
 const defaultBackground: AppBackgroundConfig = {
@@ -13,14 +14,15 @@ const defaultBackground: AppBackgroundConfig = {
 
 interface BackgroundLayerProps {
   config?: AppBackgroundConfig
+  showMoon?: boolean
 }
 
-export function BackgroundLayer({ config = defaultBackground }: BackgroundLayerProps) {
+export function BackgroundLayer({ config = defaultBackground, showMoon = false }: BackgroundLayerProps) {
   const assetKey = JSON.stringify([config.mode, config.imagePath, config.videoPath])
-  return <BackgroundAsset key={assetKey} config={config} />
+  return <BackgroundAsset key={assetKey} config={config} showMoon={showMoon} />
 }
 
-function BackgroundAsset({ config }: { config: AppBackgroundConfig }) {
+function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; showMoon: boolean }) {
   const [hasAssetError, setHasAssetError] = useState(false)
   const objectFit = config.fit === 'fill' ? 'fill' : config.fit
   const shouldShowImage = config.mode === 'image' && config.imagePath && !hasAssetError
@@ -56,7 +58,21 @@ function BackgroundAsset({ config }: { config: AppBackgroundConfig }) {
           }}
         />
       ) : (
-        <DefaultBackground />
+        <>
+          <DefaultBackground />
+          {showMoon ? (
+            <ViewTransition name="entry-moon" default="none" share={{ default: 'none', 'auth-enter': 'auth-entry-moon' }}>
+              <Image
+                alt=""
+                className="app-background-moon"
+                height={2560}
+                sizes="(max-width: 860px) 560px, (max-width: 1625px) 65vw, 1056px"
+                src="/auth-moon.webp"
+                width={2560}
+              />
+            </ViewTransition>
+          ) : null}
+        </>
       )}
 
       <div className="absolute inset-0 bg-black/[var(--background-overlay-opacity)]" />

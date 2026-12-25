@@ -2,13 +2,12 @@ package app.lunarchant.server.playlist;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import app.lunarchant.server.AccountTestClient;
 import app.lunarchant.server.SqlServerTestSchema;
-import app.lunarchant.server.account.SessionView;
 import app.lunarchant.server.playlist.PlaylistModels.Member;
 import app.lunarchant.server.playlist.PlaylistModels.Origin;
 import app.lunarchant.server.playlist.PlaylistModels.PlatformPlaylist;
@@ -60,7 +59,8 @@ class LibraryTests {
         dataSource,
         "V1__account_session_and_track.sql",
         "V2__session_confirmation_and_account_order.sql",
-        "V3__account_library_and_playlist_snapshots.sql");
+        "V3__account_library_and_playlist_snapshots.sql",
+        "V6__site_users_and_platform_bindings.sql");
   }
 
   @Test
@@ -237,7 +237,7 @@ class LibraryTests {
         .andExpect(status().isNotFound());
 
     Scope otherProvider = confirm(owner.token(), "qq", UUID.randomUUID().toString(), owner);
-    assertThat(otherProvider.revision()).isEqualTo(owner.revision() + 1);
+    assertThat(otherProvider.revision()).isGreaterThan(owner.revision());
     append(owner, id, track)
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("ACCOUNT_CHANGED"));
@@ -334,31 +334,9 @@ class LibraryTests {
 
   private Scope confirm(String token, String provider, String user, Scope previous)
       throws Exception {
-    var request =
-        post(BASE + "/session/confirm")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(
-                json.writeValueAsString(
-                    Map.of(
-                        "attemptId",
-                        UUID.randomUUID(),
-                        "provider",
-                        provider,
-                        "providerUserId",
-                        user,
-                        "nickname",
-                        user,
-                        "vip",
-                        false,
-                        "credential",
-                        "fixture=credential")));
-    if (previous == null) {
-      request.header(HttpHeaders.AUTHORIZATION, TOKEN).header("X-Session-Token", token);
-    } else {
-      scoped(request, previous);
-    }
-    var response = mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse();
-    SessionView session = json.readValue(response.getContentAsByteArray(), SessionView.class);
+    if (previous == null) token = AccountTestClient.newToken();
+    var session =
+        new AccountTestClient(mvc, json, TOKEN).fixture(token, provider, user, UUID.randomUUID());
     return new Scope(token, session.activeAccount().id(), session.revision());
   }
 

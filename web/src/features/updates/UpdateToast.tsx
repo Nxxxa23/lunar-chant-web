@@ -93,7 +93,7 @@ export function UpdateToast({ buildId }: { buildId: string }) {
           {state.status === 'available' ? (
             <Button
               type="button"
-              className="flex-1 gap-2 !bg-control-solid-bg !text-control-solid-text shadow-app-panel transition duration-200 hover:!-translate-y-0.5 hover:!bg-control-solid-bg-hover hover:shadow-app-cover active:!translate-y-0 active:scale-[0.98] [&_svg]:stroke-current"
+              className="flex-1 gap-2 shadow-app-panel transition duration-200 hover:!-translate-y-0.5 hover:shadow-app-cover active:!translate-y-0 active:scale-[0.98] [&_svg]:stroke-current"
               onClick={() => window.location.reload()}
             >
               <RefreshCw className="size-4" />

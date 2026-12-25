@@ -22,6 +22,8 @@ interface LyricsPanelProps {
   lyricSyncOffsetMs: number
   lyricTranslateY: number
   lyrics: TimedLyricLine[]
+  lyricsError?: string
+  onRetryLyrics: () => void
   lyricAssistMode: LyricAssistMode
   onJumpToPreviewLyric: () => void
   onWheel: (event: WheelEvent<HTMLElement>) => void
@@ -47,6 +49,8 @@ export function LyricsPanel({
   lyricSyncOffsetMs,
   lyricTranslateY,
   lyrics,
+  lyricsError,
+  onRetryLyrics,
   onJumpToPreviewLyric,
   onWheel,
   previewLyric,
@@ -59,6 +63,9 @@ export function LyricsPanel({
       ref={viewportRef}
       className={`app-region-no-drag pointer-events-none relative z-30 h-full min-h-0 cursor-default select-none px-6 ${lyricMotionMode === 'pop' ? 'overflow-visible' : 'overflow-hidden'}`}
     >
+      {lyricsError ? (
+        <Button className="pointer-events-auto relative z-10" variant="ghost" onClick={onRetryLyrics}>重试歌词</Button>
+      ) : null}
       <div
         className={isUserScrollingLyrics ? 'pointer-events-auto space-y-0 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]' : 'pointer-events-auto space-y-0 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]'}
         onWheel={onWheel}

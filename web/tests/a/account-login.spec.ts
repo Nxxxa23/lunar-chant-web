@@ -4,9 +4,21 @@ import type {
   AccountSummary,
   AuthAttempt,
   SessionView,
+  Track,
 } from "@/shared/contracts";
 
-const guest: SessionView = { activeAccount: null, accounts: [], revision: 0 };
+const guest: SessionView = {
+  user: null,
+  bindingRevision: 0,
+  activeAccount: null,
+  accounts: [],
+  revision: 0,
+};
+const signedIn: SessionView = {
+  ...guest,
+  user: { id: "1", username: "moonlistener" },
+  revision: 1,
+};
 const netease: AccountSummary = {
   id: "11",
   provider: "netease",
@@ -14,6 +26,7 @@ const netease: AccountSummary = {
   nickname: "测试网易云",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const kugou: AccountSummary = {
   ...netease,
@@ -30,17 +43,126 @@ const qq: AccountSummary = {
   nickname: "测试QQ",
 };
 const neteaseSession: SessionView = {
+  ...signedIn,
   activeAccount: netease,
   accounts: [netease],
-  revision: 1,
+  bindingRevision: 1,
+  revision: 2,
 };
 const kugouSession: SessionView = {
+  ...signedIn,
   activeAccount: kugou,
   accounts: [kugou],
-  revision: 1,
+  bindingRevision: 1,
+  revision: 2,
 };
 const qrUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAsUAAAAASUVORK5CYII=";
+test("a visitor can register and return to the original path without platform requests", async ({
+  page,
+}) => {
+  let current = guest;
+  const platformCalls: string[] = [];
+  await page.route("**/api/v1/session", (route) =>
+    route.fulfill({ json: current }),
+  );
+  await page.route("**/api/v1/auth/register", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      username: "moonlistener",
+      password: "fixture password",
+    });
+    current = signedIn;
+    return route.fulfill({ status: 201, json: current });
+  });
+  await page.route("**/api/v1/music/**", (route) => {
+    platformCalls.push(route.request().url());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/favorites");
+  await expect(page).toHaveURL(/\/login\?next=%2Ffavorites$/);
+  await expect(
+    page.getByRole("button", { name: "登录", exact: true }),
+  ).toHaveCSS("color", "rgb(7, 10, 16)");
+  await page.getByRole("link", { name: "注册" }).click();
+  const form = page.getByRole("form", { name: "注册账号" });
+  await form.getByLabel("用户名").fill("moonlistener");
+  await form.getByLabel("密码", { exact: true }).fill("fixture password");
+  await form.getByLabel("确认密码").fill("fixture password");
+  const submit = form.getByRole("button", { name: "注册" });
+  await form.getByRole("heading").hover();
+  await expect(submit).toHaveCSS("background-color", "rgb(246, 247, 251)");
+  await expect(submit).toHaveCSS("color", "rgb(7, 10, 16)");
+  await submit.hover();
+  await expect(submit).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(submit).toHaveCSS("color", "rgb(7, 10, 16)");
+  await submit.click();
+  await expect(page).toHaveURL(/\/favorites$/);
+  await page.getByRole("link", { name: "绑定音乐账号" }).click();
+  await expect(
+    page.getByRole("heading", { name: "账号与音乐平台" }),
+  ).toBeVisible();
+  expect(platformCalls).toEqual([]);
+});
+
+for (const speed of ["ready", "slow"] as const) {
+  test(`successful login enters recommendations with a ${speed} response`, async ({
+    page,
+  }) => {
+    let current = guest;
+    let requests = 0;
+    let releaseRecommendations!: () => void;
+    const recommendations = new Promise<void>((resolve) => {
+      releaseRecommendations = resolve;
+    });
+    const track: Track = {
+      id: "netease:MTIz",
+      provider: "netease",
+      providerTrackKey: "123",
+      title: "登录后的测试推荐",
+      artists: [],
+      album: null,
+      coverUrl: null,
+      durationMs: 40_000,
+      providerData: {},
+    };
+    await page.route("**/api/v1/session", (route) =>
+      route.fulfill({ json: current }),
+    );
+    await page.route("**/api/v1/auth/login", (route) => {
+      current = neteaseSession;
+      return route.fulfill({ json: current });
+    });
+    await page.route("**/api/v1/music/recommendations", async (route) => {
+      expect(route.request().headers()["x-account-id"]).toBe(netease.id);
+      requests += 1;
+      if (speed === "slow") await recommendations;
+      await route.fulfill({
+        json: { sections: [{ key: "vip", items: [track] }] },
+      });
+    });
+
+    await page.goto(speed === "ready" ? "/login?next=%2Fregister" : "/login");
+    const form = page.getByRole("form", { name: "登录" });
+    await form.getByLabel("用户名").fill("moonlistener");
+    await form.getByLabel("密码", { exact: true }).fill("fixture password");
+    await form.getByRole("button", { name: "登录", exact: true }).click();
+
+    try {
+      await expect(page).toHaveURL(/\/$/);
+      if (speed === "slow") {
+        await expect(
+          page.getByRole("status").filter({ hasText: "正在加载推荐内容" }),
+        ).toBeAttached();
+        expect(requests).toBe(1);
+      }
+    } finally {
+      releaseRecommendations();
+    }
+    await expect(page.getByText(track.title, { exact: true })).toBeVisible();
+    expect(requests).toBe(1);
+  });
+}
+
 const accountRoutes = /\/api\/v1\/(?:auth\/attempts|session)(?:\/|$)/;
 
 test.beforeEach(async ({ page }) => {
@@ -80,7 +202,7 @@ test("QR polls immediately, shows confirmation and expiry, then returns to the c
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/v1/session") {
       sessionRead = true;
-      return route.fulfill({ json: guest });
+      return route.fulfill({ json: signedIn });
     }
     if (pathname === "/api/v1/auth/attempts") {
       expect(sessionRead).toBe(true);
@@ -98,8 +220,18 @@ test("QR polls immediately, shows confirmation and expiry, then returns to the c
     if (route.request().method() === "DELETE")
       return route.fulfill({ status: 204 });
     if (pathname.endsWith("/qr-1/poll")) {
+      if (++polls === 1) {
+        return route.fulfill({
+          status: 502,
+          json: {
+            code: "UPSTREAM_UNAVAILABLE",
+            message: "暂时无法连接音乐平台",
+            requestId: "qr-fixture",
+          },
+        });
+      }
       return route.fulfill({
-        json: attempt("qr-1", ++polls === 1 ? "scanned" : "expired"),
+        json: attempt("qr-1", polls === 2 ? "scanned" : "expired"),
       });
     }
     return route.fulfill({
@@ -107,18 +239,53 @@ test("QR polls immediately, shows confirmation and expiry, then returns to the c
     });
   });
 
-  await page.goto("/");
-  const dialog = page.getByRole("dialog", { name: "音乐账号登录" });
-  await dialog.getByRole("button", { name: "网易云", exact: true }).click();
-  await dialog.getByRole("button", { name: "扫码登录", exact: true }).click();
+  await page.goto("/settings/accounts");
+  const dialog = page.locator("main");
+  await dialog.getByRole("button", { name: "绑定网易云", exact: true }).click();
+  await dialog.getByRole("button", { name: "扫码授权", exact: true }).click();
   await dialog.getByRole("button", { name: "生成二维码" }).click();
-  await expect(dialog.getByAltText("网易云登录二维码")).toBeVisible();
-  await expect(dialog.getByText("已扫码，请在手机上确认登录。")).toBeVisible();
+  await expect(dialog.getByAltText("网易云授权二维码")).toBeVisible();
+  await expect(
+    dialog.getByText("网易云响应中断，正在重试扫码状态。"),
+  ).toBeVisible();
+  await expect(dialog.getByText("已扫码，请在手机上确认授权。")).toBeVisible();
   await expect(dialog.getByText("二维码已过期，请刷新后重试。")).toBeVisible();
   await dialog.getByRole("button", { name: "刷新二维码" }).click();
-  await expect(dialog).toHaveCount(0);
-  expect(new URL(page.url()).pathname).toBe("/");
-  expect(polls).toBe(2);
+  await expect(dialog.getByText("网易云绑定成功。")).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/settings/accounts");
+  expect(polls).toBe(3);
+});
+
+test("a lost server-side QR attempt is renewed once", async ({ page }) => {
+  let starts = 0;
+  await page.route(accountRoutes, (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/session")
+      return route.fulfill({ json: signedIn });
+    if (pathname === "/api/v1/auth/attempts") {
+      return route.fulfill({
+        json: attempt(`renew-${++starts}`, "pending", { qrUrl }),
+      });
+    }
+    if (route.request().method() === "DELETE")
+      return route.fulfill({ status: 204 });
+    return route.fulfill({
+      status: 404,
+      json: {
+        code: "RESOURCE_NOT_FOUND",
+        message: "登录尝试不存在，请重新开始",
+        requestId: "qr-fixture",
+      },
+    });
+  });
+
+  await page.goto("/settings/accounts");
+  const dialog = page.locator("main");
+  await dialog.getByRole("button", { name: "绑定网易云", exact: true }).click();
+  await dialog.getByRole("button", { name: "扫码授权", exact: true }).click();
+  await dialog.getByRole("button", { name: "生成二维码" }).click();
+  await expect(dialog.getByText("登录尝试不存在，请重新开始")).toBeVisible();
+  expect(starts).toBe(2);
 });
 
 test("changing the login method cancels QR and ignores a late confirmation", async ({
@@ -132,7 +299,8 @@ test("changing the login method cancels QR and ignores a late confirmation", asy
   });
   await page.route(accountRoutes, async (route) => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === "/api/v1/session") return route.fulfill({ json: guest });
+    if (pathname === "/api/v1/session")
+      return route.fulfill({ json: signedIn });
     if (pathname === "/api/v1/auth/attempts") {
       return route.fulfill({
         json: attempt("old-qr", "pending", { qrUrl, pollAfterMs: 1800 }),
@@ -150,23 +318,25 @@ test("changing the login method cancels QR and ignores a late confirmation", asy
     });
   });
 
-  await page.goto("/login");
-  await page.getByRole("button", { name: "网易云", exact: true }).click();
-  await page.getByRole("button", { name: "扫码登录", exact: true }).click();
+  await page.goto("/settings/accounts");
+  await page.getByRole("button", { name: "绑定网易云", exact: true }).click();
+  await page.getByRole("button", { name: "扫码授权", exact: true }).click();
   await page.getByRole("button", { name: "生成二维码" }).click();
   await expect.poll(() => pollStarted).toBe(true);
-  const finishedPoll = page.waitForResponse("**/old-qr/poll");
+  const abortedPoll = page.waitForEvent("requestfailed", {
+    predicate: (request) => request.url().endsWith("/old-qr/poll"),
+  });
   try {
-    await page.getByRole("button", { name: "短信登录", exact: true }).click();
+    await page.getByRole("button", { name: "短信授权", exact: true }).click();
     await expect.poll(() => canceled).toBe(true);
   } finally {
     releasePoll();
   }
-  await finishedPoll;
+  expect((await abortedPoll).failure()?.errorText).toContain("ABORTED");
   await expect(
-    page.getByRole("heading", { name: "选择音乐平台登录" }),
+    page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "前往音乐页" })).toBeVisible();
+  await expect(page.getByText("还没有绑定音乐账号。")).toBeVisible();
 });
 
 test("Kugou retries the slider after cancellation and sends only the public challenge result", async ({
@@ -197,7 +367,8 @@ test("Kugou retries the slider after cancellation and sends only the public chal
   });
   await page.route(accountRoutes, async (route) => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === "/api/v1/session") return route.fulfill({ json: guest });
+    if (pathname === "/api/v1/session")
+      return route.fulfill({ json: signedIn });
     const payload = route.request().postDataJSON();
     if (pathname.endsWith("/challenge")) {
       expect(payload).toEqual({
@@ -223,7 +394,8 @@ test("Kugou retries the slider after cancellation and sends only the public chal
     });
   });
 
-  await page.goto("/login");
+  await page.goto("/settings/accounts");
+  await page.getByRole("button", { name: "绑定酷狗", exact: true }).click();
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByText("等待安全验证")).toBeVisible();
@@ -234,9 +406,9 @@ test("Kugou retries the slider after cancellation and sends only the public chal
   await page.getByRole("button", { name: "打开滑块" }).click();
   await expect(page.getByText("验证码已发送，请查看手机短信。")).toBeVisible();
   await page.getByPlaceholder("请输入短信验证码").fill("123456");
-  await page.getByRole("button", { name: "登录酷狗" }).click();
+  await page.getByRole("button", { name: "授权酷狗" }).click();
   await expect(
-    page.getByRole("heading", { name: "酷狗 已登录" }),
+    page.getByRole("heading", { name: "酷狗 · 测试酷狗" }),
   ).toBeVisible();
 });
 
@@ -244,7 +416,8 @@ test("Kugou SMS can proceed without a platform challenge", async ({ page }) => {
   const calls: string[] = [];
   await page.route(accountRoutes, async (route) => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === "/api/v1/session") return route.fulfill({ json: guest });
+    if (pathname === "/api/v1/session")
+      return route.fulfill({ json: signedIn });
     calls.push(pathname);
     if (pathname === "/api/v1/auth/attempts") {
       expect(route.request().postDataJSON()).toEqual({
@@ -264,15 +437,16 @@ test("Kugou SMS can proceed without a platform challenge", async ({ page }) => {
     });
   });
 
-  await page.goto("/login");
+  await page.goto("/settings/accounts");
+  await page.getByRole("button", { name: "绑定酷狗", exact: true }).click();
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByText("验证码已发送，请查看手机短信。")).toBeVisible();
   await expect(page.getByRole("button", { name: "打开滑块" })).toHaveCount(0);
   await page.getByPlaceholder("请输入短信验证码").fill("123456");
-  await page.getByRole("button", { name: "登录酷狗" }).click();
+  await page.getByRole("button", { name: "授权酷狗" }).click();
   await expect(
-    page.getByRole("heading", { name: "酷狗 已登录" }),
+    page.getByRole("heading", { name: "酷狗 · 测试酷狗" }),
   ).toBeVisible();
   expect(calls).toEqual([
     "/api/v1/auth/attempts",
@@ -286,21 +460,35 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
   await page.route(accountRoutes, async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/v1/session") {
-      return route.fulfill({ json: { ...guest, accounts: [qq], revision: 1 } });
+      return route.fulfill({
+        json: { ...signedIn, accounts: [qq], revision: 1 },
+      });
     }
     if (pathname.endsWith("/active-account")) {
       expect(route.request().headers()["x-account-id"]).toBeUndefined();
       expect(route.request().headers()["x-session-revision"]).toBe("3");
       expect(route.request().postDataJSON()).toEqual({ accountId: qq.id });
       return route.fulfill({
-        json: { activeAccount: qq, accounts: [qq], revision: 4 },
+        json: {
+          ...signedIn,
+          bindingRevision: 2,
+          activeAccount: qq,
+          accounts: [qq],
+          revision: 4,
+        },
       });
     }
     if (pathname.endsWith("/accounts/11")) {
       expect(route.request().headers()["x-account-id"]).toBe(netease.id);
       expect(route.request().headers()["x-session-revision"]).toBe("2");
       return route.fulfill({
-        json: { activeAccount: null, accounts: [qq], revision: 3 },
+        json: {
+          ...signedIn,
+          bindingRevision: 2,
+          activeAccount: null,
+          accounts: [qq],
+          revision: 3,
+        },
       });
     }
     const payload = route.request().postDataJSON();
@@ -316,6 +504,8 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
         });
       }
       const session = {
+        ...signedIn,
+        bindingRevision: 1,
         activeAccount: netease,
         accounts: [netease, qq],
         revision: 2,
@@ -332,13 +522,13 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
     return route.fulfill({ json: attempt("netease-sms", "sms_sent") });
   });
 
-  await page.goto("/login");
-  await page.getByRole("button", { name: "网易云", exact: true }).click();
+  await page.goto("/settings/accounts");
+  await page.getByRole("button", { name: "绑定网易云", exact: true }).click();
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByText("网易云验证码已发送。")).toBeVisible();
   const code = page.getByPlaceholder("请输入短信验证码");
-  const submit = page.getByRole("button", { name: "登录网易云" });
+  const submit = page.getByRole("button", { name: "授权网易云" });
   await code.fill("123400");
   await submit.click();
   await expect(
@@ -347,15 +537,18 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
   await code.fill("123456");
   await submit.click();
   await expect(
-    page.getByRole("heading", { name: "网易云 已登录" }),
+    page.getByRole("heading", { name: "网易云 · 测试网易云" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "删除当前账号记录" }).click();
+  await page
+    .getByRole("article", { name: "网易云 · 测试网易云" })
+    .getByRole("button", { name: "解绑" })
+    .click();
   await expect(
-    page.getByRole("heading", { name: "选择音乐平台登录" }),
+    page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "QQ 音乐 - 测试QQ" }).click();
+  await page.getByRole("button", { name: "设为当前" }).click();
   await expect(
-    page.getByRole("heading", { name: "QQ 音乐 已登录" }),
+    page.getByRole("heading", { name: "QQ 音乐 · 测试QQ" }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "QQ 音乐", exact: true }),

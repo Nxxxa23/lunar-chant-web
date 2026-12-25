@@ -23,7 +23,6 @@ export function useLibraryPlayback(
       await playTrackFromQueue({
         track,
         queue,
-        addTrackToLibrary: false,
         onResolvingChange: setResolvingTrackId,
       })
     } catch (error) {

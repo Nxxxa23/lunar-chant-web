@@ -36,7 +36,7 @@ async function manageSession(
     const sessionToken = readCookie(request, SESSION_COOKIE);
     if (!sessionToken) throw sessionExpired();
     const current = await getPublicSession(request);
-    if (current.revision === 0) throw sessionExpired();
+    if (!current.user) throw sessionExpired();
     const headers = matchSessionHeaders(request, current);
     const result = await internalRequest(path, {
       method: request.method,
@@ -45,10 +45,7 @@ async function manageSession(
       headers,
       json,
     });
-    if (path !== "/session") return Response.json(sessionView(result));
-    const response = new Response(null, { status: 204 });
-    writeCookie(response, publicOrigin(request), SESSION_COOKIE, "", "/", true);
-    return response;
+    return Response.json(sessionView(result));
   });
 }
 
@@ -74,5 +71,18 @@ export function unlinkAccount(request: Request, id: string): Promise<Response> {
 }
 
 export function logout(request: Request): Promise<Response> {
-  return accountResponse(request, () => manageSession(request, "/session"));
+  return accountResponse(request, () => changeBrowserSession(request, async (browser) => {
+    const sessionToken = readCookie(request, SESSION_COOKIE);
+    if (sessionToken) {
+      await internalRequest("/session", {
+        method: "DELETE",
+        sessionToken,
+        requestId: requestIdFor(request),
+      });
+    }
+    if (browser) browser.signedIn = false;
+    const response = new Response(null, { status: 204 });
+    writeCookie(response, publicOrigin(request), SESSION_COOKIE, "", "/", true);
+    return response;
+  }));
 }

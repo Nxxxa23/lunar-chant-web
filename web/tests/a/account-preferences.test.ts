@@ -24,6 +24,7 @@ const activeAccount: AccountSummary = {
   nickname: "测试账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const account = { accountId: activeAccount.id, revision: 1 };
 const globalBackground = "4076db32-210f-4631-9e3e-55fd89b10ca6";
@@ -31,7 +32,13 @@ const playerBackground = "4dd26cc8-a58c-484d-ba43-dda12d4e2960";
 
 function initialize() {
   accountStore.setState({
-    session: { activeAccount, accounts: [activeAccount], revision: 1 },
+    session: {
+      user: { id: "1", username: "fixture_user" },
+      bindingRevision: 1,
+      activeAccount,
+      accounts: [activeAccount],
+      revision: 1,
+    },
     generation: new AbortController().signal,
     isHydrated: true,
     isSwitching: false,

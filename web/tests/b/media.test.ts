@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import {
   checkRange,
@@ -13,6 +14,7 @@ const session = {
   accountId: "sample-account",
   revision: 2,
 };
+process.env.APP_INTERNAL_TOKEN = "media-ticket-test-key";
 const createSample = () =>
   createMediaTicket(session, "netease:MTIz", "netease", {
     url: "https://m8.music.126.net/sample.mp3",
@@ -31,6 +33,26 @@ test("media ticket is bound to the account revision and session", () => {
     getMediaTicket(id, { ...session, sessionToken: "another-session" }),
   );
   assert.throws(() => getMediaTicket("expired", session));
+  const tampered = (id[0] === "A" ? "B" : "A") + id.slice(1);
+  assert.throws(() => getMediaTicket(tampered, session), {
+    code: "SOURCE_EXPIRED",
+  });
+});
+
+test("another process can read an audio ticket with the same configuration", () => {
+  const script = `
+    const { getMediaTicket } = require('./src/server/music/media.ts');
+    const ticket = getMediaTicket(process.argv[1], ${JSON.stringify(session)});
+    process.stdout.write(ticket.trackId);
+  `;
+  assert.equal(
+    execFileSync(
+      process.execPath,
+      ["--import", "tsx", "-e", script, createSample()],
+      { encoding: "utf8" },
+    ),
+    "netease:MTIz",
+  );
 });
 
 test("validates CDN hosts and single byte ranges", () => {

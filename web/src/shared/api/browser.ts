@@ -4,6 +4,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     public readonly body: ApiErrorBody,
+    public readonly retryAfter?: number,
   ) {
     super(body.message);
     this.name = "ApiError";
@@ -47,9 +48,12 @@ export async function requestJson<T>(
   if (!url.pathname.startsWith("/api/v1/"))
     throw new TypeError("API 路径超出 /api/v1");
 
-  const { json, account, headers: inputHeaders, ...init } = options;
+  const { json, account, headers: inputHeaders, signal, ...init } = options;
   const headers = new Headers(inputHeaders);
   headers.set("Accept", "application/json");
+  if (!headers.has("X-Request-Id")) {
+    headers.set("X-Request-Id", globalThis.crypto.randomUUID());
+  }
   if (account) {
     headers.set("X-Account-Id", account.accountId);
     headers.set("X-Session-Revision", String(account.revision));
@@ -61,15 +65,23 @@ export async function requestJson<T>(
     body = JSON.stringify(json);
   }
 
+  const timeout =
+    path.startsWith("/music/") || path.startsWith("/auth/attempts")
+      ? AbortSignal.timeout(30_000)
+      : undefined;
   const response = await fetch(url.pathname + url.search, {
     ...init,
     body,
     headers,
+    signal:
+      timeout && signal
+        ? AbortSignal.any([timeout, signal])
+        : (timeout ?? signal),
     credentials: "same-origin",
   });
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);
-    throw new ApiError(
+    const error = new ApiError(
       response.status,
       isApiErrorBody(payload)
         ? payload
@@ -78,7 +90,24 @@ export async function requestJson<T>(
             message: `请求失败（${response.status}）`,
             requestId: response.headers.get("X-Request-Id") ?? "",
           },
+      Number(response.headers.get("Retry-After")) || undefined,
     );
+    if (
+      path !== "/session" &&
+      typeof window !== "undefined" &&
+      [
+        "ACCOUNT_CHANGED",
+        "SESSION_EXPIRED",
+        "PLATFORM_REAUTH_REQUIRED",
+      ].includes(error.code)
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("lunarchant:account-error", {
+          detail: { error, revision: headers.get("X-Session-Revision") },
+        }),
+      );
+    }
+    throw error;
   }
 
   if (response.status === 204) return undefined as T;

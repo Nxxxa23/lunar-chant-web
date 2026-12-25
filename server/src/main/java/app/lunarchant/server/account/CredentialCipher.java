@@ -39,12 +39,12 @@ final class CredentialCipher {
     return keyVersion;
   }
 
-  byte[] encrypt(String credential, long sessionId, long accountId) {
+  byte[] encrypt(String credential, long siteUserId, long accountId) {
     byte[] nonce = new byte[NONCE_BYTES];
     random.nextBytes(nonce);
     try {
       byte[] encrypted =
-          cipher(Cipher.ENCRYPT_MODE, nonce, sessionId, accountId)
+          cipher(Cipher.ENCRYPT_MODE, nonce, siteUserId, accountId)
               .doFinal(credential.getBytes(StandardCharsets.UTF_8));
       return ByteBuffer.allocate(nonce.length + encrypted.length).put(nonce).put(encrypted).array();
     } catch (GeneralSecurityException failure) {
@@ -52,7 +52,7 @@ final class CredentialCipher {
     }
   }
 
-  String decrypt(byte[] stored, int version, long sessionId, long accountId) {
+  String decrypt(byte[] stored, int version, long siteUserId, long accountId) {
     if (version != keyVersion || stored.length <= NONCE_BYTES + TAG_BITS / Byte.SIZE) {
       throw new IllegalStateException("Could not read the platform credential.");
     }
@@ -61,7 +61,7 @@ final class CredentialCipher {
     payload.get(nonce);
     try {
       byte[] plaintext =
-          cipher(Cipher.DECRYPT_MODE, nonce, sessionId, accountId)
+          cipher(Cipher.DECRYPT_MODE, nonce, siteUserId, accountId)
               .doFinal(stored, NONCE_BYTES, payload.remaining());
       return new String(plaintext, StandardCharsets.UTF_8);
     } catch (GeneralSecurityException failure) {
@@ -69,13 +69,14 @@ final class CredentialCipher {
     }
   }
 
-  private Cipher cipher(int mode, byte[] nonce, long sessionId, long accountId)
+  private Cipher cipher(int mode, byte[] nonce, long siteUserId, long accountId)
       throws GeneralSecurityException {
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
     cipher.init(mode, key, new GCMParameterSpec(TAG_BITS, nonce));
     cipher.updateAAD(
-        ByteBuffer.allocate(2 * Long.BYTES + Integer.BYTES)
-            .putLong(sessionId)
+        ByteBuffer.allocate(1 + 2 * Long.BYTES + Integer.BYTES)
+            .put((byte) 1)
+            .putLong(siteUserId)
             .putLong(accountId)
             .putInt(keyVersion)
             .array());

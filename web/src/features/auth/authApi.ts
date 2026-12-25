@@ -3,12 +3,12 @@ import type { AuthAttempt, AuthFlow, SessionView } from '@/shared/contracts'
 
 const attempts = '/auth/attempts'
 
-export function startAuth(input: { provider: 'netease' | 'kugou'; flow: AuthFlow; phone?: string }) {
+export function startAuth(input: { provider: 'netease' | 'kugou'; flow: AuthFlow; phone?: string; targetAccountId?: string }) {
   return requestJson<AuthAttempt>(attempts, { method: 'POST', json: input })
 }
 
-export function pollAuth(id: string) {
-  return requestJson<AuthAttempt>(`${attempts}/${encodeURIComponent(id)}/poll`, { method: 'POST' })
+export function pollAuth(id: string, signal?: AbortSignal) {
+  return requestJson<AuthAttempt>(`${attempts}/${encodeURIComponent(id)}/poll`, { method: 'POST', signal })
 }
 
 export function verifyAuth(id: string, code: string) {

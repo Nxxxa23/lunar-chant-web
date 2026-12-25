@@ -14,6 +14,7 @@ const account: AccountSummary = {
   nickname: "测试账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const assetId = "4076db32-210f-4631-9e3e-55fd89b10ca6";
 const image = Buffer.from(
@@ -31,7 +32,13 @@ test("previews settings, restores them in a fresh browser context and resets to 
     await interceptAccountData(tab);
     await tab.route("**/api/v1/session", (route) =>
       route.fulfill({
-        json: { activeAccount: account, accounts: [account], revision: 1 },
+        json: {
+          user: { id: "1", username: "fixture_user" },
+          bindingRevision: 1,
+          activeAccount: account,
+          accounts: [account],
+          revision: 1,
+        },
       }),
     );
     await tab.route(

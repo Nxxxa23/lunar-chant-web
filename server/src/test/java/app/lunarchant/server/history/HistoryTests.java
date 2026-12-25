@@ -2,13 +2,12 @@ package app.lunarchant.server.history;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import app.lunarchant.server.AccountTestClient;
 import app.lunarchant.server.SqlServerTestSchema;
-import app.lunarchant.server.account.SessionView;
 import app.lunarchant.server.history.HistoryModels.EventWrite;
 import app.lunarchant.server.history.HistoryModels.Item;
 import app.lunarchant.server.history.HistoryModels.Page;
@@ -69,7 +68,8 @@ class HistoryTests {
         "V1__account_session_and_track.sql",
         "V2__session_confirmation_and_account_order.sql",
         "V3__account_library_and_playlist_snapshots.sql",
-        "V4__play_history.sql");
+        "V4__play_history.sql",
+        "V6__site_users_and_platform_bindings.sql");
   }
 
   @Test
@@ -283,32 +283,11 @@ class HistoryTests {
     return confirm(UUID.randomUUID().toString(), UUID.randomUUID().toString(), null);
   }
 
-  private Scope confirm(String session, String user, Scope previous) throws Exception {
-    var request =
-        post("/internal/v1/session/confirm")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(
-                json.writeValueAsString(
-                    Map.of(
-                        "attemptId",
-                        UUID.randomUUID(),
-                        "provider",
-                        "netease",
-                        "providerUserId",
-                        user,
-                        "nickname",
-                        "测试账号",
-                        "vip",
-                        false,
-                        "credential",
-                        "fixture=history")));
-    if (previous == null) {
-      request.header(HttpHeaders.AUTHORIZATION, TOKEN).header("X-Session-Token", session);
-    } else {
-      scoped(request, previous);
-    }
-    SessionView sessionView = read(mvc.perform(request), SessionView.class);
-    return new Scope(session, sessionView.activeAccount().id(), sessionView.revision());
+  private Scope confirm(String token, String user, Scope previous) throws Exception {
+    if (previous == null) token = AccountTestClient.newToken();
+    var session =
+        new AccountTestClient(mvc, json, TOKEN).fixture(token, "netease", user, UUID.randomUUID());
+    return new Scope(token, session.activeAccount().id(), session.revision());
   }
 
   private Page page(Scope scope) throws Exception {

@@ -10,6 +10,8 @@ export type AccountContext = { accountId: string; revision: number };
 export type ApiErrorBody = { code: string; message: string; requestId: string };
 export type Versioned<T> = { version: number; data: T | null };
 
+export type AuthorizationStatus = "AUTHORIZED" | "REAUTH_REQUIRED";
+
 export interface AccountSummary {
   id: string;
   provider: MusicProvider;
@@ -17,9 +19,12 @@ export interface AccountSummary {
   nickname: string;
   avatarUrl: string | null;
   vip: boolean;
+  authorizationStatus: AuthorizationStatus;
 }
 
 export interface SessionView {
+  user: { id: string; username: string } | null;
+  bindingRevision: number;
   activeAccount: AccountSummary | null;
   accounts: AccountSummary[];
   revision: number;
@@ -153,7 +158,10 @@ export interface PlatformAuthState {
 export interface PlatformAuthResult {
   attempt: AuthAttempt;
   context: PlatformAuthContext;
-  confirmed?: Omit<AccountSummary, "id" | "provider"> & { credential: string };
+  confirmed?: Omit<
+    AccountSummary,
+    "id" | "provider" | "authorizationStatus"
+  > & { credential: string };
 }
 
 export interface PlatformCredential {

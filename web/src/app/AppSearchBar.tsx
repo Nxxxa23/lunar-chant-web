@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Heart, Loader2, Play, Search } from 'lucide-react'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { useAccountState } from '@/features/auth/useAccountState'
 import { usePlayerActions } from '@/features/player/usePlayerActions'
 import { saveTrackFavorite } from '@/features/recommend/recommend-page/favorite'
@@ -17,7 +18,7 @@ const SEARCH_DEBOUNCE_DELAY = 280
 export function AppSearchBar() {
   const { session, isSwitching, isHydrated, favoriteTrackIds, refreshAccount } = useAccountState()
   const current = isHydrated && !isSwitching ? session.activeAccount : null
-  const account = current ? { accountId: current.id, revision: session.revision } : undefined
+  const account = current?.authorizationStatus === 'AUTHORIZED' ? { accountId: current.id, revision: session.revision } : undefined
   return <AccountSearch key={(current?.id ?? 'guest') + ':' + session.revision}
     account={account} favoriteTrackIds={account ? favoriteTrackIds : []} refreshAccount={refreshAccount} />
 }
@@ -41,7 +42,7 @@ function AccountSearch({ account, favoriteTrackIds, refreshAccount }: {
   const query = keyword.trim()
   const completed = query && outcome?.query === query ? outcome : null
   const results = completed?.results ?? []
-  const errorMessage = actionError ?? (query && !account ? '请先登录音乐账号，再搜索音乐。' : completed?.error)
+  const errorMessage = actionError ?? (query && !account ? '请先绑定、选择或重新授权音乐账号。' : completed?.error)
   const hasPanelContent = !!query && (results.length > 0 || Boolean(errorMessage))
   const isSearching = Boolean(query && account && !completed)
 
@@ -120,7 +121,8 @@ function AccountSearch({ account, favoriteTrackIds, refreshAccount }: {
 
       {isPanelOpen && hasPanelContent ? (
         <div className="absolute right-0 top-12 z-50 w-[430px] max-w-[calc(100vw-3rem)] overflow-hidden rounded-app-2xl border border-app-border bg-app-panel-strong shadow-app-panel backdrop-blur-app-panel">
-          {errorMessage ? <p className="px-4 py-5 text-sm text-app-muted">{errorMessage}</p> : null}
+          {errorMessage ? <p className="px-4 pt-4 text-sm text-app-muted">{errorMessage}</p> : null}
+          {!account ? <div className="px-4"><MusicAccountNotice compact /></div> : null}
 
           {results.length > 0 ? (
             <div className="scrollbar-none max-h-[420px] overflow-y-auto p-2">
@@ -175,7 +177,7 @@ function SearchResultRow({ track, isFavorite, isFavoriting, isResolving, onFavor
         <Button
           type="button"
           size="sm"
-          className="rounded-app-pill !bg-control-solid-bg !text-control-solid-text hover:!bg-control-solid-bg-hover disabled:!bg-app-muted disabled:!text-app-bg [&_svg]:!stroke-current [&_svg]:!text-current"
+          className="rounded-app-pill"
           aria-label="播放歌曲"
           disabled={isResolving}
           onClick={onPlay}

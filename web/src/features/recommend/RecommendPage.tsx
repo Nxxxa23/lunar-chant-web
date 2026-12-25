@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
+import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { useAccountState } from '@/features/auth/useAccountState'
 import { saveUiStatePatch } from '@/features/auth/accountPreferenceActions'
 import { usePlayerActions } from '@/features/player/usePlayerActions'
@@ -9,6 +10,7 @@ import { getMusicProviderLabel, getRecommendSectionTitle } from '@/shared/lib/mu
 import { getErrorMessage } from '@/shared/lib/error'
 import type { AccountContext, AccountSummary, Track, UiStateData } from '@/shared/contracts'
 import type { RecommendSectionKey } from '@/shared/types'
+import { Button } from '@/shared/ui/button'
 import { FocusTrackCarousel } from './focus-carousel/FocusTrackCarousel'
 import { useRecommendSections } from './recommend-page/useRecommendSections'
 import { saveTrackFavorite } from './recommend-page/favorite'
@@ -20,6 +22,7 @@ const initialUiState: UiStateData = { scrollMemory: {}, recommendActiveIndexes: 
 export function RecommendPage() {
   const { session, isSwitching, isHydrated, playerData, favoriteTrackIds, refreshAccount } = useAccountState()
   const current = !isSwitching && isHydrated ? session.activeAccount : null
+  if (current?.authorizationStatus !== 'AUTHORIZED') return <MusicAccountNotice />
   const account = current ? { accountId: current.id, revision: session.revision } : undefined
   return <AccountRecommendations
     key={(account?.accountId ?? 'guest') + ':' + session.revision}
@@ -37,17 +40,19 @@ function AccountRecommendations({ account, currentSession, favoriteTrackIds, uiS
 }) {
   const currentTrack = usePlayerStore((state) => state.currentTrack)
   const { playTrackFromQueue } = usePlayerActions()
-  const { sections, loadingMessage } = useRecommendSections(account)
+  const { sections, loading, error, retry } = useRecommendSections(account)
   const providerLabel = getMusicProviderLabel(currentSession?.provider)
   const [resolvingTrackId, setResolvingTrackId] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [indexes, setIndexes] = useState(uiState.recommendActiveIndexes)
-  const indexesRef = useRef(indexes)
+  const [localIndexes, setIndexes] = useState<UiStateData['recommendActiveIndexes'] | null>(null)
+  const indexes = localIndexes ?? uiState.recommendActiveIndexes
+  const indexesRef = useRef<UiStateData['recommendActiveIndexes'] | null>(null)
   const favoritePending = useRef(new Set<string>())
 
   const saveActiveIndex = useCallback((section: RecommendSectionKey, index: number) => {
-    if (!account || indexesRef.current[section] === index) return
-    const next = { ...indexesRef.current, [section]: index }
+    const previous = indexesRef.current ?? uiState.recommendActiveIndexes
+    if (!account || previous[section] === index) return
+    const next = { ...previous, [section]: index }
     indexesRef.current = next
     setIndexes(next)
     void saveUiStatePatch(account, { ...uiState, recommendActiveIndexes: next }).catch((error: unknown) => {
@@ -84,6 +89,14 @@ function AccountRecommendations({ account, currentSession, favoriteTrackIds, uiS
       <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Recommendations</p>
       <h2 className="mt-3 text-4xl font-semibold tracking-[-0.04em]">{providerLabel}推荐</h2>
 
+      {loading ? <p className="sr-only" role="status">正在加载推荐内容</p> : null}
+      {error ? (
+        <div className="mt-5 flex flex-wrap items-center gap-3">
+          <p role="alert" className="text-sm">{error}</p>
+          <Button type="button" size="sm" variant="subtle" onClick={retry}>重试加载推荐</Button>
+        </div>
+      ) : null}
+
       {errorMessage ? (
         <p className="mt-5 rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm text-app-text">
           {errorMessage}
@@ -95,7 +108,7 @@ function AccountRecommendations({ account, currentSession, favoriteTrackIds, uiS
           key={card.key}
           currentTrackId={currentTrack?.id}
           favoriteTrackIds={favoriteTrackIds}
-          loadingMessage={loadingMessage}
+          loading={loading}
           resolvingTrackId={resolvingTrackId}
           sectionKey={card.key}
           selectedIndex={indexes[card.key]}
@@ -113,7 +126,7 @@ function AccountRecommendations({ account, currentSession, favoriteTrackIds, uiS
             key={card.key}
             currentTrackId={currentTrack?.id}
             favoriteTrackIds={favoriteTrackIds}
-            loadingMessage={loadingMessage}
+            loading={loading}
             resolvingTrackId={resolvingTrackId}
             title={getRecommendSectionTitle(currentSession?.provider, card.key)}
             tracks={sections[card.key]}

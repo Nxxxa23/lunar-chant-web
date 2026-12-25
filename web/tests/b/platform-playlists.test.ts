@@ -64,7 +64,7 @@ test("NetEase reads beyond the first playlist and track pages, preserving order 
   const ids = Array.from({ length: 1001 }, (_, index) => index + 1);
   const list = Array.from({ length: 51 }, (_, index) => ({ id: index + 1 }));
   const listPages: number[] = [];
-  const trackPages: number[] = [];
+  const trackPages: string[][] = [];
   t.mock.method(
     netease,
     "user_playlist",
@@ -92,26 +92,23 @@ test("NetEase reads beyond the first playlist and track pages, preserving order 
       },
     };
   });
-  t.mock.method(
-    netease,
-    "playlist_track_all",
-    async ({ offset, limit }: { offset: number; limit: number }) => {
-      trackPages.push(offset);
-      return {
-        body: {
-          code: 200,
-          songs: ids
-            .slice(offset, offset + limit)
-            .reverse()
-            .map((id) => ({ id, name: `Track ${id}` })),
-        },
-      };
-    },
-  );
+  t.mock.method(netease, "song_detail", async ({ ids }: { ids: string }) => {
+    const page = ids.split(",");
+    trackPages.push(page);
+    return {
+      body: {
+        code: 200,
+        songs: page
+          .slice()
+          .reverse()
+          .map((id) => ({ id, name: `Track ${id}` })),
+      },
+    };
+  });
 
   const playlists = await getNeteaseUserPlaylists("test-cookie", "123");
   assert.deepEqual(listPages, [0, 50]);
-  assert.deepEqual(trackPages, [0, 1000]);
+  assert.deepEqual(trackPages, [ids.slice(0, 1000).map(String), ["1001"]]);
   assert.equal(playlists.length, 51);
   assert.deepEqual(playlists[0].tracks, []);
   assert.deepEqual(
@@ -129,6 +126,9 @@ test("NetEase fails readback when listed tracks cannot be fetched", async (t) =>
     body: { code: 200, playlist: [{ id: 1 }], more: false },
   }));
   t.mock.method(netease, "playlist_detail", async () => ({ body: detail }));
+  t.mock.method(netease, "song_detail", async () => {
+    throw new Error("upstream unavailable");
+  });
   t.mock.method(netease, "playlist_track_all", async () => {
     throw new Error("upstream unavailable");
   });

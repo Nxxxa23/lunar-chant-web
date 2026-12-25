@@ -28,7 +28,7 @@ export type LoginAttempt = {
   queue: Promise<void>;
   state?: PlatformAuthState;
   confirmation?: NonNullable<PlatformAuthResult["confirmed"]>;
-  initialToken?: string;
+  targetAccountId?: string;
   token?: string;
   originalSession?: SessionView;
   confirmedSession?: SessionView;
@@ -39,6 +39,7 @@ type BrowserState = {
   current?: LoginAttempt;
   queue: Promise<void>;
   pending: number;
+  signedIn?: boolean;
 };
 const globals = globalThis as typeof globalThis & {
   lunarchantPrelogin?: Map<string, BrowserState>;
@@ -98,9 +99,22 @@ export function beginAttempt(
   flow: AuthFlow,
 ) {
   const id = browserId(request) ?? newToken();
+  const browser = loadBrowser(id);
+  const attempt: LoginAttempt = {
+    provider,
+    flow,
+    queue: Promise.resolve(),
+    expires: Date.now() + REPLAY_WINDOW_MS,
+    nextPollAt: 0,
+  };
+  browser.current = attempt;
+  return { id, browser, attempt };
+}
+
+function loadBrowser(id: string): BrowserState {
   for (const [key, browser] of browsers) {
     if (
-      !browser.pending &&
+      key !== id && !browser.pending &&
       (!browser.current ||
         browser.current.expires + REPLAY_WINDOW_MS <= Date.now())
     ) {
@@ -119,15 +133,7 @@ export function beginAttempt(
     browser = { queue: Promise.resolve(), pending: 0 };
     browsers.set(id, browser);
   }
-  const attempt: LoginAttempt = {
-    provider,
-    flow,
-    queue: Promise.resolve(),
-    expires: Date.now() + REPLAY_WINDOW_MS,
-    nextPollAt: 0,
-  };
-  browser.current = attempt;
-  return { id, browser, attempt };
+  return browser;
 }
 
 export function findAttempt(request: Request, id: string) {
@@ -192,17 +198,22 @@ export function serializeMutation<T>(
 
 export function changeBrowserSession<T>(
   request: Request,
-  run: () => Promise<T>,
+  run: (browser?: BrowserState) => Promise<T>,
+  create = false,
 ): Promise<T> {
   const id = browserId(request);
-  const browser = id && browsers.get(id);
+  const browser = id ? (create ? loadBrowser(id) : browsers.get(id)) : undefined;
   if (!browser) return run();
 
-  return serializeMutation(browser, async () => {
-    const result = await run();
+  const task = serializeMutation(browser, async () => {
+    const result = await run(browser);
     browser.current = undefined;
     return result;
   });
+  if (create) void task.finally(() => {
+    if (!browser.pending) browser.signedIn = false;
+  }).catch(() => undefined);
+  return task;
 }
 
 export function publicAttempt(

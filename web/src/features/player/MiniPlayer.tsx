@@ -12,7 +12,7 @@ export function MiniPlayer() {
   const coverBackgroundUrl = useMemo(() => normalizeImageUrl(currentTrack?.coverUrl, 192), [currentTrack?.coverUrl])
 
   return (
-    <div className="app-shell-reveal app-shell-reveal-player app-region-no-drag absolute bottom-10 left-1/2 z-100 flex -translate-x-1/2 items-center gap-3">
+    <div className="auth-entry-player app-shell-reveal app-shell-reveal-player app-region-no-drag absolute bottom-10 left-1/2 z-100 flex -translate-x-1/2 items-center gap-3">
       <Link
         href="/player"
         scroll={false}

@@ -28,7 +28,8 @@ public final class SqlServerTestSchema {
                 .replaceAll("CONSTRAINT DF_\\w+ DEFAULT", "DEFAULT")
                 .replaceAll("\\s+INCLUDE \\([^)]*\\)", "")
                 .replace("SYSUTCDATETIME()", "CURRENT_TIMESTAMP")
-                .replace("DATALENGTH(", "OCTET_LENGTH(");
+                .replace("DATALENGTH(", "OCTET_LENGTH(")
+                .replaceAll("(?m)^GO\\s*$", "");
         ScriptUtils.executeSqlScript(
             connection, new ByteArrayResource(sql.getBytes(StandardCharsets.UTF_8)));
       }

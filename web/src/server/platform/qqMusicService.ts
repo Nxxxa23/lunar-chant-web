@@ -1,4 +1,4 @@
-import { platformFetch } from './request'
+import { platformFetch, rejectedPlatformCredential, upstreamFailure } from './request'
 import crypto from 'node:crypto'
 import type {
   KugouLyricsResult,
@@ -327,7 +327,8 @@ async function qqGet(url: string, params: Record<string, string>, cookie?: strin
   const body = parseJsonp(text)
 
   if (!response.ok) {
-    throw new Error(`QQ 音乐接口请求失败：HTTP ${response.status}`)
+    if (cookie && response.status === 401) throw rejectedPlatformCredential()
+    throw upstreamFailure(response.status)
   }
 
   return {
@@ -355,7 +356,8 @@ async function qqMusicuRequest(payload: Record<string, unknown>, cookie?: string
   const body = parseJson(await response.text())
 
   if (!response.ok) {
-    throw new Error(`QQ 音乐接口请求失败：HTTP ${response.status}`)
+    if (cookie && response.status === 401) throw rejectedPlatformCredential()
+    throw upstreamFailure(response.status)
   }
 
   return {

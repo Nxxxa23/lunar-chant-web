@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import Module, { createRequire } from "node:module";
 import { test, type TestContext } from "node:test";
-import { setImmediate } from "node:timers/promises";
+
 import type {
   AccountSummary,
   AuthAttempt,
@@ -21,6 +21,7 @@ const { createAuthHandlers }: typeof import("@/server/account/auth-handlers") =
   testRequire("../../src/server/account/auth-handlers");
 const {
   getActiveCredential,
+  withActiveCredential,
   internalFetch,
   internalRequest,
   requireActiveAccount,
@@ -36,6 +37,9 @@ const {
   "../../src/server/account/session",
 );
 
+const { authenticate }: typeof import("@/server/account/site-auth") =
+  testRequire("../../src/server/account/site-auth");
+
 const ORIGIN = "https://lunar.test";
 const API = `${ORIGIN}/api/v1`;
 const BACKEND = "http://127.0.0.1:18080";
@@ -43,7 +47,15 @@ const INTERNAL_TOKEN = "a03-fixture-internal-token";
 const PLATFORM_CREDENTIAL = "fixture=platform-secret";
 const REQUEST_ID = "a03-request";
 const ATTEMPT = "/auth/attempts";
-const visitor: SessionView = { activeAccount: null, accounts: [], revision: 0 };
+const visitor: SessionView = {
+  user: null,
+  bindingRevision: 0,
+  activeAccount: null,
+  accounts: [],
+  revision: 0,
+};
+const user = { id: "1", username: "moonlistener" };
+const signedIn: SessionView = { ...visitor, user, revision: 1 };
 const account: AccountSummary = {
   id: "11",
   provider: "netease",
@@ -51,6 +63,7 @@ const account: AccountSummary = {
   nickname: "测试账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
 };
 const otherAccount: AccountSummary = {
   ...account,
@@ -155,19 +168,47 @@ function fakeBackend(
     const matches =
       revision === String(current.revision) &&
       accountId === (current.activeAccount?.id ?? null);
+    if (
+      path === "/internal/v1/auth/register" ||
+      path === "/internal/v1/auth/login"
+    ) {
+      if (current.user) return error("ALREADY_SIGNED_IN", 409);
+      const newToken = headers.get("X-New-Session-Token")!;
+      assert.match(newToken, /^[A-Za-z0-9_-]{43}$/);
+      if (body.password === "wrong password")
+        return error("INVALID_CREDENTIALS", 401);
+      if (body.username === "taken_user") return error("USERNAME_TAKEN", 409);
+      sessions.set(newToken, signedIn);
+      return Response.json(signedIn, {
+        status: path.endsWith("register") ? 201 : 200,
+      });
+    }
     if (path === "/internal/v1/session/confirm") {
       await beforeConfirm?.(calls.at(-1)!);
+      if (!current.user || !sessions.has(token))
+        return error("SESSION_EXPIRED", 401);
       const previous = receipts.get(body.attemptId);
       if (previous)
         return previous.token === token
           ? Response.json(previous.session)
           : error("ACCOUNT_ACCESS_DENIED", 403);
-      if (!matches) return error("ACCOUNT_CHANGED", 409);
-      const activeAccount = body.provider === "kugou" ? otherAccount : account;
+      if (!matches || current.bindingRevision !== body.expectedBindingRevision)
+        return error("ACCOUNT_CHANGED", 409);
+      const selected = body.provider === "kugou" ? otherAccount : account;
+      if (body.targetAccountId && body.targetAccountId !== selected.id)
+        return error("PLATFORM_ACCOUNT_MISMATCH", 409);
       const session = {
-        activeAccount,
-        accounts: [activeAccount],
-        revision: current.revision + 1,
+        ...current,
+        activeAccount: current.activeAccount ?? selected,
+        accounts: [
+          ...current.accounts.filter(({ id }) => id !== selected.id),
+          selected,
+        ],
+        revision:
+          current.activeAccount && current.activeAccount.id !== selected.id
+            ? current.revision
+            : current.revision + 1,
+        bindingRevision: current.bindingRevision + 1,
       };
       sessions.set(token, session);
       receipts.set(body.attemptId, { token, session });
@@ -176,17 +217,22 @@ function fakeBackend(
     if (path === "/internal/v1/session" && method === "GET") {
       return Response.json({ ...current, credential: "private-session-extra" });
     }
-    if (current.revision === 0) return error("SESSION_EXPIRED", 401);
+    if (path === "/internal/v1/session" && method === "DELETE") {
+      sessions.delete(token);
+      return new Response(null, { status: 204 });
+    }
+    if (!current.user) return error("SESSION_EXPIRED", 401);
     if (!matches) return error("ACCOUNT_CHANGED", 409);
     if (path === "/internal/v1/session/active-credential") {
       return Response.json({
         accountId,
         provider: current.activeAccount!.provider,
         credential: PLATFORM_CREDENTIAL,
+        credentialVersion: "1",
       });
     }
-    if (path === "/internal/v1/session" && method === "DELETE") {
-      sessions.delete(token);
+    if (path === "/internal/v1/session/active-credential/expire") {
+      assert.deepEqual(body, { credentialVersion: "1" });
       return new Response(null, { status: 204 });
     }
     const targetId = method === "PUT" ? body.accountId : path.split("/").at(-1);
@@ -195,11 +241,14 @@ function fakeBackend(
     const session =
       method === "PUT"
         ? {
+            ...current,
             activeAccount: target,
             accounts: current.accounts,
             revision: current.revision + 1,
           }
         : {
+            ...current,
+            bindingRevision: current.bindingRevision + 1,
             activeAccount:
               current.activeAccount?.id === targetId
                 ? null
@@ -274,264 +323,290 @@ function deferred() {
   return { promise, release };
 }
 
-test("QR confirmation is browser-bound, projects the DTO and can replay a lost cookie response", async (t) => {
-  const { calls } = fakeBackend(t);
-  const api = createAuthHandlers(fixture());
+test("registration issues a session only after Java accepts and errors leave the cookie alone", async (t) => {
+  fakeBackend(t);
+  const cookies = await openBrowser();
+  const run = (username: string, password = "fixture password") =>
+    authenticate(
+      request("/auth/register", "POST", {
+        cookies,
+        json: { username, password },
+      }),
+      "register",
+    );
+  const failed = await run("taken_user");
+  await expectError(failed, 409, "USERNAME_TAKEN");
+  assert.deepEqual(failed.headers.getSetCookie(), []);
+  const signedUp = await run("moonlistener");
+  assert.equal(signedUp.status, 201);
+  const site = cookie(signedUp, "lunarchant_session");
+  assert.deepEqual(await signedUp.json(), signedIn);
+  const current = await getSession(
+    request("/session", "GET", { cookies: site }),
+  );
+  assert.deepEqual(await current.json(), signedIn);
+  await expectError(
+    await authenticate(
+      request("/auth/login", "POST", {
+        cookies: site,
+        json: { username: "moonlistener", password: "fixture password" },
+      }),
+      "login",
+    ),
+    409,
+    "ALREADY_SIGNED_IN",
+  );
+  await expectError(
+    await authenticate(
+      request("/auth/login", "POST", {
+        cookies,
+        json: { username: "moonlistener", password: "wrong password" },
+      }),
+      "login",
+    ),
+    401,
+    "INVALID_CREDENTIALS",
+  );
+});
+
+async function signedBrowser(
+  sessions: Map<string, SessionView>,
+  token: string,
+  session = signedIn,
+) {
   const binding = await openBrowser();
-  const another = await openBrowser();
-  const started = await api.start(startRequest(binding));
-  assert.equal(started.status, 201);
-  const attempt: AuthAttempt = await started.json();
-  assert.deepEqual(Object.keys(attempt).sort(), [
-    "expiresAt",
-    "id",
-    "pollAfterMs",
-    "qrUrl",
-    "status",
-  ]);
-  const path = `${ATTEMPT}/${attempt.id}/poll`;
+  sessions.set(token, session);
+  return `${binding}; lunarchant_session=${token}`;
+}
+
+test("visitors cannot start QR and a signed-in QR never replaces the site cookie", async (t) => {
+  const { calls, sessions } = fakeBackend(t);
+  let starts = 0;
+  const adapter = fixture();
+  const api = createAuthHandlers(
+    fixture({
+      async startAuth(input) {
+        starts++;
+        return adapter.startAuth(input);
+      },
+    }),
+  );
+  const visitorCookie = await openBrowser();
+  await expectError(
+    await api.start(startRequest(visitorCookie)),
+    401,
+    "SESSION_EXPIRED",
+  );
+  assert.equal(starts, 0);
+  const cookies = await signedBrowser(sessions, "qr-fixture");
+  const start = await api.start(startRequest(cookies));
+  assert.equal(start.status, 201);
+  const pending: AuthAttempt = await start.json();
+  assert.equal(pending.status, "pending");
+  assert.ok(!JSON.stringify(pending).includes("private-qr-key"));
+  const path = `${ATTEMPT}/${pending.id}/poll`;
+  const poll = () =>
+    api.action(request(path, "POST", { cookies }), pending.id, "poll");
   await expectError(
     await api.action(
-      request(path, "POST", { cookies: another }),
-      attempt.id,
+      request(path, "POST", { cookies: visitorCookie }),
+      pending.id,
       "poll",
     ),
     404,
     "RESOURCE_NOT_FOUND",
   );
-  const first = await api.action(
-    request(path, "POST", { cookies: binding }),
-    attempt.id,
-    "poll",
-  );
-  assert.equal(first.status, 200);
-  const site = cookie(first, "lunarchant_session");
-  const result = await first.json();
-  assert.equal(result.status, "confirmed");
+  const confirmed = await poll();
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(confirmed.headers.getSetCookie(), []);
+  const result = await confirmed.json();
   assert.equal(result.session.activeAccount.id, account.id);
   assert.ok(!JSON.stringify(result).includes(PLATFORM_CREDENTIAL));
-  assert.ok(!JSON.stringify(result).includes(INTERNAL_TOKEN));
-  assert.ok(!JSON.stringify(result).includes("private-qr-key"));
-
-  const replay = await api.action(
-    request(path, "POST", { cookies: binding }),
-    attempt.id,
-    "poll",
+  assert.deepEqual(await (await poll()).json(), result);
+  const callsToConfirm = calls.filter(({ path }) => path.endsWith("/confirm"));
+  assert.equal(callsToConfirm.length, 1);
+  assert.equal(callsToConfirm[0].headers.get("X-Session-Token"), "qr-fixture");
+  assert.equal(callsToConfirm[0].headers.get("X-Session-Revision"), "1");
+  assert.equal(
+    (callsToConfirm[0].body as { expectedBindingRevision: number })
+      .expectedBindingRevision,
+    0,
   );
-  assert.equal(cookie(replay, "lunarchant_session"), site);
-  assert.deepEqual(await replay.json(), result);
-  const confirms = calls.filter(({ path }) => path.endsWith("/confirm"));
-  assert.equal(confirms.length, 1);
-  assert.equal(confirms[0].headers.get("X-Session-Revision"), "0");
-  assert.equal(confirms[0].headers.get("X-Account-Id"), null);
-  assert.equal(confirms[0].headers.get("X-Session-Token"), site.split("=")[1]);
-  const session = await getSession(
-    request("/session", "GET", { cookies: `${binding}; ${site}` }),
-  );
-  assert.deepEqual(await session.json(), result.session);
+  sessions.set("qr-fixture", { ...result.session, bindingRevision: 2 });
+  await expectError(await poll(), 409, "ACCOUNT_CHANGED");
 });
 
-test("Kugou SMS uses the saved phone and only returns public challenge fields", async (t) => {
-  fakeBackend(t);
-  const base = fixture();
+test("Kugou SMS preserves private challenge context and passes a target binding to Java", async (t) => {
+  const { calls, sessions } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "sms-fixture", {
+    ...signedIn,
+    accounts: [otherAccount],
+  });
+  const adapter = fixture();
   const api = createAuthHandlers(
     fixture({
       async startAuth(input) {
-        const result = await base.startAuth(input);
-        result.attempt.status = "challenge_required";
-        result.attempt.challenge = {
-          vType: 23,
-          txAppId: "fixture-app",
-          sid: "private-sid",
+        const result = await adapter.startAuth(input);
+        return {
+          ...result,
+          context: { ...result.context, phone: input.phone },
+          attempt: {
+            ...result.attempt,
+            status: "challenge_required",
+            challenge: {
+              vType: 23,
+              txAppId: "test-app",
+              eventId: "private-event",
+            },
+          } as typeof result.attempt,
         };
-        return result;
       },
-      async submitChallenge(state, result) {
-        assert.equal(state.context.phone, "13800138000");
-        assert.deepEqual(result, {
-          ticket: "fixture-ticket",
-          randstr: "fixture-rand",
-        });
-        return { ...state, attempt: { ...state.attempt, status: "sms_sent" } };
-      },
-      async verifyAuth(state, code) {
-        assert.equal(state.context.phone, "13800138000");
-        assert.equal(code, "123456");
+      async verifyAuth(state) {
+        assert.equal(state.context.phone, "13800138002");
         return confirmed(state);
       },
     }),
   );
-  const binding = await openBrowser();
-  const start = await api.start(startRequest(binding, true));
-  const attempt = await start.json();
-  assert.deepEqual(attempt.challenge, { vType: 23, txAppId: "fixture-app" });
-  const limited = await api.start(startRequest(await openBrowser(), true));
-  await expectError(limited, 429, "REQUEST_LIMITED");
-  assert.match(limited.headers.get("Retry-After") ?? "", /^\d+$/);
-  const path = `${ATTEMPT}/${attempt.id}`;
-  const challenge = await api.action(
-    request(`${path}/challenge`, "POST", {
-      cookies: binding,
+  const start = await api.start(
+    request(ATTEMPT, "POST", {
+      cookies,
       json: {
-        result: {
-          ticket: "fixture-ticket",
-          randstr: "fixture-rand",
-          eventId: "ignored",
-        },
+        provider: "kugou",
+        flow: "sms",
+        phone: "13800138002",
+        targetAccountId: otherAccount.id,
       },
+    }),
+  );
+  assert.equal(start.status, 201);
+  const attempt: AuthAttempt = await start.json();
+  assert.deepEqual(attempt.challenge, { vType: 23, txAppId: "test-app" });
+  const challenge = await api.action(
+    request(`${ATTEMPT}/${attempt.id}/challenge`, "POST", {
+      cookies,
+      json: { result: { ticket: "test-ticket", randstr: "test-rand" } },
     }),
     attempt.id,
     "challenge",
   );
   assert.equal((await challenge.json()).status, "sms_sent");
   const verify = await api.action(
-    request(`${path}/verify`, "POST", {
-      cookies: binding,
-      json: { code: "123456", phone: "13900139000" },
+    request(`${ATTEMPT}/${attempt.id}/verify`, "POST", {
+      cookies,
+      json: { code: "123456" },
     }),
     attempt.id,
     "verify",
   );
-  assert.equal((await verify.json()).status, "confirmed");
-  cookie(verify, "lunarchant_session");
+  assert.equal(verify.status, 200);
+  assert.deepEqual(verify.headers.getSetCookie(), []);
+  const confirm = calls.find(({ path }) => path.endsWith("/confirm"));
+  assert.equal(
+    (confirm?.body as { targetAccountId: string }).targetAccountId,
+    otherAccount.id,
+  );
 });
 
-test("cancellation and supersession stop results that are still waiting on the platform", async (t) => {
-  const { calls } = fakeBackend(t);
-  const held = deferred();
-  const entered = deferred();
+test("cancelling during a platform poll prevents its response from committing", async (t) => {
+  const { sessions, calls } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "cancel-fixture");
+  const started = deferred();
+  const running = deferred();
   const api = createAuthHandlers(
     fixture({
       async pollAuth(state) {
-        entered.release();
-        await held.promise;
+        started.release();
+        await running.promise;
         return confirmed(state);
       },
     }),
   );
-  const binding = await openBrowser();
-  const original = await (await api.start(startRequest(binding))).json();
-  const path = `${ATTEMPT}/${original.id}`;
-  const old = api.action(
-    request(`${path}/poll`, "POST", { cookies: binding }),
-    original.id,
-    "poll",
-  );
-  await entered.promise;
-  const next = await (
-    await api.start(startRequest(binding, true, "13800138001"))
+  const attempt: AuthAttempt = await (
+    await api.start(startRequest(cookies))
   ).json();
-  held.release();
-  await expectError(await old, 409, "INVALID_AUTH_STATE");
-  const cancel = await api.cancel(
-    request(`${ATTEMPT}/${next.id}`, "DELETE", { cookies: binding }),
-    next.id,
-  );
-  assert.equal(cancel.status, 204);
-  await expectError(
-    await api.action(
-      request(`${ATTEMPT}/${next.id}/verify`, "POST", {
-        cookies: binding,
-        json: { code: "123456" },
-      }),
-      next.id,
-      "verify",
-    ),
-    404,
-    "RESOURCE_NOT_FOUND",
-  );
-  assert.equal(calls.filter(({ path }) => path.endsWith("/confirm")).length, 0);
-});
-
-test("a newer login waits for an already submitted Java confirmation and suppresses its old response", async (t) => {
-  const confirmationEntered = deferred();
-  const allowConfirmation = deferred();
-  const { sessions } = fakeBackend(t, async (call) => {
-    const body = call.body as { provider: string };
-    if (body.provider === "netease") {
-      confirmationEntered.release();
-      await allowConfirmation.promise;
-    }
-  });
-  const binding = await openBrowser();
-  sessions.set("existing-fixture", {
-    activeAccount: account,
-    accounts: [account],
-    revision: 1,
-  });
-  const cookies = `${binding}; lunarchant_session=existing-fixture`;
-  const base = fixture();
-  let starts = 0;
-  const api = createAuthHandlers(
-    fixture({
-      async startAuth(input) {
-        starts++;
-        return base.startAuth(input);
-      },
-    }),
-  );
-  const first = await (await api.start(startRequest(cookies))).json();
-  const old = api.action(
-    request(`${ATTEMPT}/${first.id}/poll`, "POST", { cookies }),
-    first.id,
-    "poll",
-  );
-  await confirmationEntered.promise;
-  const next = api.start(startRequest(cookies, true, "13800138002"));
-  await setImmediate();
-  assert.equal(starts, 1);
-  allowConfirmation.release();
-  const obsolete = await old;
-  await expectError(obsolete, 409, "INVALID_AUTH_STATE");
-  assert.deepEqual(obsolete.headers.getSetCookie(), []);
-  const newest = await (await next).json();
-  const verified = await api.action(
-    request(`${ATTEMPT}/${newest.id}/verify`, "POST", {
-      cookies,
-      json: { code: "123456" },
-    }),
-    newest.id,
-    "verify",
-  );
-  assert.equal(verified.status, 200);
-  assert.equal(
-    (await verified.json()).session.activeAccount.id,
-    otherAccount.id,
-  );
-  assert.equal(sessions.get("existing-fixture")?.revision, 3);
-});
-
-test("expired attempts return the terminal state without calling a platform operation", async (t) => {
-  fakeBackend(t);
-  const base = fixture();
-  const api = createAuthHandlers(
-    fixture({
-      async startAuth(input) {
-        const result = await base.startAuth(input);
-        result.attempt.expiresAt = new Date(Date.now() - 1000).toISOString();
-        return result;
-      },
-      async pollAuth() {
-        assert.fail("expired attempt was polled");
-      },
-    }),
-  );
-  const binding = await openBrowser();
-  const attempt = await (await api.start(startRequest(binding))).json();
-  const path = `${ATTEMPT}/${attempt.id}/poll`;
-  const result = await api.action(
-    request(path, "POST", { cookies: binding }),
+  const poll = api.action(
+    request(`${ATTEMPT}/${attempt.id}/poll`, "POST", { cookies }),
     attempt.id,
     "poll",
   );
-  assert.equal((await result.json()).status, "expired");
-  assert.deepEqual(result.headers.getSetCookie(), []);
+  await started.promise;
+  assert.equal(
+    (
+      await api.cancel(
+        request(`${ATTEMPT}/${attempt.id}`, "DELETE", { cookies }),
+        attempt.id,
+      )
+    ).status,
+    204,
+  );
+  running.release();
+  await expectError(await poll, 409, "INVALID_AUTH_STATE");
+  assert.ok(!calls.some(({ path }) => path.endsWith("/confirm")));
+});
+
+test("logout invalidates an in-flight authorization", async (t) => {
+  const { sessions, calls } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "logout-fixture");
+  const entered = deferred();
+  const release = deferred();
+  const api = createAuthHandlers(
+    fixture({
+      async pollAuth(state) {
+        entered.release();
+        await release.promise;
+        return confirmed(state);
+      },
+    }),
+  );
+  const attempt: AuthAttempt = await (
+    await api.start(startRequest(cookies))
+  ).json();
+  const poll = api.action(
+    request(`${ATTEMPT}/${attempt.id}/poll`, "POST", { cookies }),
+    attempt.id,
+    "poll",
+  );
+  await entered.promise;
+  assert.equal(
+    (await logout(request("/session", "DELETE", { cookies }))).status,
+    204,
+  );
+  release.release();
+  await expectError(await poll, 409, "INVALID_AUTH_STATE");
+  assert.ok(!calls.some(({ path }) => path.endsWith("/confirm")));
+});
+
+test("only a platform credential rejection reports the captured credential version", async (t) => {
+  const { sessions, calls } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "expire-fixture", {
+    ...signedIn,
+    activeAccount: account,
+    accounts: [account],
+  });
+  const context = await requireActiveAccount(
+    request("/session", "GET", {
+      cookies,
+      revision: "1",
+      accountId: account.id,
+    }),
+  );
+  const failed = (code: string) =>
+    withActiveCredential(context, async () => {
+      throw Object.assign(new Error(code), { code });
+    });
+  await assert.rejects(failed("SOURCE_EXPIRED"), { code: "SOURCE_EXPIRED" });
+  assert.ok(!calls.some(({ path }) => path.endsWith("/expire")));
+  await assert.rejects(failed("PLATFORM_REAUTH_REQUIRED"), {
+    code: "PLATFORM_REAUTH_REQUIRED",
+  });
+  assert.equal(calls.filter(({ path }) => path.endsWith("/expire")).length, 1);
 });
 
 test("session writes reject other origins and stale revisions, then switch from no active account and revoke", async (t) => {
   const { calls, sessions } = fakeBackend(t);
   const binding = await openBrowser();
   sessions.set("fixture-token", {
+    ...signedIn,
     activeAccount: account,
     accounts: [account, otherAccount],
     revision: 1,
@@ -557,6 +632,8 @@ test("session writes reject other origins and stale revisions, then switch from 
     account.id,
   );
   assert.deepEqual(await removed.json(), {
+    ...signedIn,
+    bindingRevision: 1,
     activeAccount: null,
     accounts: [otherAccount],
     revision: 2,
@@ -601,16 +678,15 @@ test("session writes reject other origins and stale revisions, then switch from 
     await (await getSession(request("/session", "GET", { cookies }))).json(),
     visitor,
   );
-  await expectError(
-    await logout(request("/session", "DELETE", { cookies, revision: "3" })),
-    401,
-    "SESSION_EXPIRED",
-  );
+  const repeated = await logout(request("/session", "DELETE", { cookies }));
+  assert.equal(repeated.status, 204);
+  assert.match(repeated.headers.getSetCookie()[0], /Max-Age=0/);
 });
 
 test("internal helpers enforce scope and expose raw responses only on the server", async (t) => {
   const { calls, sessions } = fakeBackend(t);
   sessions.set("fixture-token", {
+    ...signedIn,
     activeAccount: account,
     accounts: [account],
     revision: 1,

@@ -21,7 +21,7 @@ export async function loadTrackLyricsForSession(track: Track | null, account: Ac
   const { lines } = await requestJson<LyricsResult>('/music/tracks/' + encodeURIComponent(current.id) + '/lyrics', {
     account, method: 'POST', json: { track: current }, signal,
   })
-  if (!signal?.aborted) {
+  if (lines.length && !signal?.aborted) {
     if (lyricCache.size >= MAX_LYRICS) {
       const oldest = lyricCache.keys().next().value
       if (oldest) lyricCache.delete(oldest)

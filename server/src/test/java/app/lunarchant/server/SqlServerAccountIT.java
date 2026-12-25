@@ -7,7 +7,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import app.lunarchant.server.account.SessionView;
 import app.lunarchant.server.track.Track;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
@@ -20,6 +19,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -52,7 +52,9 @@ class SqlServerAccountIT {
   private static final Pattern TEST_URL =
       Pattern.compile(
           "(?i)^jdbc:sqlserver://[^;{}\\s]+;databaseName="
+              + "("
               + DATABASE
+              + "|lunarchant_v6_upgrade|lunarchant_v6_empty)"
               + "(?:;(?:encrypt|trustServerCertificate|integratedSecurity|authenticationScheme|hostNameInCertificate|loginTimeout)=[^;{}]+)*;?$");
   private static final byte[] PNG =
       Base64.getDecoder()
@@ -82,7 +84,8 @@ class SqlServerAccountIT {
 
   @BeforeAll
   static void checkDatabase(@Autowired JdbcTemplate jdbc) {
-    assertThat(jdbc.queryForObject("SELECT DB_NAME()", String.class)).isEqualTo(DATABASE);
+    assertThat(jdbc.queryForObject("SELECT DB_NAME()", String.class))
+        .isIn(DATABASE, "lunarchant_v6_upgrade", "lunarchant_v6_empty");
     assertThat(
             jdbc.queryForList(
                 """
@@ -91,7 +94,7 @@ class SqlServerAccountIT {
         ORDER BY installed_rank
         """,
                 String.class))
-        .containsExactly("1", "2", "3", "4", "5");
+        .containsExactly("1", "2", "3", "4", "5", "6");
   }
 
   @Test
@@ -252,28 +255,55 @@ class SqlServerAccountIT {
     assertThat(summary.path("listenedMs").asInt()).isEqualTo(30_000);
   }
 
-  private Scope confirm(String user, Scope previous, UUID attempt) throws Exception {
-    String token = previous == null ? UUID.randomUUID().toString() : previous.token();
-    var result =
-        call(
-            previous == null ? new Scope(token, null, 0) : previous,
-            "POST",
-            "/session/confirm",
-            Map.of(
-                "attemptId",
-                attempt,
-                "provider",
-                "kugou",
-                "providerUserId",
-                user,
-                "nickname",
-                "验收账号",
-                "vip",
-                false,
-                "credential",
-                "fixture=sql-a11"),
+  @Test
+  @Transactional
+  @EnabledIfEnvironmentVariable(
+      named = "SQL_INTEGRATION_JDBC_URL",
+      matches = ".*databaseName=lunarchant_v6_upgrade;.*")
+  void v5DataRemainsReadableUnderTheOriginalAccountId(@Autowired JdbcTemplate jdbc)
+      throws Exception {
+    assertThat(
+            jdbc.queryForObject("SELECT COUNT(*) FROM lunarchant.session_account", Integer.class))
+        .isZero();
+    var client = new AccountTestClient(mvc, json, "Bearer " + TOKEN);
+    assertThat(client.session("legacy-v5-fixture-token").user()).isNull();
+    String id =
+        jdbc.queryForObject(
+            "SELECT CAST(id AS varchar(20)) FROM lunarchant.music_account WHERE provider_user_id = 'v5-upgrade-fixture'",
+            String.class);
+    String token = AccountTestClient.newToken();
+    var initial = client.register(token, "migration_fixture");
+    var bound =
+        client.read(
+            client.confirm(
+                token, initial, UUID.randomUUID(), "netease", "v5-upgrade-fixture", null),
             200);
-    SessionView view = json.treeToValue(result, SessionView.class);
+    assertThat(bound.activeAccount().id()).isEqualTo(id);
+    Scope scope = new Scope(token, id, bound.revision());
+    assertThat(
+            call(scope, "GET", "/me/playback-state", null, 200)
+                .path("data")
+                .path("currentTimeMs")
+                .asInt())
+        .isEqualTo(24000);
+    assertThat(
+            call(scope, "GET", "/playlists", null, 200)
+                .path("items")
+                .get(0)
+                .path("title")
+                .asString())
+        .isEqualTo("V5 playlist");
+    assertThat(call(scope, "GET", "/history", null, 200).path("items").size()).isEqualTo(1);
+    mvc.perform(
+            request(HttpMethod.GET, "/internal/v1/me/assets/9748b7e6-f3da-4616-8a17-de35d0b7c56a")
+                .headers(headers(scope)))
+        .andExpect(status().isOk());
+  }
+
+  private Scope confirm(String user, Scope previous, UUID attempt) throws Exception {
+    String token = previous == null ? AccountTestClient.newToken() : previous.token();
+    var view =
+        new AccountTestClient(mvc, json, "Bearer " + TOKEN).fixture(token, "kugou", user, attempt);
     return new Scope(token, view.activeAccount().id(), view.revision());
   }
 

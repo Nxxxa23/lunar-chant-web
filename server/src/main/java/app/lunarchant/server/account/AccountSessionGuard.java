@@ -27,7 +27,10 @@ public class AccountSessionGuard {
   }
 
   public ActiveAccount requireActiveAccount(SessionHeaders headers) {
-    return activeAccount(requireMatchingSession(headers, false));
+    SessionRow session = requireMatchingSession(headers, false);
+    ActiveAccount active = activeAccount(session);
+    requireMatchingSession(headers, false);
+    return active;
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
@@ -41,8 +44,14 @@ public class AccountSessionGuard {
   }
 
   @Transactional(propagation = Propagation.MANDATORY)
-  public SessionRow lockSessionForManagement(SessionHeaders headers) {
-    return requireMatchingSession(headers, true);
+  SessionRow lockUserSession(String token, boolean allSessions) {
+    SessionRow initial = findSession(token).orElseThrow(ApiFailure::sessionExpired);
+    repository.user(initial.siteUserId(), true);
+    if (allSessions) repository.lockUserSessions(initial.siteUserId());
+    return repository
+        .findSession(tokenHash(token), true)
+        .filter(row -> row.validAt(now()))
+        .orElseThrow(ApiFailure::sessionExpired);
   }
 
   Optional<SessionRow> findSession(String token) {
@@ -99,10 +108,14 @@ public class AccountSessionGuard {
     }
   }
 
-  private static ActiveAccount activeAccount(SessionRow session) {
+  private ActiveAccount activeAccount(SessionRow session) {
     if (session.activeAccountId() == null) {
-      throw ApiFailure.accessDenied();
+      throw ApiFailure.platformAccountRequired();
     }
+    repository
+        .binding(session.activeAccountId())
+        .filter(binding -> binding.userId() == session.siteUserId() && binding.attached())
+        .orElseThrow(ApiFailure::accountChanged);
     return new ActiveAccount(session.id(), session.activeAccountId(), session.revision());
   }
 
