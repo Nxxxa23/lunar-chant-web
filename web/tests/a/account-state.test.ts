@@ -10,6 +10,8 @@ const kugou: AccountSummary = {
   nickname: "测试酷狗",
   avatarUrl: null,
   vip: false,
+  credentialVersion: "1",
+  authorizationStatus: "AUTHORIZED",
 };
 const netease: AccountSummary = {
   ...kugou,
@@ -18,21 +20,22 @@ const netease: AccountSummary = {
   nickname: "测试网易云",
 };
 const first: SessionView = {
-  activeAccount: kugou,
+  user: { id: "1", username: "fixture_user", storageKey: "first" },
+  bindingRevision: 2,
   accounts: [kugou, netease],
   revision: 1,
 };
 const removed: SessionView = {
-  activeAccount: null,
+  ...first,
+  bindingRevision: 3,
   accounts: [netease],
-  revision: 2,
 };
 const switched: SessionView = {
-  activeAccount: netease,
-  accounts: [netease],
+  user: { id: "2", username: "second", storageKey: "second" },
+  bindingRevision: 0,
+  accounts: [],
   revision: 3,
 };
-
 function fixturePlaylist(account: AccountSummary): Playlist {
   return {
     id: account.id,
@@ -49,17 +52,13 @@ function fixturePlaylist(account: AccountSummary): Playlist {
 }
 
 function readPlaylistDataFixture(path: string, init: RequestInit) {
-  if (
-    /^\/api\/v1\/(?:me\/(?:playback-state|profile|settings|ui-state)|history)(?:[/?]|$)/.test(
-      path,
-    )
-  ) {
+  if (/^\/api\/v1\/(?:me\/(?:profile|settings)|history)(?:[/?]|$)/.test(path)) {
     const headers = new Headers(init.headers);
     const accountId = headers.get("X-Account-Id");
-    assert.ok(accountId === kugou.id || accountId === netease.id);
+    assert.ok(accountId === "1" || accountId === "2");
     assert.equal(
       headers.get("X-Session-Revision"),
-      accountId === kugou.id ? "1" : "3",
+      accountId === "1" ? "1" : "3",
     );
     if (path.includes("/profile"))
       return Response.json({
@@ -82,19 +81,19 @@ function readPlaylistDataFixture(path: string, init: RequestInit) {
   if (!["/api/v1/playlists", "/api/v1/me/library"].includes(path)) return;
   const headers = new Headers(init.headers);
   const accountId = headers.get("X-Account-Id");
-  assert.ok(accountId === kugou.id || accountId === netease.id);
+  assert.ok(accountId === "1" || accountId === "2");
   assert.equal(
     headers.get("X-Session-Revision"),
-    accountId === kugou.id ? "1" : "3",
+    accountId === "1" ? "1" : "3",
   );
   return Response.json({
     items: path.endsWith("/playlists")
-      ? [fixturePlaylist(accountId === kugou.id ? kugou : netease)]
+      ? [fixturePlaylist(accountId === "1" ? kugou : netease)]
       : [],
   });
 }
 
-test("session transitions ignore an old refresh and switch from an empty active account", async (t) => {
+test("unbinding keeps site data and ignores old refresh and authorization responses", async (t) => {
   const store = createAccountStore();
   let resolveOldRefresh!: (response: Response) => void;
   const oldRefresh = new Promise<Response>((resolve) => {
@@ -115,34 +114,27 @@ test("session transitions ignore an old refresh and switch from an empty active 
       const headers = new Headers(init.headers);
       if (path === "/api/v1/favorites") {
         const accountId = headers.get("X-Account-Id");
-        assert.ok(accountId === kugou.id || accountId === netease.id);
+        assert.ok(accountId === "1" || accountId === "2");
         assert.equal(
           headers.get("X-Session-Revision"),
-          accountId === kugou.id ? "1" : "3",
+          accountId === "1" ? "1" : "3",
         );
         return Response.json({
-          trackIds: [accountId === kugou.id ? "kugou:AA" : "netease:MQ"],
+          trackIds: [accountId === "1" ? "kugou:AA" : "netease:MQ"],
         });
       }
       switch (init.method) {
         case "DELETE":
           if (path === "/api/v1/session") {
-            assert.equal(headers.get("X-Account-Id"), netease.id);
-            assert.equal(headers.get("X-Session-Revision"), "3");
+            assert.equal(headers.get("X-Account-Id"), "1");
+            assert.equal(headers.get("X-Session-Revision"), "1");
             return new Response(null, { status: 204 });
           }
           assert.equal(path, "/api/v1/session/accounts/11");
-          assert.equal(headers.get("X-Account-Id"), kugou.id);
+          assert.equal(headers.get("X-Account-Id"), "1");
           assert.equal(headers.get("X-Session-Revision"), "1");
+          assert.equal(headers.get("X-Binding-Revision"), "2");
           return removing;
-        case "PUT":
-          assert.equal(path, "/api/v1/session/active-account");
-          assert.equal(headers.get("X-Account-Id"), null);
-          assert.equal(headers.get("X-Session-Revision"), "2");
-          assert.deepEqual(JSON.parse(String(init.body)), {
-            accountId: netease.id,
-          });
-          return Response.json(switched);
         default:
           assert.equal(path, "/api/v1/session");
           return ++reads === 1 ? Response.json(first) : oldRefresh;
@@ -150,8 +142,7 @@ test("session transitions ignore an old refresh and switch from an empty active 
     },
   );
 
-  const { refreshAccount, removeAccount, switchAccount, logout } =
-    store.getState();
+  const { refreshAccount, removeAccount, logout } = store.getState();
   assert.equal(store.getState().isHydrated, false);
   const initialization = refreshAccount();
   assert.equal(refreshAccount(), initialization);
@@ -161,25 +152,23 @@ test("session transitions ignore an old refresh and switch from an empty active 
   const stale = refreshAccount();
   assert.equal(store.getState().isSwitching, false);
   const removal = removeAccount(kugou.id);
-  assert.equal(store.getState().isSwitching, true);
+  assert.equal(store.getState().isSwitching, false);
   assert.equal(refreshAccount(), removal);
   resolveRemoval(Response.json(removed));
   await removal;
   resolveOldRefresh(Response.json(first));
   await stale;
   assert.deepEqual(store.getState().session, removed);
-  assert.deepEqual(store.getState().favoriteTrackIds, []);
-  assert.equal(store.getState().playlistData, null);
-  await switchAccount(netease.id);
-  assert.deepEqual(store.getState().session, switched);
-  assert.deepEqual(store.getState().favoriteTrackIds, ["netease:MQ"]);
+  store.getState().acceptLogin(first);
+  assert.deepEqual(store.getState().session, removed);
+  assert.deepEqual(store.getState().favoriteTrackIds, ["kugou:AA"]);
   assert.deepEqual(store.getState().playlistData?.playlists, [
-    fixturePlaylist(netease),
+    fixturePlaylist(kugou),
   ]);
-  assert.equal(store.getState().isSwitching, false);
   await logout();
   assert.deepEqual(store.getState().session, {
-    activeAccount: null,
+    user: null,
+    bindingRevision: 0,
     accounts: [],
     revision: 0,
   });
@@ -271,13 +260,12 @@ test("an old favorites response cannot populate the newly selected account", asy
     "fetch",
     async (path: string, init: RequestInit) => {
       if (path === "/api/v1/session") return Response.json(first);
-      if (path === "/api/v1/session/active-account")
-        return Response.json(switched);
+
       const playlistData = readPlaylistDataFixture(path, init);
       if (playlistData) return playlistData;
       assert.equal(path, "/api/v1/favorites");
       const headers = new Headers(init.headers);
-      if (headers.get("X-Account-Id") === netease.id) {
+      if (headers.get("X-Account-Id") === "2") {
         assert.equal(headers.get("X-Session-Revision"), "3");
         return Response.json({ trackIds: ["netease:MQ"] });
       }
@@ -289,11 +277,12 @@ test("an old favorites response cannot populate the newly selected account", asy
     },
   );
 
-  const { refreshAccount, switchAccount } = store.getState();
+  const { refreshAccount, acceptLogin } = store.getState();
   await refreshAccount();
   const earlier = refreshAccount();
   await started;
-  await switchAccount(netease.id);
+  acceptLogin(switched);
+  await new Promise((resolve) => setImmediate(resolve));
   finishRead(Response.json({ trackIds: ["kugou:BB"] }));
   await earlier;
   assert.deepEqual(store.getState().session, switched);
@@ -333,11 +322,9 @@ test("a confirmed playlist write stays visible when an earlier refresh finishes"
   const earlier = refreshAccount();
   await started;
   const newPlaylist = { ...fixturePlaylist(kugou), id: "new" };
-  publishPlaylistChange(
-    { accountId: kugou.id, revision: 1 },
-    () => [newPlaylist],
-    ["kugou:AA"],
-  );
+  publishPlaylistChange({ accountId: "1", revision: 1 }, () => [newPlaylist], [
+    "kugou:AA",
+  ]);
   finishRead(Response.json({ items: [fixturePlaylist(kugou)] }));
   await earlier;
   assert.deepEqual(store.getState().playlistData?.playlists, [newPlaylist]);
@@ -353,12 +340,9 @@ test("a failed switched-account batch stays isolated until all resources can be 
     "fetch",
     async (path: string, init: RequestInit) => {
       if (path === "/api/v1/session") return Response.json(active);
-      if (path === "/api/v1/session/active-account") {
-        active = switched;
-        return Response.json(switched);
-      }
+
       if (
-        path === "/api/v1/me/ui-state" &&
+        path === "/api/v1/me/settings" &&
         active === switched &&
         reportErrors
       ) {
@@ -376,22 +360,24 @@ test("a failed switched-account batch stays isolated until all resources can be 
     },
   );
 
-  const { refreshAccount, switchAccount } = store.getState();
+  const { refreshAccount, acceptLogin } = store.getState();
   await refreshAccount();
   const oldGeneration = store.getState().generation;
-  assert.equal(store.getState().profile?.accountId, kugou.id);
-  await assert.rejects(switchAccount(netease.id));
+  assert.equal(store.getState().profile?.accountId, "1");
+  active = switched;
+  acceptLogin(switched);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(oldGeneration.aborted, true);
-  assert.equal(store.getState().isHydrated, false);
-  assert.equal(store.getState().session.activeAccount, null);
+  assert.equal(store.getState().isHydrated, true);
+  assert.equal(store.getState().session.user?.id, "2");
   assert.equal(store.getState().profile, null);
   assert.equal(store.getState().playerData, null);
-  assert.match(store.getState().hydrationError ?? "", /无法读取界面记忆/);
+  assert.match(store.getState().accountDataError ?? "", /无法读取界面记忆/);
 
   reportErrors = false;
   await refreshAccount();
   assert.equal(store.getState().isHydrated, true);
-  assert.equal(store.getState().profile?.accountId, netease.id);
+  assert.equal(store.getState().profile?.accountId, "2");
   assert.deepEqual(store.getState().playerData?.playback, {
     version: 0,
     data: null,

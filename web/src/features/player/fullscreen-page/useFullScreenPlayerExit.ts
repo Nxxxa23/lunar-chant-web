@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-const PLAYER_REVEAL_CLASS_NAME = 'lunarchant-player-reveal'
 const PLAYER_EXIT_NAVIGATION_DELAY_MS = 300
 
 interface UseFullScreenPlayerExitOptions {
@@ -28,10 +27,6 @@ export function useFullScreenPlayerExit({ exit, onExitStart }: UseFullScreenPlay
       document.activeElement.blur()
     }
 
-    document.documentElement.classList.remove(PLAYER_REVEAL_CLASS_NAME)
-    void document.documentElement.offsetWidth
-    document.documentElement.classList.add(PLAYER_REVEAL_CLASS_NAME)
-
     exitNavigationTimer.current = window.setTimeout(() => {
       exitNavigationTimer.current = null
       exit()
@@ -47,17 +42,19 @@ export function useFullScreenPlayerExit({ exit, onExitStart }: UseFullScreenPlay
     [handleExitFullScreen],
   )
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const animationFrameId = window.requestAnimationFrame(() => setIsPageEntered(true))
 
     return () => {
       window.cancelAnimationFrame(animationFrameId)
-      if (exitNavigationTimer.current) {
+      if (exitNavigationTimer.current !== null) {
         window.clearTimeout(exitNavigationTimer.current)
+        exitNavigationTimer.current = null
       }
-      window.setTimeout(() => {
-        document.documentElement.classList.remove(PLAYER_REVEAL_CLASS_NAME)
-      }, 650)
+      // Next.js 隐藏路由时会保留组件状态，重新打开播放器前需要重置动画。
+      isPageExitingRef.current = false
+      setIsPageExiting(false)
+      setIsPageEntered(false)
     }
   }, [])
 

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { ApiErrorBody } from "@/shared/contracts";
+import type { ApiErrorBody, PlatformErrorDetails } from "@/shared/contracts";
 
 const requestIds = new WeakMap<Request, string>();
 const validRequestId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -13,6 +13,7 @@ export class AccountHttpError extends Error {
     readonly code: string,
     message: string,
     readonly retryAfter?: number,
+    readonly platform?: PlatformErrorDetails,
   ) {
     super(message);
   }
@@ -121,14 +122,21 @@ export function writeCookie(
   name: string,
   value: string,
   path: string,
-  remove = false,
+  maxAge?: number,
 ): void {
   response.headers.append(
     "Set-Cookie",
     `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax` +
       (origin.protocol === "https:" ? "; Secure" : "") +
-      (remove ? "; Max-Age=0" : ""),
+      (maxAge === undefined ? "" : `; Max-Age=${maxAge}`),
   );
+}
+
+export function checkWriteOrigin(request: Request) {
+  if (request.method !== "GET" && request.method !== "HEAD" &&
+      request.headers.get("Origin") !== publicOrigin(request).origin) {
+    throw new AccountHttpError(403, "ACCOUNT_ACCESS_DENIED", "请求来源无效");
+  }
 }
 
 export async function accountResponse(
@@ -138,15 +146,7 @@ export async function accountResponse(
   const requestId = requestIdFor(request);
   let response: Response;
   try {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      if (request.headers.get("Origin") !== publicOrigin(request).origin) {
-        throw new AccountHttpError(
-          403,
-          "ACCOUNT_ACCESS_DENIED",
-          "请求来源无效",
-        );
-      }
-    }
+    checkWriteOrigin(request);
     response = await run();
   } catch (error) {
     const failure = error instanceof AccountHttpError ? error : unavailable();
@@ -154,6 +154,7 @@ export async function accountResponse(
       code: failure.code,
       message: failure.message,
       requestId,
+      platform: failure.platform,
     };
     response = Response.json(body, { status: failure.status });
     if (failure.retryAfter !== undefined) {

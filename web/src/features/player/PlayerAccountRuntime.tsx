@@ -1,46 +1,38 @@
 'use client'
 
 import { useLayoutEffect, useRef } from 'react'
+import { useRouter } from 'next/navigation'
+import { MUSIC_ACCOUNTS_PATH } from '@/app/navigation'
 import { useAccountState } from '@/features/auth/useAccountState'
-import { setPlaybackAccount } from './playbackPersistence'
+import { getPlaybackScope, setPlaybackAccount } from './playbackPersistence'
 import { usePlayerStore } from './playerStore'
-import { toViewTrack } from '@/shared/lib/trackContract'
 
 export function PlayerAccountRuntime() {
-  const { session, isHydrated, isSwitching, playerData } = useAccountState()
-  const accountId = session.activeAccount?.id
-  const revision = session.revision
+  const { session, isHydrated, isSwitching, playbackSnapshot } = useAccountState()
+  const router = useRouter()
   const loadedScope = useRef<string | null>(null)
 
   useLayoutEffect(() => {
-    const key = accountId ? accountId + ':' + revision : null
-    if (!key || isSwitching || (loadedScope.current && loadedScope.current !== key)) {
-      if (loadedScope.current) {
-        loadedScope.current = null
-        setPlaybackAccount(null)
-        usePlayerStore.getState().resetAccount()
-      }
-    }
-    if (!key || !accountId || isSwitching || !isHydrated || !playerData) return
-    if (loadedScope.current === key) return
-
-    loadedScope.current = key
-    const snapshot = playerData.playback
-    setPlaybackAccount({ accountId, revision }, snapshot.version)
+    const { user, revision, accounts } = session
+    const key = isHydrated && user ? user.storageKey + ':' + revision : null
     const store = usePlayerStore.getState()
-    if (!snapshot.data) {
+    if (loadedScope.current !== key) {
+      loadedScope.current = key
+      setPlaybackAccount(key ? user : null, revision, accounts, () => router.push(MUSIC_ACCOUNTS_PATH))
       store.resetAccount()
-      return
     }
-    const { currentTrack, queue, currentTimeMs, volume, mode } = snapshot.data
-    store.hydratePlaybackState({
-      currentTrackId: currentTrack?.id ?? null,
-      currentTrack: currentTrack ? toViewTrack(currentTrack) : null,
-      queueTrackIds: queue.map((item) => item.id),
-      queueTracks: queue.map((item) => toViewTrack(item)),
-      currentTime: currentTimeMs / 1000, volume, playMode: mode,
-    }, playerData.library.map((item) => toViewTrack(item)))
-  }, [accountId, revision, isHydrated, isSwitching, playerData])
+    const scope = getPlaybackScope()
+    if (!scope || !key || isSwitching) return
+    scope.bindings = accounts
+    scope.qqAuthorizationAvailable = session.qqAuthorizationAvailable === true
+    if (store.isPlaying && !accounts.some((item) => item.provider === store.currentTrack?.source && item.authorizationStatus === 'AUTHORIZED')) {
+      store.skipUnavailable()
+    }
+    if (!playbackSnapshot || scope.version !== null) return
+    scope.version = playbackSnapshot.version
+    if (scope.dirty) void store.flushPlaybackState()
+    else if (playbackSnapshot.data) store.hydratePlaybackState(playbackSnapshot.data)
+  }, [session, isHydrated, isSwitching, playbackSnapshot, router])
 
   return null
 }

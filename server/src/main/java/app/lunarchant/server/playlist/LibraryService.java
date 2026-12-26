@@ -3,32 +3,27 @@ package app.lunarchant.server.playlist;
 import app.lunarchant.server.account.AccountSessionGuard;
 import app.lunarchant.server.account.SessionHeaders;
 import app.lunarchant.server.internal.ApiFailure;
-import app.lunarchant.server.playlist.LibraryRepository.SavedPlaylist;
+import app.lunarchant.server.playlist.PlaylistModels.CreatePlaylist;
 import app.lunarchant.server.playlist.PlaylistModels.FavoriteResult;
 import app.lunarchant.server.playlist.PlaylistModels.FavoriteWrite;
 import app.lunarchant.server.playlist.PlaylistModels.Favorites;
+import app.lunarchant.server.playlist.PlaylistModels.ImportPlaylist;
+import app.lunarchant.server.playlist.PlaylistModels.ImportReceipt;
+import app.lunarchant.server.playlist.PlaylistModels.ImportResult;
 import app.lunarchant.server.playlist.PlaylistModels.Library;
+import app.lunarchant.server.playlist.PlaylistModels.Member;
 import app.lunarchant.server.playlist.PlaylistModels.Origin;
 import app.lunarchant.server.playlist.PlaylistModels.PlatformPlaylist;
 import app.lunarchant.server.playlist.PlaylistModels.Playlist;
 import app.lunarchant.server.playlist.PlaylistModels.PlaylistList;
-import app.lunarchant.server.playlist.PlaylistModels.SnapshotResult;
-import app.lunarchant.server.playlist.PlaylistModels.SnapshotTrackResult;
-import app.lunarchant.server.playlist.PlaylistModels.SnapshotTrackWrite;
-import app.lunarchant.server.playlist.PlaylistModels.SnapshotWrite;
 import app.lunarchant.server.track.Track;
 import app.lunarchant.server.track.TrackRepository;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.TreeMap;
+import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.LongFunction;
 import org.springframework.dao.ConcurrencyFailureException;
@@ -71,159 +66,142 @@ class LibraryService {
   }
 
   Favorites favorites(SessionHeaders headers) {
-    return read(headers, accountId -> new Favorites(repository.favorites(accountId)));
-  }
-
-  Track addLibraryTrack(SessionHeaders headers, String trackId, Track track) {
-    track.requireId(trackId);
-    return write(
+    return read(
         headers,
-        (scope, now) -> {
-          saveLibraryTrack(scope.accountId(), track, now);
-          return track;
-        });
-  }
-
-  SnapshotTrackResult addSnapshotTrack(
-      SessionHeaders headers, String id, String trackId, SnapshotTrackWrite input) {
-    long playlistId = playlistId(id);
-    if (!input.present()) {
-      throw ApiFailure.invalidRequest();
-    }
-    input.track().requireId(trackId);
-    return write(
-        headers,
-        (scope, now) -> {
-          long accountId = scope.accountId();
-          if (!repository.ownsPlaylist(accountId, playlistId)) {
-            throw ApiFailure.notFound();
-          }
-          long storedTrackId = saveLibraryTrack(accountId, input.track(), now);
-          repository.appendLocalMember(accountId, playlistId, storedTrackId);
-          return new SnapshotTrackResult(playlist(accountId, playlistId), true);
+        user -> {
+          var items = repository.favoriteTracks(user);
+          return new Favorites(items.stream().map(Track::id).toList(), items);
         });
   }
 
   FavoriteResult setFavorite(SessionHeaders headers, String trackId, FavoriteWrite input) {
-    Track.requireCanonicalId(trackId);
-    if (input.track() != null) {
-      input.track().requireId(trackId);
-    }
+    input.track().requireId(trackId);
     return write(
         headers,
-        (scope, now) -> {
-          long accountId = scope.accountId();
-          if (input.track() != null) {
-            long storedTrackId = saveLibraryTrack(accountId, input.track(), now);
-            repository.setFavorite(accountId, storedTrackId, input.present());
-          } else {
-            var stored = repository.libraryTrackId(accountId, trackId);
-            if (input.present() && stored.isEmpty()) {
-              throw ApiFailure.notFound();
-            }
-            stored.ifPresent(id -> repository.setFavorite(accountId, id, input.present()));
-          }
+        (user, now) -> {
+          if (input.present())
+            repository.setFavorite(user, saveLibraryTrack(user, input.track(), now), true);
+          else
+            repository
+                .libraryTrackId(user, trackId)
+                .ifPresent(id -> repository.setFavorite(user, id, false));
           return new FavoriteResult(trackId, input.present());
         });
   }
 
-  SnapshotResult saveSnapshot(SessionHeaders headers, SnapshotWrite input) {
-    boolean replaceAll =
-        switch (input.mode()) {
-          case "replaceAll" -> true;
-          case "merge" -> false;
-          default -> throw ApiFailure.invalidRequest();
-        };
-    Set<String> removed =
-        input.removedProviderIds() == null ? Set.of() : new HashSet<>(input.removedProviderIds());
-    Set<String> incoming = new HashSet<>();
-    for (PlatformPlaylist item : input.items()) {
-      String providerId = item.providerPlaylistId();
-      if (!providerId.equals(providerId.strip())
-          || !incoming.add(providerId)
-          || removed.contains(providerId)) {
-        throw ApiFailure.invalidRequest();
-      }
-    }
-    for (String providerId : removed) {
-      if (!providerId.equals(providerId.strip())) {
-        throw ApiFailure.invalidRequest();
-      }
-    }
-    List<String> favoriteIds =
-        input.favoriteTrackIds() == null
-            ? null
-            : input.favoriteTrackIds().stream().distinct().toList();
-    if (favoriteIds != null) {
-      favoriteIds.forEach(Track::requireCanonicalId);
-    }
+  Playlist create(SessionHeaders headers, CreatePlaylist input) {
+    var members =
+        input.tracks().stream().map(track -> new Member(track, null, Origin.LOCAL)).toList();
+    var local = new PlatformPlaylist(null, null, null, null, input.title(), "", null, members);
+    return write(headers, (user, now) -> playlist(user, createCopy(user, local, now, false)));
+  }
 
+  Playlist rename(SessionHeaders headers, String id, String title) {
+    long key = playlistId(id);
     return write(
         headers,
-        (scope, now) -> {
-          long accountId = scope.accountId();
-          Map<String, Long> trackIds = importTracks(scope, input.items(), now);
-          Map<String, SavedPlaylist> existing = repository.snapshotKeys(accountId);
-          long nextOrder =
-              replaceAll
-                  ? 0
-                  : existing.values().stream().mapToLong(SavedPlaylist::sortOrder).max().orElse(-1)
-                      + 1;
-          for (PlatformPlaylist item : input.items()) {
-            SavedPlaylist previous = existing.get(item.providerPlaylistId());
-            long order = replaceAll || previous == null ? nextOrder++ : previous.sortOrder();
-            long id = repository.savePlaylist(accountId, previous, item, order, now);
-            repository.replaceMembers(id, item.members(), trackIds);
-          }
-          existing.forEach(
-              (providerId, item) -> {
-                if (removed.contains(providerId)
-                    || (replaceAll && !incoming.contains(providerId))) {
-                  repository.deletePlaylist(accountId, item.id());
-                }
-              });
-          if (favoriteIds != null) {
-            List<Long> ids =
-                favoriteIds.stream()
-                    .map(
-                        id ->
-                            repository
-                                .libraryTrackId(accountId, id)
-                                .orElseThrow(ApiFailure::notFound))
-                    .toList();
-            repository.replaceFavorites(accountId, ids);
-          }
-          return new SnapshotResult(
-              repository.playlists(accountId, null),
-              now.toInstant(ZoneOffset.UTC),
-              repository.favorites(accountId));
+        (user, now) -> {
+          repository.rename(user, key, title);
+          return playlist(user, key);
         });
   }
 
-  private Map<String, Long> importTracks(
-      Scope scope, List<PlatformPlaylist> playlists, LocalDateTime now) {
-    Map<String, Track> ordered = new LinkedHashMap<>();
-    for (PlatformPlaylist playlist : playlists) {
-      if (!scope.provider().equals(playlist.provider())) {
-        throw ApiFailure.accessDenied();
-      }
-      for (var member : playlist.members()) {
-        Track track = member.track();
-        if (member.origin() != Origin.REMOTE || !track.provider().equals(playlist.provider())) {
-          throw ApiFailure.invalidRequest();
-        }
-        track.requireId(track.id());
-        ordered.put(track.id(), track);
-      }
+  void delete(SessionHeaders headers, String id) {
+    long key = playlistId(id);
+    write(
+        headers,
+        (user, now) -> {
+          requireOwner(user, key);
+          repository.deletePlaylist(user, key);
+          return true;
+        });
+  }
+
+  Playlist append(SessionHeaders headers, String id, Track track) {
+    long key = playlistId(id);
+    return write(
+        headers,
+        (user, now) -> {
+          requireOwner(user, key);
+          repository.appendLocalMember(key, saveLibraryTrack(user, track, now));
+          return playlist(user, key);
+        });
+  }
+
+  Playlist appendBatch(SessionHeaders headers, String id, List<Track> input) {
+    long key = playlistId(id);
+    var members = input.stream().map(track -> new Member(track, null, Origin.LOCAL)).toList();
+    return write(
+        headers,
+        (user, now) -> {
+          requireOwner(user, key);
+          var trackIds = tracks.indexTracks(input, now);
+          repository.appendMembers(key, members, trackIds);
+          repository.indexMembers(user, key, now, false);
+          return playlist(user, key);
+        });
+  }
+
+  Playlist remove(SessionHeaders headers, String id, String memberId) {
+    long key = playlistId(id);
+    return write(
+        headers,
+        (user, now) -> {
+          requireOwner(user, key);
+          repository.removeMember(key, playlistId(memberId));
+          return playlist(user, key);
+        });
+  }
+
+  private void requireOwner(long user, long playlistId) {
+    if (!repository.ownsPlaylist(user, playlistId)) throw ApiFailure.notFound();
+  }
+
+  Optional<ImportResult> receipt(SessionHeaders headers, ImportReceipt input) {
+    return read(headers, user -> findImport(user, input));
+  }
+
+  private Optional<ImportResult> findImport(long user, ImportReceipt input) {
+    if (!input.providerPlaylistId().equals(input.providerPlaylistId().strip()))
+      throw ApiFailure.invalidRequest();
+    guard.requireAuthorization(
+        user, input.provider(), input.accountId(), input.credentialVersion());
+    return repository.receipt(user, input).map(id -> importResult(user, id));
+  }
+
+  private ImportResult importResult(long user, long id) {
+    return new ImportResult(playlist(user, id), repository.favorites(user));
+  }
+
+  ImportResult importPlaylist(SessionHeaders headers, ImportPlaylist input) {
+    var source = input.playlist();
+    for (Member member : source.members()) {
+      if (member.origin() != Origin.REMOTE || !member.track().provider().equals(source.provider()))
+        throw ApiFailure.invalidRequest();
     }
-    // Lock shared track rows in a consistent order across accounts. Library order follows the
-    // provider.
-    Map<String, Long> ids = new HashMap<>();
-    new TreeMap<>(ordered).forEach((id, track) -> ids.put(id, tracks.upsert(track, now)));
-    ordered
-        .keySet()
-        .forEach(id -> repository.saveLibraryTrack(scope.accountId(), ids.get(id), now));
-    return ids;
+    return write(
+        headers,
+        (user, now) -> {
+          var receipt = input.receipt();
+          return findImport(user, receipt)
+              .orElseGet(
+                  () -> {
+                    long key = createCopy(user, source, now, input.includeFavorites());
+                    repository.recordImport(user, receipt, key);
+                    return importResult(user, key);
+                  });
+        });
+  }
+
+  private long createCopy(
+      long user, PlatformPlaylist input, LocalDateTime now, boolean includeFavorites) {
+    long id = repository.savePlaylist(user, input, now);
+    if (!input.members().isEmpty()) {
+      var trackIds = tracks.indexTracks(input.members().stream().map(Member::track).toList(), now);
+      repository.insertMembers(id, input.members(), trackIds);
+      repository.indexMembers(user, id, now, includeFavorites);
+    }
+    return id;
   }
 
   private long saveLibraryTrack(long accountId, Track track, LocalDateTime now) {
@@ -239,28 +217,27 @@ class LibraryService {
   }
 
   private <T> T read(SessionHeaders headers, LongFunction<T> query) {
-    long accountId = guard.requireActiveAccount(headers).accountId();
+    long accountId = guard.requireSiteAccount(headers).accountId();
     T result =
         transactions.execute(
             status -> {
               guard.lockAccountData(accountId, false);
               return query.apply(accountId);
             });
-    guard.requireActiveAccount(headers);
+    guard.requireSiteAccount(headers);
     return Objects.requireNonNull(result);
   }
 
-  private <T> T write(SessionHeaders headers, BiFunction<Scope, LocalDateTime, T> operation) {
+  private <T> T write(SessionHeaders headers, BiFunction<Long, LocalDateTime, T> operation) {
     for (int attempt = 1; ; attempt++) {
       try {
         return Objects.requireNonNull(
             transactions.execute(
                 status -> {
-                  long accountId = guard.lockActiveAccountForWrite(headers).accountId();
-                  String provider = guard.lockAccountData(accountId, true);
+                  long accountId = guard.lockSiteAccountForWrite(headers).accountId();
+                  guard.lockAccountData(accountId, true);
                   return operation.apply(
-                      new Scope(accountId, provider),
-                      LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS));
+                      accountId, LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS));
                 }));
       } catch (ConcurrencyFailureException | DuplicateKeyException failure) {
         if (attempt >= WRITE_ATTEMPTS) {
@@ -280,6 +257,4 @@ class LibraryService {
       throw ApiFailure.invalidRequest();
     }
   }
-
-  private record Scope(long accountId, String provider) {}
 }

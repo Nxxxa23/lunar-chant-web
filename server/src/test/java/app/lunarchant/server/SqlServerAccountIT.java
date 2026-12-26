@@ -7,11 +7,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import app.lunarchant.server.account.SessionView;
 import app.lunarchant.server.track.Track;
 import java.nio.charset.StandardCharsets;
 import java.sql.DriverManager;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.List;
@@ -52,7 +53,9 @@ class SqlServerAccountIT {
   private static final Pattern TEST_URL =
       Pattern.compile(
           "(?i)^jdbc:sqlserver://[^;{}\\s]+;databaseName="
+              + "("
               + DATABASE
+              + ")"
               + "(?:;(?:encrypt|trustServerCertificate|integratedSecurity|authenticationScheme|hostNameInCertificate|loginTimeout)=[^;{}]+)*;?$");
   private static final byte[] PNG =
       Base64.getDecoder()
@@ -91,7 +94,7 @@ class SqlServerAccountIT {
         ORDER BY installed_rank
         """,
                 String.class))
-        .containsExactly("1", "2", "3", "4", "5");
+        .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
   }
 
   @Test
@@ -154,7 +157,8 @@ class SqlServerAccountIT {
     assertThat(save(second, "/me/settings", 0, settings, 409).path("code").asString())
         .isEqualTo("STATE_VERSION_CONFLICT");
 
-    Scope other = confirm(user + "-other", first, UUID.randomUUID());
+    Scope other = confirm(user + "-other", null, UUID.randomUUID());
+    first = new Scope(other.token(), first.id(), first.revision());
     assertThat(call(first, "GET", "/me/settings", null, 409).path("code").asString())
         .isEqualTo("ACCOUNT_CHANGED");
     assertThat(call(other, "GET", "/me/settings", null, 200).path("version").asInt()).isZero();
@@ -164,8 +168,7 @@ class SqlServerAccountIT {
 
   @Test
   @Transactional
-  void remoteSnapshotReplacesLocalAppendAndHistoryCursorUsesSqlServerUuidOrdering()
-      throws Exception {
+  void importCreatesIndependentCopiesAndHistoryCursorUsesSqlServerUuidOrdering() throws Exception {
     String tag = UUID.randomUUID().toString();
     Scope account = confirm("fixture-" + tag, null, UUID.randomUUID());
     Track remote = track(tag + "-remote");
@@ -183,30 +186,48 @@ class SqlServerAccountIT {
             "members",
             List.of(
                 Map.of("track", remote, "providerEntryId", "fixture-file", "origin", "REMOTE")));
-    var snapshot = Map.of("mode", "replaceAll", "items", List.of(playlist));
-    var initial = call(account, "PUT", "/playlists/snapshot", snapshot, 200).path("items").get(0);
+    var binding =
+        new AccountTestClient(mvc, json, "Bearer " + TOKEN)
+            .session(account.token())
+            .accounts()
+            .get(0);
+    var snapshot =
+        Map.of(
+            "playlist",
+            playlist,
+            "requestId",
+            UUID.randomUUID(),
+            "includeFavorites",
+            true,
+            "accountId",
+            binding.id(),
+            "credentialVersion",
+            binding.credentialVersion());
+    var initial = call(account, "POST", "/playlists/import", snapshot, 200).path("playlist");
     String id = initial.path("id").asString();
-    String addPath = "/playlist-snapshots/" + id + "/tracks/" + local.id();
+    String addPath = "/playlists/" + id + "/members";
+    assertThat(call(account, "POST", addPath, Map.of("track", local), 200).path("members").size())
+        .isEqualTo(2);
+    var receipt = new java.util.HashMap<String, Object>(snapshot);
+    receipt.remove("playlist");
+    receipt.put("provider", playlist.get("provider"));
+    receipt.put("providerPlaylistId", playlist.get("providerPlaylistId"));
+    var saved = call(account, "POST", "/playlists/import/receipt", receipt, 200).path("playlist");
+    assertThat(saved.path("id").asString()).isEqualTo(id);
+    assertThat(saved.path("members").size()).isEqualTo(2);
     assertThat(
-            call(account, "PUT", addPath, Map.of("present", true, "track", local), 200)
-                .path("playlist")
-                .path("members")
-                .get(1)
-                .path("origin")
-                .asString())
-        .isEqualTo("LOCAL");
-    assertThat(
-            call(account, "PUT", addPath, Map.of("present", true, "track", local), 200)
+            call(account, "POST", "/playlists/import", snapshot, 200)
                 .path("playlist")
                 .path("members")
                 .size())
         .isEqualTo(2);
+    var secondImport = new java.util.HashMap<String, Object>(snapshot);
+    secondImport.put("requestId", UUID.randomUUID());
     var replacement =
-        call(account, "PUT", "/playlists/snapshot", snapshot, 200).path("items").get(0);
-    assertThat(replacement.path("id").asString()).isEqualTo(id);
+        call(account, "POST", "/playlists/import", secondImport, 200).path("playlist");
+    assertThat(replacement.path("id").asString()).isNotEqualTo(id);
     assertThat(replacement.path("members").size()).isEqualTo(1);
-    assertThat(replacement.path("members").get(0).path("providerEntryId").asString())
-        .isEqualTo("fixture-file");
+    assertThat(replacement.path("title").asString()).isEqualTo("验收歌单（2）");
 
     String tail = tag.substring(tag.length() - 11);
     UUID olderInSql = UUID.fromString("f0000000-0000-4000-8000-0" + tail);
@@ -252,39 +273,195 @@ class SqlServerAccountIT {
     assertThat(summary.path("listenedMs").asInt()).isEqualTo(30_000);
   }
 
-  private Scope confirm(String user, Scope previous, UUID attempt) throws Exception {
-    String token = previous == null ? UUID.randomUUID().toString() : previous.token();
-    var result =
-        call(
-            previous == null ? new Scope(token, null, 0) : previous,
-            "POST",
-            "/session/confirm",
-            Map.of(
-                "attemptId",
-                attempt,
-                "provider",
-                "kugou",
-                "providerUserId",
-                user,
-                "nickname",
-                "验收账号",
-                "vip",
-                false,
-                "credential",
-                "fixture=sql-a11"),
+  @Test
+  @Transactional
+  void tenThousandEntriesKeepPositionsAcrossBatches() throws Exception {
+    var tag = UUID.randomUUID().toString();
+    var owner = confirm("bulk-" + tag, null, UUID.randomUUID());
+    var binding =
+        new AccountTestClient(mvc, json, "Bearer " + TOKEN)
+            .session(owner.token())
+            .accounts()
+            .get(0);
+    var members =
+        java.util.stream.IntStream.range(0, 10000)
+            .mapToObj(i -> Map.of("origin", "REMOTE", "track", track(tag + "-" + i)))
+            .toList();
+    var playlist =
+        Map.of(
+            "title",
+            "大歌单",
+            "description",
+            "",
+            "provider",
+            "kugou",
+            "providerPlaylistId",
+            "bulk",
+            "members",
+            members);
+    var payload =
+        Map.of(
+            "playlist",
+            playlist,
+            "requestId",
+            UUID.randomUUID(),
+            "includeFavorites",
+            true,
+            "accountId",
+            binding.id(),
+            "credentialVersion",
+            binding.credentialVersion());
+    var copy = call(owner, "POST", "/playlists/import", payload, 200);
+    var saved = copy.path("playlist").path("members");
+    assertThat(saved.size()).isEqualTo(10000);
+    assertThat(copy.path("favoriteTrackIds").size()).isEqualTo(10000);
+    for (int i = 0; i < 10000; i++) {
+      assertThat(saved.get(i).path("track").path("providerTrackKey").asString())
+          .isEqualTo(tag + "-" + i);
+    }
+
+    Track opening = track(tag + "-opening");
+    var destination =
+        call(owner, "POST", "/playlists", Map.of("title", "曲目合集", "tracks", List.of(opening)), 201);
+    String path = "/playlists/" + destination.path("id").asString() + "/members";
+    var batch = members.stream().map(member -> member.get("track")).toList();
+    var appended = call(owner, "POST", path, Map.of("tracks", batch), 200).path("members");
+    assertThat(appended.size()).isEqualTo(10001);
+    assertThat(appended.get(0)).isEqualTo(destination.path("members").get(0));
+    for (int i = 0; i < 10000; i++) {
+      assertThat(appended.get(i + 1).path("track")).isEqualTo(saved.get(i).path("track"));
+    }
+  }
+
+  @Test
+  @Transactional
+  void nativeSearchHistoryUsesUnicodeAndLatestOrder() throws Exception {
+    var scope = confirm("search-" + UUID.randomUUID(), null, UUID.randomUUID());
+    String path = "/me/search-history";
+    call(scope, "POST", path, Map.of("q", "Blue"), 200);
+    call(scope, "POST", path, Map.of("q", " 周杰伦 "), 200);
+    var result = call(scope, "POST", path, Map.of("q", "blue"), 200);
+    assertThat(result.path("items")).isEqualTo(json.valueToTree(List.of("blue", "周杰伦")));
+  }
+
+  @Test
+  @Transactional
+  void mixedHistoryKeepsSourceAcrossRebindingAndCountsBeyondTheFirstPage(
+      @Autowired JdbcTemplate jdbc) throws Exception {
+    var tag = UUID.randomUUID().toString();
+    var scope = confirm("history-" + tag, null, UUID.randomUUID());
+    var client = new AccountTestClient(mvc, json, "Bearer " + TOKEN);
+    var initial = client.session(scope.token());
+    var original = initial.accounts().get(0);
+    jdbc.update(
+        "UPDATE lunarchant.music_account SET nickname=? WHERE id=?", "原酷狗身份", original.id());
+    var both =
+        client.read(
+            client.confirm(
+                scope.token(), initial, UUID.randomUUID(), "netease", "other-" + tag, null),
             200);
-    SessionView view = json.treeToValue(result, SessionView.class);
-    return new Scope(token, view.activeAccount().id(), view.revision());
+    var day = LocalDate.now(ZoneOffset.UTC).minusDays(2);
+    var first = day.atTime(15, 59, 59).toInstant(ZoneOffset.UTC).toString();
+    var second = day.atTime(16, 0).toInstant(ZoneOffset.UTC).toString();
+    var song =
+        new Track(
+            "netease:MTIz", "netease", "123", "同一首", List.of("歌手"), null, null, 180000L, Map.of());
+    var other = track(tag);
+    var events = List.of(song, song, other, track(tag + "-short"));
+    int[] listened = {40000, 40000, 35000, 5000};
+    for (int i = 0; i < events.size(); i++) {
+      var key = UUID.randomUUID();
+      String time = i < 2 ? first : second;
+      event(scope, events.get(i), key, time, 0, 0);
+      var saved = event(scope, events.get(i), key, time, 1, listened[i]);
+      assertThat(event(scope, events.get(i), key, time, 1, listened[i])).isEqualTo(saved);
+    }
+    var n = call(scope, "GET", "/history/summary?tz=UTC&provider=netease", null, 200);
+    var k = call(scope, "GET", "/history/summary?tz=UTC&provider=kugou", null, 200);
+    assertThat(n.path("listenedMs").asLong()).isEqualTo(120000);
+    assertThat(n.path("playCount").asLong()).isEqualTo(3);
+    assertThat(n.path("topTracks").get(0).path("playCount").asLong()).isEqualTo(2);
+    assertThat(k.path("topTracks").get(0).path("playCount").asLong()).isEqualTo(1);
+    assertThat(k.path("days")).isEqualTo(n.path("days"));
+    assertThat(n.path("days").get(368).path("count").asInt()).isEqualTo(3);
+    var shanghai = call(scope, "GET", "/history/summary?tz=Asia/Shanghai", null, 200);
+    var counts = new java.util.HashMap<String, Integer>();
+    shanghai
+        .path("days")
+        .forEach(d -> counts.put(d.path("date").asString(), d.path("count").asInt()));
+    assertThat(counts.get(day.toString())).isEqualTo(2);
+    assertThat(counts.get(day.plusDays(1).toString())).isEqualTo(1);
+    var removed =
+        client.read(
+            mvc.perform(
+                client.headers(
+                    org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                        "/internal/v1/session/accounts/" + original.id()),
+                    scope.token(),
+                    both)),
+            200);
+    client.read(
+        client.confirm(scope.token(), removed, UUID.randomUUID(), "kugou", "new-" + tag, null),
+        200);
+    String fresh = AccountTestClient.newToken();
+    var newUser = client.register(fresh, "owner" + tag.substring(0, 8));
+    client.read(
+        client.confirm(fresh, newUser, UUID.randomUUID(), "kugou", "history-" + tag, null), 200);
+    var newOwner = new Scope(fresh, newUser.user().id(), newUser.revision());
+    var snapshot = call(scope, "GET", "/history", null, 200).path("items");
+    assertThat(snapshot.size()).isEqualTo(4);
+    assertThat(snapshot.get(0).path("sourceName").asString()).isEqualTo("原酷狗身份");
+    assertThat(call(newOwner, "GET", "/history", null, 200).path("items").size()).isZero();
+    jdbc.update(
+        """
+    INSERT INTO lunarchant.play_event
+      (account_id,event_id,track_id,played_at,listened_ms,seq,source_account_id, source_provider,source_user_id,source_name,credential_version,threshold_ms,counted)
+    SELECT TOP 501 e.account_id,NEWID(),e.track_id,e.played_at,e.listened_ms,e.seq,e.source_account_id,
+      e.source_provider,e.source_user_id,e.source_name,e.credential_version,e.threshold_ms,e.counted
+    FROM lunarchant.play_event e CROSS JOIN sys.all_objects a WHERE e.account_id=? AND source_provider='netease'
+    """,
+        scope.id());
+    var page = call(scope, "GET", "/history?limit=500", null, 200);
+    var tail =
+        call(
+            scope,
+            "GET",
+            "/history?limit=500&cursor=" + page.path("nextCursor").asString(),
+            null,
+            200);
+    var seen = new java.util.HashSet<String>();
+    for (var result : List.of(page, tail))
+      result.path("items").forEach(item -> seen.add(item.path("eventId").asString()));
+    assertThat(seen).hasSize(505);
+    assertThat(tail.path("nextCursor").isNull()).isTrue();
+    var all = call(scope, "GET", "/history/summary?tz=UTC", null, 200);
+    assertThat(all.path("days").get(368).path("count").asInt()).isEqualTo(504);
+    assertThat(all.path("playCount").asLong()).isEqualTo(504);
+  }
+
+  private Scope confirm(String user, Scope previous, UUID attempt) throws Exception {
+    String token = previous == null ? AccountTestClient.newToken() : previous.token();
+    var view =
+        new AccountTestClient(mvc, json, "Bearer " + TOKEN).fixture(token, "kugou", user, attempt);
+    return new Scope(token, view.user().id(), view.revision());
   }
 
   private JsonNode event(Scope scope, Track track, UUID id, String time, int seq, int duration)
       throws Exception {
-    return call(
-        scope,
-        "PUT",
-        "/history/events/" + id,
-        Map.of("track", track, "playedAt", time, "seq", seq, "listenedMs", duration),
-        200);
+    var payload =
+        new java.util.HashMap<String, Object>(
+            Map.of("track", track, "playedAt", time, "seq", seq, "listenedMs", duration));
+    if (seq == 0) {
+      var binding =
+          new AccountTestClient(mvc, json, "Bearer " + TOKEN)
+              .session(scope.token()).accounts().stream()
+                  .filter(a -> a.provider().equals(track.provider()))
+                  .findFirst()
+                  .orElseThrow();
+      payload.put("accountId", binding.id());
+      payload.put("credentialVersion", binding.credentialVersion());
+    }
+    return call(scope, "PUT", "/history/events/" + id, payload, 200);
   }
 
   private JsonNode save(Scope scope, String resource, long version, Object data, int status)

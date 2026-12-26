@@ -7,6 +7,7 @@ import { accountGeneration, accountStore, getAccountContext } from '@/features/a
 import type { SettingsData } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
 import { defaultCloudSettings, settingsForDisplay, themePresets } from '@/shared/lib/settingsState'
+import { allowedQuality, type MembershipTier, type PlaybackQuality, type QualityProvider } from '@/shared/lib/playbackQuality'
 import type { AppThemeMode } from '@/shared/types'
 
 export type {
@@ -48,7 +49,20 @@ function setPlayer<K extends keyof SettingsData['player']>(key: K, value: Settin
 }
 
 const actions = {
+  setPlaybackQuality(provider: QualityProvider, quality: PlaybackQuality | undefined) {
+    changeSettings((current) => ({ ...current, playbackQuality: { ...current.playbackQuality, [provider]: quality } }))
+  },
+  reconcilePlaybackQuality(provider: QualityProvider, tier: MembershipTier) {
+    const selected = useSettingsStore.getState().playbackQuality?.[provider]
+    if (!selected || allowedQuality(provider, selected, tier) === selected) return
+    changeSettings((current) => {
+      const quality = current.playbackQuality?.[provider]
+      if (!quality) return current
+      return { ...current, playbackQuality: { ...current.playbackQuality, [provider]: allowedQuality(provider, quality, tier) } }
+    })
+  },
   setThemeMode(themeMode: AppThemeMode) {
+    if (useSettingsStore.getState().appearance.themeMode === themeMode) return
     changeSettings((current) => ({ ...current, appearance: { ...current.appearance, themeMode, ...themePresets[themeMode] } }))
   },
   setTextColor: (color: string) => setAppearance('textColor', color),

@@ -7,6 +7,7 @@ import type {
   MusicProvider,
   PlatformAuthResult,
   PlatformAuthState,
+  QqAuthChannel,
   SessionView,
 } from "@/shared/contracts";
 import {
@@ -24,11 +25,14 @@ const SMS_INTERVAL_MS = 10_000;
 export type LoginAttempt = {
   provider: MusicProvider;
   flow: AuthFlow;
+  channel?: QqAuthChannel;
+  controller?: AbortController;
+  cancelUpstream?: () => void;
   expires: number;
   queue: Promise<void>;
   state?: PlatformAuthState;
   confirmation?: NonNullable<PlatformAuthResult["confirmed"]>;
-  initialToken?: string;
+  targetAccountId?: string;
   token?: string;
   originalSession?: SessionView;
   confirmedSession?: SessionView;
@@ -39,6 +43,7 @@ type BrowserState = {
   current?: LoginAttempt;
   queue: Promise<void>;
   pending: number;
+  signedIn?: boolean;
 };
 const globals = globalThis as typeof globalThis & {
   lunarchantPrelogin?: Map<string, BrowserState>;
@@ -96,11 +101,35 @@ export function beginAttempt(
   request: Request,
   provider: MusicProvider,
   flow: AuthFlow,
+  channel?: QqAuthChannel,
 ) {
   const id = browserId(request) ?? newToken();
+  const browser = loadBrowser(id);
+  const attempt: LoginAttempt = {
+    provider,
+    flow,
+    channel,
+    controller: channel ? new AbortController() : undefined,
+    queue: Promise.resolve(),
+    expires: Date.now() + REPLAY_WINDOW_MS,
+    nextPollAt: 0,
+  };
+  clearCurrentAttempt(browser);
+  browser.current = attempt;
+  return { id, browser, attempt };
+}
+
+export function clearCurrentAttempt(browser: BrowserState): void {
+  const current = browser.current;
+  browser.current = undefined;
+  current?.controller?.abort();
+  current?.cancelUpstream?.();
+}
+
+function loadBrowser(id: string): BrowserState {
   for (const [key, browser] of browsers) {
     if (
-      !browser.pending &&
+      key !== id && !browser.pending &&
       (!browser.current ||
         browser.current.expires + REPLAY_WINDOW_MS <= Date.now())
     ) {
@@ -119,15 +148,7 @@ export function beginAttempt(
     browser = { queue: Promise.resolve(), pending: 0 };
     browsers.set(id, browser);
   }
-  const attempt: LoginAttempt = {
-    provider,
-    flow,
-    queue: Promise.resolve(),
-    expires: Date.now() + REPLAY_WINDOW_MS,
-    nextPollAt: 0,
-  };
-  browser.current = attempt;
-  return { id, browser, attempt };
+  return browser;
 }
 
 export function findAttempt(request: Request, id: string) {
@@ -192,17 +213,22 @@ export function serializeMutation<T>(
 
 export function changeBrowserSession<T>(
   request: Request,
-  run: () => Promise<T>,
+  run: (browser?: BrowserState) => Promise<T>,
+  create = false,
 ): Promise<T> {
   const id = browserId(request);
-  const browser = id && browsers.get(id);
+  const browser = id ? (create ? loadBrowser(id) : browsers.get(id)) : undefined;
   if (!browser) return run();
 
-  return serializeMutation(browser, async () => {
-    const result = await run();
-    browser.current = undefined;
+  const task = serializeMutation(browser, async () => {
+    const result = await run(browser);
+    clearCurrentAttempt(browser);
     return result;
   });
+  if (create) void task.finally(() => {
+    if (!browser.pending) browser.signedIn = false;
+  }).catch(() => undefined);
+  return task;
 }
 
 export function publicAttempt(

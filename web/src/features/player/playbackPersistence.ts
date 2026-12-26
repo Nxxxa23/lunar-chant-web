@@ -1,50 +1,67 @@
-import { ApiError, requestJson } from '@/shared/api/browser'
-import type { AccountContext, PlaybackStateData, Versioned } from '@/shared/contracts'
+import { notify } from '@/shared/api/notice'
+import { writeDevicePlayback } from '@/shared/lib/deviceState'
+import type { AccountContext, AccountSummary, PlaybackStateData, SessionView } from '@/shared/contracts'
 
-type Scope = { account: AccountContext; version: number; tail: Promise<void> }
+export type PlaybackSaveResult = 'saved' | 'skipped' | 'failed'
+type User = NonNullable<SessionView['user']>
+type Scope = {
+  account: AccountContext
+  user: User
+  bindings: AccountSummary[]
+  qqAuthorizationAvailable: boolean
+  manageAccounts: () => void
+  version: number | null
+  tail: Promise<void>
+  failed: boolean
+  dirty: boolean
+}
 let scope: Scope | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 
-export function setPlaybackAccount(account: AccountContext | null, version = 0) {
+export function setPlaybackAccount(user: User | null, revision: number, bindings: AccountSummary[], manageAccounts: () => void) {
   clearTimeout(timer)
   timer = undefined
-  scope = account ? { account, version, tail: Promise.resolve() } : null
+  scope = user ? {
+    user, account: { accountId: user.id, revision }, bindings, manageAccounts, qqAuthorizationAvailable: false,
+    version: null, tail: Promise.resolve(), failed: false, dirty: false,
+  } : null
 }
 
 export function getPlaybackScope() {
   return scope
 }
 
-export function persistPlayback(read: () => PlaybackStateData, delay = 0, keepalive = false): Promise<void> {
-  if (delay && timer) return Promise.resolve()
+export function persistPlayback(read: () => PlaybackStateData, delay = 0, flush = false): Promise<PlaybackSaveResult> {
+  const target = scope
+  if (!target) return Promise.resolve('skipped')
+  if (!flush) target.dirty = true
+  if (delay && timer) return Promise.resolve('skipped')
   clearTimeout(timer)
   timer = undefined
-  const target = scope
-  if (!target) return Promise.resolve()
 
   function scheduleWrite() {
-    if (!target || scope !== target) return Promise.resolve()
-    target.tail = target.tail.then(async () => {
-      if (scope !== target) return
-      const data = read()
-      const options = { account: target.account, keepalive }
-      const write = () => requestJson<Versioned<PlaybackStateData>>('/me/playback-state', {
-        ...options, method: 'PUT', json: { version: target.version, data },
-      })
+    if (!target || scope !== target) return Promise.resolve<PlaybackSaveResult>('skipped')
+    const pending = target.tail.then(async (): Promise<PlaybackSaveResult> => {
+      if (scope !== target || !target.dirty || target.version === null) return 'skipped'
+      target.dirty = false
       try {
-        target.version = (await write()).version
-      } catch (error) {
-        if (scope !== target || !(error instanceof ApiError) || error.code !== 'STATE_VERSION_CONFLICT') return
-        const remote = await requestJson<Versioned<PlaybackStateData>>('/me/playback-state', options)
-        if (scope !== target) return
-        target.version = remote.version
-        if (JSON.stringify(data) === JSON.stringify(read())) target.version = (await write()).version
+        target.version = await writeDevicePlayback(target.user, target.version, read())
+        target.failed = false
+        return 'saved'
+      } catch {
+        target.dirty = true
+        if (scope === target && !target.failed) {
+          notify({ tone: 'warning', message: '本机播放状态未保存，请检查浏览器存储或刷新后重试。' })
+        }
+        target.failed = true
+        return 'failed'
       }
-    }).catch(() => undefined)
-    return target.tail
+    })
+    target.tail = pending.then(() => undefined)
+    return pending
   }
 
   if (!delay) return scheduleWrite()
   timer = setTimeout(() => { timer = undefined; void scheduleWrite() }, delay)
-  return Promise.resolve()
+  return Promise.resolve('skipped')
 }

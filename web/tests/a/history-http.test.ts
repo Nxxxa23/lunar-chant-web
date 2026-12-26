@@ -3,6 +3,8 @@ import Module, { createRequire } from "node:module";
 import { test, type TestContext } from "node:test";
 import type { AccountSummary, HistoryEvent, Track } from "@/shared/contracts";
 
+import { createMediaTicket } from "@/server/music/media";
+
 const testRequire = createRequire(__filename);
 const marker = testRequire.resolve("server-only");
 testRequire.cache[marker] ??= Object.assign(new Module(marker), {
@@ -32,6 +34,8 @@ const account: AccountSummary = {
   nickname: "测试账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
 const track: Track = {
   id: "netease:MTIz",
@@ -44,7 +48,32 @@ const track: Track = {
   durationMs: 120_000,
   providerData: {},
 };
+process.env.APP_INTERNAL_TOKEN = "a08-test-token";
+function mediaUrl(
+  trackId = track.id,
+  sessionToken = "history-fixture",
+  credentialVersion = "1",
+) {
+  return createMediaTicket(
+    {
+      sessionToken,
+      accountId: "1",
+      revision: 3,
+      session: { accounts: [{ ...account, credentialVersion }] },
+    },
+    trackId,
+    "netease",
+    {
+      url: "https://m8.music.126.net/sample.mp3",
+      headers: {},
+      expiresAt: new Date(Date.now() + 120000).toISOString(),
+      durationMs: 120000,
+    },
+  ).mediaUrl;
+}
+
 const input: HistoryEvent = {
+  mediaUrl: mediaUrl(),
   track,
   playedAt: "2026-12-21T08:00:00.000Z",
   listenedMs: 0,
@@ -53,7 +82,6 @@ const input: HistoryEvent = {
 
 process.env.APP_PUBLIC_ORIGIN = site;
 process.env.APP_INTERNAL_BASE_URL = backend;
-process.env.APP_INTERNAL_TOKEN = "a08-test-token";
 
 function request(
   path: string,
@@ -71,7 +99,7 @@ function request(
 ) {
   const headers = new Headers({
     "X-Request-Id": requestId,
-    "X-Account-Id": account.id,
+    "X-Account-Id": "1",
     "X-Session-Revision": revision,
   });
   if (!guest) headers.set("Cookie", "lunarchant_session=history-fixture");
@@ -89,6 +117,7 @@ function request(
 function useBackend(
   t: TestContext,
   respond: (url: URL, init: RequestInit) => Response,
+  accounts = [account],
 ) {
   const calls: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
@@ -101,12 +130,18 @@ function useBackend(
     assert.equal(headers.get("Cookie"), null);
     if (url.pathname === "/internal/v1/session") {
       return Response.json({
-        activeAccount: account,
-        accounts: [account],
+        user: {
+          id: "1",
+          username: "fixture_user",
+          storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+        },
+        bindingRevision: 1,
+
+        accounts,
         revision: 3,
       });
     }
-    assert.equal(headers.get("X-Account-Id"), account.id);
+    assert.equal(headers.get("X-Account-Id"), "1");
     assert.equal(headers.get("X-Session-Revision"), "3");
     calls.push(init.method + " " + url.pathname + url.search);
     return respond(url, init);
@@ -123,7 +158,14 @@ async function expectPrivate(response: Response, status: number) {
 
 test("A08 public routes forward scoped cursor, IANA zone and playback event DTOs", async (t) => {
   const page = {
-    items: [{ track, playedAt: input.playedAt }],
+    items: [
+      {
+        eventId,
+        track,
+        playedAt: input.playedAt,
+        sourceName: account.nickname,
+      },
+    ],
     nextCursor: null,
   };
   const summary = { listenedMs: 30_000, playCount: 1, topTracks: [], days: [] };
@@ -135,7 +177,14 @@ test("A08 public routes forward scoped cursor, IANA zone and playback event DTOs
       return Response.json(summary);
     }
     assert.equal(init.method, "PUT");
-    assert.deepEqual(JSON.parse(String(init.body)), input);
+    assert.deepEqual(JSON.parse(String(init.body)), {
+      track,
+      playedAt: input.playedAt,
+      listenedMs: 0,
+      seq: 0,
+      accountId: account.id,
+      credentialVersion: account.credentialVersion,
+    });
     return Response.json(event);
   });
 
@@ -167,7 +216,7 @@ test("A08 public routes forward scoped cursor, IANA zone and playback event DTOs
   assert.deepEqual(calls, [
     "GET /internal/v1/history",
     "GET /internal/v1/history?cursor=test-cursor&limit=100",
-    "GET /internal/v1/history/summary?tz=Etc%2FGMT%2B5",
+    "GET /internal/v1/history/summary?tz=Etc%2FGMT%2B5&provider=netease",
     `PUT /internal/v1${eventPath}`,
   ]);
 });
@@ -180,6 +229,7 @@ test("A08 validates writes and queries and preserves stale-account errors from e
   };
   const calls = useBackend(t, () => Response.json(conflict, { status: 409 }));
   for (const body of [
+    { ...input, mediaUrl: undefined },
     { ...input, listenedMs: 1 },
     { ...input, seq: 0.5 },
     { ...input, seq: 2_147_483_648 },
@@ -231,4 +281,88 @@ test("A08 validates writes and queries and preserves stale-account errors from e
   );
   assert.deepEqual(await expectPrivate(changedDuringWrite, 409), conflict);
   assert.deepEqual(calls, [`PUT /internal/v1${eventPath}`]);
+});
+
+test("start events verify the ticket, exact track, session and current credential version", async (t) => {
+  const calls = useBackend(t, () => assert.fail("invalid event reached Java"));
+  for (const [ticket, status] of [
+    [mediaUrl("netease:NDI"), 400],
+    [mediaUrl(track.id, "different-session"), 409],
+    [mediaUrl(track.id, "history-fixture", "2"), 409],
+    ["/api/v1/media/audio/expired", 410],
+    ["https://elsewhere.test" + mediaUrl(), 400],
+  ] as const)
+    await expectPrivate(
+      await putEvent(
+        request(eventPath, { body: { ...input, mediaUrl: ticket } }),
+        context,
+      ),
+      status,
+    );
+  assert.deepEqual(calls, []);
+});
+
+test("unbound history reads and existing progress updates do not copy a claimed identity or ticket", async (t) => {
+  const calls = useBackend(
+    t,
+    (url, init) => {
+      if (url.pathname.endsWith("/summary"))
+        return Response.json({
+          listenedMs: 3000,
+          playCount: 0,
+          topTracks: [],
+          days: [],
+        });
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        track,
+        playedAt: input.playedAt,
+        seq: 1,
+        listenedMs: 3000,
+      });
+      return Response.json({
+        eventId,
+        seq: 1,
+        listenedMs: 3000,
+        counted: false,
+      });
+    },
+    [],
+  );
+  const body = {
+    ...input,
+    seq: 1,
+    listenedMs: 3000,
+    accountId: "fake",
+    credentialVersion: "400",
+    mediaUrl: "invalid",
+  };
+  await expectPrivate(
+    await putEvent(request(eventPath, { body }), context),
+    200,
+  );
+  await expectPrivate(
+    await putEvent(request(eventPath, { body: input }), context),
+    409,
+  );
+  await expectPrivate(
+    await getSummary(
+      request("/history/summary?tz=Asia/Shanghai&provider=kugou"),
+    ),
+    200,
+  );
+  await expectPrivate(
+    await getSummary(request("/history/summary?tz=UTC&provider=qq")),
+    200,
+  );
+  for (const value of ["unknown", "", "kugou&provider=netease"]) {
+    await expectPrivate(
+      await getSummary(request("/history/summary?tz=UTC&provider=" + value)),
+      400,
+    );
+  }
+  assert.deepEqual(calls, [
+    "PUT /internal/v1" + eventPath,
+    "GET /internal/v1/history/summary?tz=Asia%2FShanghai&provider=kugou",
+    "GET /internal/v1/history/summary?tz=UTC&provider=qq",
+  ]);
 });

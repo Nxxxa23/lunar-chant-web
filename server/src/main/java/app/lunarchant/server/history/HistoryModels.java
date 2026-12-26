@@ -18,11 +18,13 @@ final class HistoryModels {
       @NotNull @Valid Track track,
       @NotNull String playedAt,
       @NotNull @PositiveOrZero @Max(9007199254740991L) Long listenedMs,
-      @NotNull @PositiveOrZero Integer seq) {}
+      @NotNull @PositiveOrZero Integer seq,
+      String accountId,
+      String credentialVersion) {}
 
   record SavedEvent(UUID eventId, long listenedMs, boolean counted, int seq) {}
 
-  record Item(Track track, Instant playedAt) {}
+  record Item(UUID eventId, Track track, Instant playedAt, String sourceName) {}
 
   record Page(List<Item> items, String nextCursor) {}
 

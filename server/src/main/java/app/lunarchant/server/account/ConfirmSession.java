@@ -4,6 +4,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.time.Instant;
 import java.util.UUID;
 
 record ConfirmSession(
@@ -13,7 +14,10 @@ record ConfirmSession(
     @NotNull @Size(max = 255) String nickname,
     @Size(max = 2048) String avatarUrl,
     @NotNull Boolean vip,
-    @NotBlank String credential) {
+    @NotBlank String credential,
+    String targetAccountId,
+    @NotNull Long expectedBindingRevision,
+    @NotNull Instant attemptExpiresAt) {
 
   @Override
   public String toString() {

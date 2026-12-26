@@ -1,6 +1,6 @@
 import 'server-only'
 
-export { startAuth, pollAuth, submitChallenge, verifyAuth } from './auth'
+export { startAuth, pollAuth, submitChallenge, verifyAuth, cancelAuth } from './auth'
 export { PlatformError } from './request'
 export { recommendations, search, lyrics, resolveSource } from './catalog'
-export { readPlaylists, createPlaylist, deletePlaylist, setMembership, setFavorite, readFavorites } from './playlists'
+export { readRemoteLists, readRemotePlaylist } from './playlists'

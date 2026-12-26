@@ -1,8 +1,9 @@
-import { playlistHandlers } from "@/server/account/remote-playlists";
+import { putFavorite } from "@/server/account/library";
 
 export async function PUT(
   request: Request,
   { params }: { params: Promise<{ trackId: string }> },
 ) {
-  return playlistHandlers.favorite(request, (await params).trackId);
+  const { trackId } = await params;
+  return putFavorite(request, trackId);
 }

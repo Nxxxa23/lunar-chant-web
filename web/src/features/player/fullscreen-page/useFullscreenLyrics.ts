@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type WheelEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { AccountContext } from '@/shared/contracts'
 import type { TimedLyricLine, Track } from '@/shared/types'
 import { loadTrackLyricsForSession } from '../playerLyricsApi'
+import { useAccountState } from '@/features/auth/useAccountState'
 import { usePlayerStore } from '../playerStore'
+import { getErrorMessage } from '@/shared/lib/error'
 
 const USER_SCROLL_RESUME_DELAY = 3000
 const LYRIC_EDGE_PADDING = 80
@@ -35,10 +37,14 @@ export function useFullscreenLyrics({
   const resumeAutoScrollTimer = useRef<number | null>(null)
   const lyricViewportRef = useRef<HTMLElement | null>(null)
   const lyricLineElementsRef = useRef<Array<HTMLDivElement | null>>([])
-  const [loaded, setLoaded] = useState<{ key: string; lyrics: TimedLyricLine[] } | null>(null)
-  const key = currentSession && track ? currentSession.accountId + ':' + currentSession.revision + ':' + track.id : null
+  const [loaded, setLoaded] = useState<{ key: string; lyrics: TimedLyricLine[]; error?: string } | null>(null)
+  const [retry, setRetry] = useState(0)
+  const binding = useAccountState().session.accounts.find((item) => item.provider === track?.source)
+  const key = currentSession && track && binding?.authorizationStatus === 'AUTHORIZED'
+    ? [currentSession.accountId, currentSession.revision, binding.id, binding.credentialVersion, track.id].join(':') : null
   const isLoadingLyrics = Boolean(key && loaded?.key !== key)
   const lyrics = useMemo(() => loaded && loaded.key === key ? loaded.lyrics : [], [loaded, key])
+  const lyricsError = loaded?.key === key ? loaded.error : undefined
   const [manualScrollOffset, setManualScrollOffset] = useState(0)
   const [isUserScrollingLyrics, setIsUserScrollingLyrics] = useState(false)
   const [lyricViewportHeight, setLyricViewportHeight] = useState(0)
@@ -48,16 +54,19 @@ export function useFullscreenLyrics({
   useEffect(() => {
     if (!key) return
     const controller = new AbortController()
-    void loadTrackLyricsForSession(track, currentSession, controller.signal).catch(() => []).then((nextLyrics) => {
+    void loadTrackLyricsForSession(track, currentSession, controller.signal).then(
+      (lyrics) => ({ lyrics }),
+      (error: unknown) => ({ lyrics: [], error: getErrorMessage(error, '歌词加载失败，请重试。', '加载歌词') }),
+    ).then((result) => {
       if (!controller.signal.aborted) {
         if (resumeAutoScrollTimer.current) window.clearTimeout(resumeAutoScrollTimer.current)
-        setLoaded({ key, lyrics: nextLyrics })
+        setLoaded({ key, ...result })
         setManualScrollOffset(0)
         setIsUserScrollingLyrics(false)
       }
     })
     return () => controller.abort()
-  }, [currentSession, track, key])
+  }, [currentSession, track, key, retry])
 
   useEffect(() => {
     return () => {
@@ -103,8 +112,8 @@ export function useFullscreenLyrics({
   }, [audioElement])
 
   const displayedLyrics = useMemo(
-    () => (lyrics.length > 0 ? lyrics : createFallbackLyrics(track?.title, isLoadingLyrics)),
-    [track?.title, isLoadingLyrics, lyrics],
+    () => (lyrics.length > 0 ? lyrics : createFallbackLyrics(track?.title, isLoadingLyrics, lyricsError)),
+    [track?.title, isLoadingLyrics, lyrics, lyricsError],
   )
 
   useLayoutEffect(() => {
@@ -196,12 +205,12 @@ export function useFullscreenLyrics({
   )
   const previewLyric = displayedLyrics[previewLyricIndex]
 
-  function handleLyricWheel(event: WheelEvent<HTMLElement>) {
-    event.preventDefault()
+  function scrollLyrics(deltaY: number) {
+    if (!lyrics.length || !deltaY) return
     pauseLyricAutoScroll()
     setManualScrollOffset((offset) =>
       clamp(
-        offset - event.deltaY,
+        offset - deltaY,
         getMinManualOffset(lyricLineOffsets, safeActiveIndex),
         getMaxManualOffset(lyricLineOffsets, safeActiveIndex),
       ),
@@ -238,12 +247,17 @@ export function useFullscreenLyrics({
     currentTime: lyricRenderTime || currentTime,
     displayedLyrics,
     handleJumpToPreviewLyric,
-    handleLyricWheel,
+    scrollLyrics,
     isUserScrollingLyrics,
     lyricGuideCenterY,
     lyricLineElementsRef: lyricLineElementsRef as MutableRefObject<Array<HTMLDivElement | null>>,
     lyricTranslateY,
     lyrics,
+    lyricsError,
+    retryLyrics() {
+      setLoaded(null)
+      setRetry((value) => value + 1)
+    },
     previewLyric,
     previewLyricIndex,
     viewportRef: lyricViewportRef,
@@ -254,7 +268,7 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
-function createFallbackLyrics(title?: string, isLoadingLyrics = false): TimedLyricLine[] {
+function createFallbackLyrics(title?: string, isLoadingLyrics = false, error?: string): TimedLyricLine[] {
   if (isLoadingLyrics) {
     return [
       { time: 0, text: '正在加载歌词...' },
@@ -264,8 +278,7 @@ function createFallbackLyrics(title?: string, isLoadingLyrics = false): TimedLyr
 
   return [
     { time: 0, text: title ? `正在播放：${title}` : '暂未选择歌曲' },
-    { time: 8, text: '当 LunarChant 获取到 LRC 歌词后，这里会显示对应内容。' },
-    { time: 16, text: '滚动歌词区域可以预览某一句，再点击按钮跳转过去。' },
+    ...(title ? [{ time: 8, text: error ?? '音乐平台暂无这首歌的歌词。' }] : []),
   ]
 }
 

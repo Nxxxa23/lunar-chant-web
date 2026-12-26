@@ -9,10 +9,10 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -37,15 +37,10 @@ class AccountSessionController {
     return sessions.session(headers.getFirst(SessionHeaders.TOKEN));
   }
 
-  @PutMapping("/active-account")
-  SessionView switchAccount(
-      @RequestHeader HttpHeaders headers, @Valid @RequestBody SwitchAccount input) {
-    return sessions.switchAccount(SessionHeaders.from(headers), input.accountId());
-  }
-
   @DeleteMapping("/accounts/{id}")
   SessionView removeAccount(@RequestHeader HttpHeaders headers, @PathVariable String id) {
-    return sessions.removeAccount(SessionHeaders.from(headers), id);
+    return sessions.removeAccount(
+        SessionHeaders.from(headers), id, headers.getFirst("X-Binding-Revision"));
   }
 
   @DeleteMapping
@@ -54,10 +49,22 @@ class AccountSessionController {
     sessions.logout(SessionHeaders.from(headers));
   }
 
-  @GetMapping("/active-credential")
-  ActiveCredential activeCredential(@RequestHeader HttpHeaders headers) {
-    return sessions.activeCredential(SessionHeaders.from(headers));
+  @GetMapping("/credential")
+  ActiveCredential credential(@RequestHeader HttpHeaders headers, @RequestParam String provider) {
+    return sessions.credential(
+        SessionHeaders.from(headers),
+        provider,
+        headers.getFirst("X-Platform-Account-Id"),
+        headers.getFirst("X-Credential-Version"));
   }
 
-  record SwitchAccount(@NotBlank String accountId) {}
+  @PostMapping("/credential/expire")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  void expireCredential(
+      @RequestHeader HttpHeaders headers, @Valid @RequestBody ExpireCredential input) {
+    sessions.expireCredential(
+        SessionHeaders.from(headers), input.accountId(), input.credentialVersion());
+  }
+
+  record ExpireCredential(@NotBlank String accountId, @NotBlank String credentialVersion) {}
 }

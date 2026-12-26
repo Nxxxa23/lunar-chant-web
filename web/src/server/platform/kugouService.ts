@@ -1,4 +1,9 @@
-import { platformFetch } from './request'
+import type { RemoteList } from '@/shared/contracts'
+import { PlatformError, platformFetch, rejectedPlatformCredential, isRejectedPlatformCredential, reportPlatformFailure } from './request'
+import { explicitPlaybackRestriction, sourceUnavailable } from './playbackErrors'
+import { kugouFailure } from './kugouErrors'
+import { getQualityOption, qualityCandidates, type MusicMembership, type PlaybackQuality } from '@/shared/lib/playbackQuality'
+import { membershipFromPlaybackMessage } from '@/shared/lib/trackContract'
 import crypto from 'node:crypto'
 import zlib from 'node:zlib'
 import type {
@@ -6,14 +11,11 @@ import type {
   KugouCaptchaResult,
   KugouCodeLoginResult,
   KugouRankCard,
-  KugouRemotePlaylist,
   KugouRemotePlaylistTrack,
   KugouSearchTrack,
   KugouVerifyInfoResult,
   KugouVerifyUserParams,
   KugouVerifyUserResult,
-  RemotePlaylistMutationResult,
-  RemoteFavoriteSnapshot,
   TimedLyricLine,
   Track,
 } from '@/shared/types'
@@ -30,7 +32,6 @@ const LITE_T2_AES_IV = '17a20ae7adae7020'
 const LITE_T1_AES_KEY = '5e4ef500e9597fe004bd09a46d8add98'
 const LITE_T1_AES_IV = '04bd09a46d8add98'
 const KUGOU_PLAYLIST_TRACK_PAGE_SIZE = 500
-const KUGOU_PLAYLIST_TRACK_MAX_PAGES = 50
 const KUGOU_USER_PLAYLIST_TYPES = [0, 1, 2]
 const LITE_PLAY_PAGE_ID = 967177915
 const LITE_PLAY_PPAGE_ID = '356753938,823673182,967485191'
@@ -55,6 +56,7 @@ const VERIFY_SIMULATE_RSA_KEY = [
 const VERIFY_SIMULATE_AES_IV = 'kugousecurity123'
 
 interface KugouResponse {
+  httpStatus?: number
   status: number
   body: Record<string, unknown>
   cookies: string[]
@@ -86,7 +88,7 @@ export async function sendKugouCaptcha(mobile: string): Promise<KugouCaptchaResu
   assertMobile(mobile)
 
   const response = await kugouRequest({
-    baseURL: 'http://login.user.kugou.com',
+    baseURL: 'https://loginservice.kugou.com',
     url: '/v7/send_mobile_code',
     method: 'POST',
     data: {
@@ -99,7 +101,8 @@ export async function sendKugouCaptcha(mobile: string): Promise<KugouCaptchaResu
     allowStatusError: true,
   })
 
-  const errorCode = pickNumber(response.body, ['error_code'])
+  const details = kugouDetails('kugou-sms-send', response.body, response.httpStatus)
+  const errorCode = details.upstreamCode
 
   if (errorCode === 20028 && response.headers?.ssaCode) {
     const simulate = await generateSidEdt({
@@ -119,8 +122,8 @@ export async function sendKugouCaptcha(mobile: string): Promise<KugouCaptchaResu
     }
   }
 
-  if (response.status !== 200) {
-    throw new Error(pickMessage(response.body) ?? '酷狗验证码接口请求失败')
+  if (response.status !== 200 || details.upstreamState === 0) {
+    throw kugouFailure(details)
   }
 
   return {
@@ -209,6 +212,10 @@ export async function verifyKugouUserInfo(params: KugouVerifyUserParams): Promis
     cookie: withDeviceCookie(),
   })
 
+  if (pickNumber(response.body, ['status']) === 0) {
+    throw new PlatformError(400, 'CHALLENGE_REJECTED', '酷狗拒绝了这次滑块验证，请重新打开滑块。', kugouDetails('kugou-challenge-submit', response.body, response.httpStatus))
+  }
+
   return {
     ok: response.status === 200,
     message: pickMessage(response.body) ?? '安全验证已通过，可以重新发送短信验证码。',
@@ -256,7 +263,7 @@ export async function loginKugouByCode(mobile: string, code: string): Promise<Ku
   const status = pickNumber(response.body, ['status'])
 
   if (status !== 1) {
-    throw new Error(pickMessage(response.body) ?? '验证码登录失败，请稍后重试')
+    throw kugouFailure(kugouDetails('kugou-sms-login', response.body, response.httpStatus))
   }
 
   const dataBody = pickObject(response.body, ['data']) ?? {}
@@ -267,7 +274,7 @@ export async function loginKugouByCode(mobile: string, code: string): Promise<Ku
   const userId = String(pickString(mergedData, ['userid']) ?? pickNumber(mergedData, ['userid']) ?? '')
 
   if (!token || !userId) {
-    throw new Error('酷狗没有返回有效 token，请重新登录')
+    throw new PlatformError(502, 'PLATFORM_IDENTITY_UNAVAILABLE', '酷狗没有返回完整的账号授权信息，请重新授权。', kugouDetails('kugou-sms-login', response.body, response.httpStatus))
   }
 
   const cookie = buildCookie(response.cookies, {
@@ -391,13 +398,7 @@ function normalizeKugouAvatarUrl(value: string | null) {
 }
 
 // searchKugouTracks 调用酷狗单曲搜索接口，并把结果归一化成 renderer 好用的轻量歌曲模型。
-export async function searchKugouTracks(keyword: string, cookieText: string, page = 1, limit = 20): Promise<KugouSearchTrack[]> {
-  const normalizedKeyword = keyword.trim()
-
-  if (!normalizedKeyword) {
-    return []
-  }
-
+export async function searchKugouTracks(normalizedKeyword: string, cookieText: string, page: number, limit: number) {
   const response = await kugouRequest({
     baseURL: 'https://gateway.kugou.com',
     url: '/v3/search/song',
@@ -417,12 +418,22 @@ export async function searchKugouTracks(keyword: string, cookieText: string, pag
     },
   })
 
-  return extractSearchItems(response.body).map(normalizeSearchTrack).filter((track): track is KugouSearchTrack => Boolean(track))
+  const body = response.body
+  const raw = extractSearchItems(body)
+  const total = pickNumber(body, ['data.total', 'data.total_count', 'total'])
+  const tracks = raw?.map(normalizeSearchTrack).filter((track): track is KugouSearchTrack => Boolean(track)) ?? []
+  if (pickNumber(body, ['status']) === 0 || (!raw && total !== 0) || (raw?.length && !tracks.length)) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未返回有效的搜索结果')
+  }
+  return {
+    tracks, rawCount: raw?.length ?? 0, total,
+    hasMore: pickByPath(body, 'data.has_more') ?? pickByPath(body, 'data.hasMore') ?? pickByPath(body, 'data.more'),
+  }
 }
 
 // resolveKugouTrack 在真正播放前动态解析酷狗歌曲播放地址。
 // 酷狗播放 URL 可能会过期，所以不要在搜索阶段提前解析。
-export async function resolveKugouTrack(track: Track, cookieText: string): Promise<Track> {
+export async function resolveKugouTrack(track: Track, cookieText: string, quality?: PlaybackQuality): Promise<Track> {
   if (track.audioUrl && track.source !== 'kugou') {
     return track
   }
@@ -432,99 +443,87 @@ export async function resolveKugouTrack(track: Track, cookieText: string): Promi
   }
 
   const cookie = parseCookieText(cookieText)
-  const response = await resolveKugouPlayableUrl(track, cookie)
+  const { response, hasVip } = await resolveKugouPlayableUrl(track, cookie, quality)
   const audioInfo = extractFirstObject(response.body)
-  const audioUrl = extractPlayableUrl(response.body)
+  const [primary, ...audioBackupUrls] = explicitPlayableUrls(response.body)
+  const audioUrl = primary ?? findPlayableUrlDeep(response.body)
 
   if (!audioUrl) {
-    logKugouUrlDiagnostic(response.body, track)
-    throw new Error('酷狗没有返回可播放地址，可能是版权限制或登录态失效')
+    console.warn('[auralis:kugou-url-empty]')
+    const requirement = kugouPlaybackRequirement(audioInfo)
+    const details = kugouDetails('kugou-source', response.body, response.httpStatus)
+    const failure = kugouSourceRestriction(response.body) ?? sourceUnavailable('kugou',
+      requirement === undefined ? track.playbackRequirement : requirement, hasVip, track.playbackMembership)
+    throw new PlatformError(failure.status, failure.code, failure.message, details)
   }
 
   return {
     ...track,
     audioUrl,
+    audioBackupUrls,
+    resolvedQuality: kugouAudioQuality(response.body),
     coverUrl: track.coverUrl ?? pickCoverUrl(audioInfo),
     duration: normalizeDurationSeconds(track.duration || pickNumber(audioInfo, ['duration', 'timelen']) || 0),
     updatedAt: new Date().toISOString(),
   }
 }
 
-async function resolveKugouPlayableUrl(track: Track, cookie: Record<string, string>) {
-  const refreshedCookie = await refreshKugouCookie(cookie)
-  const vipState = getVipCookieState(refreshedCookie)
-  const privilege = await getKugouConceptPrivilege(track, refreshedCookie)
-
-  console.warn(
-    '[auralis:kugou-vip-state]')
-
-  if (vipState.isVip) {
-    try {
-      return await kugouVipSongUrlRequest(track, refreshedCookie)
-    } catch (error) {
-      console.warn(
-        '[auralis:kugou-vip-url-fallback]')
-    }
+function kugouAudioQuality(body: Record<string, unknown>) {
+  const audio = extractFirstObject(body)
+  for (const item of [audio, body]) {
+    const quality = getQualityOption('kugou', String(item.quality ?? ''))?.id
+    if (quality) return quality
+    const rate = pickNumber(item, ['bitrate', 'bit_rate', 'bitRate'])
+    if (rate === 128 || rate === 128000) return '128'
+    if (rate === 320 || rate === 320000) return '320'
   }
-
-  return kugouSongUrlRequest(track, refreshedCookie)
 }
 
-async function getKugouConceptPrivilege(track: Track, cookie: Record<string, string>) {
-  const requestCookie = withDeviceCookie(cookie)
-  const hash = track.kugouHash?.toLowerCase() ?? ''
+async function resolveKugouPlayableUrl(track: Track, cookie: Record<string, string>, quality?: PlaybackQuality) {
+  async function requestSource(credential: Record<string, string>) {
+    const hasVip = getVipCookieState(credential).isVip
+    const candidates = quality ? qualityCandidates('kugou', quality) : undefined
+    let fallback: { response: KugouResponse; quality: PlaybackQuality } | undefined
+    if (hasVip) {
+      const levels: readonly (PlaybackQuality | undefined)[] = candidates ?? [undefined]
+      for (const level of levels) {
+        if (fallback && fallback.quality === level) return { response: fallback.response, hasVip }
+        try {
+          const response = await kugouVipSongUrlRequest(track, credential, level ? [level] : undefined)
+          const actual = kugouAudioQuality(response.body)
+          if (!candidates || !actual || actual === level) return { response, hasVip }
+          if (candidates.includes(actual) && (!fallback || candidates.indexOf(actual) < candidates.indexOf(fallback.quality))) {
+            fallback = { response, quality: actual }
+          }
+        } catch (error) {
+          if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+          reportPlatformFailure('kugou-vip-source', error)
+        }
+      }
+    }
+    if (candidates?.includes('320')) {
+      try {
+        const response = await kugouSongUrlRequest(track, credential, 320)
+        if (explicitPlayableUrls(response.body).length) return { response, hasVip }
+      } catch (error) {
+        if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+      }
+    }
+    return { response: await kugouSongUrlRequest(track, credential), hasVip }
+  }
 
   try {
-    const response = await kugouRequest({
-      baseURL: 'https://gateway.kugou.com',
-      url: '/v2/get_res_privilege/lite',
-      method: 'POST',
-      data: {
-        appid: APP_ID,
-        area_code: 1,
-        behavior: 'play',
-        clientver: CLIENT_VERSION,
-        need_hash_offset: 1,
-        relate: 1,
-        support_verify: 1,
-        resource: [
-          {
-            type: 'audio',
-            page_id: 0,
-            hash,
-            album_id: 0,
-          },
-        ],
-        qualities: ['128', '320', 'flac', 'high', 'viper_atmos', 'viper_tape', 'viper_clear', 'super', 'multitrack'],
-      },
-      cookie: requestCookie,
-      headers: {
-        'x-router': 'media.store.kugou.com',
-        'Content-Type': 'application/json',
-      },
-      allowStatusError: true,
-    })
-    const summary = summarizeConceptPrivilege(response.body)
-
-    console.warn(
-      '[auralis:kugou-concept-privilege]')
-
-    return { body: response.body, summary }
+    return await requestSource(cookie)
   } catch (error) {
-    const summary = {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-    }
-
-    console.warn(
-      '[auralis:kugou-concept-privilege]')
-
-    return { body: {}, summary }
+    if (!isRejectedPlatformCredential(error)) throw error
+    const refreshed = await refreshKugouCookie(cookie)
+    if (refreshed.token === cookie.token && refreshed.vip_token === cookie.vip_token) throw error
+    return requestSource(refreshed)
   }
 }
 
 // getKugouLyrics 自动获取酷狗 LRC 歌词。
-// 歌词不是播放的必要条件，所以这里失败时返回 null，不阻断播放器。
+// 只有找不到歌词时返回 null。请求失败由歌词界面单独处理。
 export async function getKugouLyrics(track: Track, cookieText: string): Promise<KugouLyricsResult | null> {
   if (track.source !== 'kugou' || !track.kugouHash) {
     return null
@@ -532,40 +531,29 @@ export async function getKugouLyrics(track: Track, cookieText: string): Promise<
 
   const cookie = parseCookieText(cookieText)
 
-  try {
-    const searchResponse = await searchKugouLyricWithFallback(track, cookie)
-    const lyricCandidate = extractLyricCandidate(searchResponse.body)
-
-    if (!lyricCandidate) {
-      logKugouLyricDiagnostic('search-empty', searchResponse.body, track)
-      return null
-    }
-
-    const krcResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'krc')
-    logKugouLyricFormatDiagnostic('krc-probe', krcResponse.body, track)
-    const krcLyrics = extractKrcLyrics(krcResponse.body, track)
-
-    if (krcLyrics) {
-      return krcLyrics
-    }
-
-    const lyricResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'lrc')
-    const lyricText = extractLyricText(lyricResponse.body)
-
-    if (!lyricText) {
-      logKugouLyricDiagnostic('download-empty', lyricResponse.body, track)
-      return null
-    }
-
-    return {
-      kind: 'lrc',
-      raw: lyricText,
-    }
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-lyric-failed]')
+  const searchResponse = await searchKugouLyricWithFallback(track, cookie)
+  const lyricCandidate = extractLyricCandidate(searchResponse.body)
+  if (!lyricCandidate) {
+    console.warn('[auralis:kugou-lyric-empty]')
     return null
   }
+  let krcError: unknown
+  try {
+    const krcResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, 'krc')
+    logKugouLyricFormatDiagnostic(krcResponse.body)
+    const krcLyrics = extractKrcLyrics(krcResponse.body)
+    if (krcLyrics) return krcLyrics
+  } catch (error) {
+    if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+    krcError = error
+    reportPlatformFailure('kugou-lyrics-krc', error)
+  }
+  const lyricResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, 'lrc')
+  const lyricText = extractLyricText(lyricResponse.body)
+  if (lyricText) return { kind: 'lrc', raw: lyricText }
+  if (krcError) throw krcError
+  console.warn('[auralis:kugou-lyric-empty]')
+  return null
 }
 
 export async function getKugouDailyRecommend(cookieText: string): Promise<KugouSearchTrack[]> {
@@ -612,13 +600,15 @@ export async function getKugouTopCardSongs(cardId: number, cookieText: string, p
       source_mixsong: '',
     },
     cookie,
-    allowStatusError: true,
   })
 
+  if (pickNumber(response.body, ['status']) === 0 || !Object.keys(response.body).length) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未返回有效的推荐内容')
+  }
   const musicItems = extractMusicItems(response.body)
   const tracks = musicItems.map(normalizeSearchTrack).filter((track): track is KugouSearchTrack => Boolean(track))
 
-  logKugouTopCardDiagnostic(normalizedCardId, normalizedPageSize, response, musicItems, tracks)
+  console.warn('[auralis:kugou-top-card]')
 
   return tracks
 }
@@ -672,7 +662,7 @@ export async function getKugouRankSongs(rankId: string, rankCid: string | null, 
   return extractMusicItems(response.body).map(normalizeSearchTrack).filter((track): track is KugouSearchTrack => Boolean(track))
 }
 
-export async function getKugouUserPlaylists(cookieText: string, fallbackUserId?: string): Promise<KugouRemotePlaylist[]> {
+export async function getKugouUserPlaylists(cookieText: string, fallbackUserId?: string): Promise<RemoteList[]> {
   const cookie = withDeviceCookie(parseCookieText(cookieText))
   const userId = cookie.userid || cookie.user_id || fallbackUserId?.trim()
 
@@ -684,121 +674,89 @@ export async function getKugouUserPlaylists(cookieText: string, fallbackUserId?:
     throw new Error('当前酷狗登录信息缺少真实用户 id，请重新登录后再同步歌单')
   }
 
-  const playlistGroups = await Promise.all(KUGOU_USER_PLAYLIST_TYPES.map((type) => getKugouUserPlaylistItems(cookie, userId, type)))
-  const playlists = playlistGroups.flat()
-
-  console.info(
-    '[auralis:remote-playlists]')
-
-  const remotePlaylists: KugouRemotePlaylist[] = []
-  const playlistShells = dedupeKugouRemotePlaylistShells(
-    playlists
-      .map((item) => normalizeRemotePlaylist(item, userId))
-      .filter((playlist): playlist is Omit<KugouRemotePlaylist, 'tracks'> => Boolean(playlist)),
-  )
-
-  for (const playlist of playlistShells) {
-    remotePlaylists.push({
-      ...playlist,
-      tracks: await getKugouPlaylistTracks(playlist, cookieText),
-    })
+  const groups = await Promise.all(KUGOU_USER_PLAYLIST_TYPES.map((type) => getKugouUserPlaylistItems(cookie, userId, type)))
+  const lists = new Map<string, RemoteList>()
+  for (const list of groups.flat()) {
+    if (!lists.has(list.providerPlaylistId)) lists.set(list.providerPlaylistId, list)
   }
+  return Array.from(lists.values())
+}
 
-  return remotePlaylists
+function incompleteKugouList() {
+  return new PlatformError(502, 'KUGOU_PLAYLIST_READ_FAILED', '酷狗未返回完整的歌单，请稍后重试')
 }
 
 async function getKugouUserPlaylistItems(cookie: Record<string, string>, userId: string, type: number) {
-  const response = await kugouRequest({
-    baseURL: 'https://gateway.kugou.com',
-    url: '/v7/get_all_list',
-    method: 'POST',
-    data: {
-      userid: userId,
-      token: cookie.token || '',
-      total_ver: 979,
-      type,
-      page: 1,
-      pagesize: 100,
-    },
-    params: {
-      plat: 1,
-      userid: Number(userId),
-      token: cookie.token || '',
-    },
-    cookie,
-    headers: {
-      'x-router': 'cloudlist.service.kugou.com',
-    },
-    allowStatusError: true,
-  })
-  const playlists = extractPlaylistItems(response.body)
-
-  logKugouUserPlaylistProbe(type, playlists)
-
-  return playlists
-}
-
-function dedupeKugouRemotePlaylistShells(playlists: Array<Omit<KugouRemotePlaylist, 'tracks'>>) {
-  const playlistMap = new Map<string, Omit<KugouRemotePlaylist, 'tracks'>>()
-
-  playlists.forEach((playlist) => {
-    playlistMap.set(playlist.listId, playlist)
-  })
-
-  return Array.from(playlistMap.values())
-}
-
-function logKugouUserPlaylistProbe(type: number, playlists: Record<string, unknown>[]) {
-  console.info(
-    '[auralis:kugou-playlist-probe]')
-}
-
-async function getKugouPlaylistTracks(
-  playlist: Pick<KugouRemotePlaylist, 'id' | 'title' | 'trackCount' | 'listId' | 'globalCollectionId'>,
-  cookieText: string,
-): Promise<KugouRemotePlaylistTrack[]> {
-  if (playlist.globalCollectionId) {
-    const globalTracks = await getKugouPlaylistTracksByGlobalCollectionId(playlist.globalCollectionId, cookieText)
-    logKugouPlaylistTracksDiagnostic(playlist, 'global_collection_id', globalTracks.length)
-
-    if (globalTracks.length > 0) {
-      return globalTracks
-    }
-  }
-
-  const listTracks = await getKugouPlaylistTracksByListId(playlist.listId, cookieText)
-  logKugouPlaylistTracksDiagnostic(playlist, 'listid', listTracks.length)
-
-  if (listTracks.length === 0) {
-    logKugouEmptyPlaylistTracksDiagnostic(playlist)
-  }
-
-  return listTracks
-}
-
-async function getKugouPlaylistTracksByListId(listId: string, cookieText: string): Promise<KugouRemotePlaylistTrack[]> {
-  const normalizedListId = listId.trim()
-
-  if (!normalizedListId) {
-    return []
-  }
-
-  const trackMap = new Map<string, KugouRemotePlaylistTrack>()
-
-  for (let page = 1; page <= KUGOU_PLAYLIST_TRACK_MAX_PAGES; page += 1) {
-    const pageTracks = await getKugouPlaylistTrackPageByListId(normalizedListId, cookieText, page)
-    const previousTrackCount = trackMap.size
-
-    pageTracks.forEach((track) => {
-      trackMap.set(track.id, track)
+  const pageSize = 100
+  const lists = new Map<string, RemoteList>()
+  for (let page = 1; ; page++) {
+    const response = await kugouRequest({
+      baseURL: 'https://gateway.kugou.com',
+      url: '/v7/get_all_list',
+      method: 'POST',
+      data: {
+        userid: userId,
+        token: cookie.token || '',
+        total_ver: 979,
+        type,
+        page,
+        pagesize: pageSize,
+      },
+      params: {
+        plat: 1,
+        userid: Number(userId),
+        token: cookie.token || '',
+      },
+      cookie,
+      headers: {
+        'x-router': 'cloudlist.service.kugou.com',
+      },
     })
+    const items = extractPlaylistItems(response.body)
+    for (const item of items) {
+      const list = normalizeRemotePlaylist(item, userId)
+      if (!list || lists.has(list.providerPlaylistId)) throw incompleteKugouList()
+      lists.set(list.providerPlaylistId, list)
+    }
+    const total = pickNumber(response.body, ['data.total', 'data.total_count', 'total'])
+    if (total != null ? lists.size >= total : items.length < pageSize) return Array.from(lists.values())
+    if (!items.length) throw incompleteKugouList()
+  }
+}
 
-    if (pageTracks.length === 0 || trackMap.size === previousTrackCount) {
-      break
+export async function getKugouPlaylistTracks(playlist: RemoteList, cookieText: string) {
+  const { globalCollectionId, providerPlaylistId, trackCount } = playlist
+  if (globalCollectionId) {
+    try {
+      return await readKugouTrackPages(trackCount, (_, offset) =>
+        getKugouPlaylistTrackPageByGlobalCollectionId(globalCollectionId, cookieText, offset))
+    } catch (error) {
+      if (!(error instanceof PlatformError) || error.code !== 'KUGOU_PLAYLIST_READ_FAILED') throw error
     }
   }
+  return readKugouTrackPages(trackCount, (page) =>
+    getKugouPlaylistTrackPageByListId(providerPlaylistId, cookieText, page))
+}
 
-  return Array.from(trackMap.values())
+async function readKugouTrackPages(
+  expected: number,
+  load: (page: number, offset: number) => Promise<KugouRemotePlaylistTrack[]>,
+) {
+  const tracks: KugouRemotePlaylistTrack[] = []
+  const seen = new Set<string>()
+  for (let page = 1; ; page++) {
+    const items = await load(page, tracks.length)
+    if (!items.length) {
+      if (tracks.length < expected) throw incompleteKugouList()
+      return tracks
+    }
+    const signature = JSON.stringify(items.map((track) => [track.kugouFileId, track.kugouHash]))
+    if (seen.has(signature)) throw incompleteKugouList()
+    seen.add(signature)
+    tracks.push(...items)
+    if (tracks.length >= expected && items.length < KUGOU_PLAYLIST_TRACK_PAGE_SIZE) return tracks
+    if (tracks.length === expected) return tracks
+  }
 }
 
 async function getKugouPlaylistTrackPageByListId(
@@ -827,38 +785,9 @@ async function getKugouPlaylistTrackPageByListId(
     headers: {
       'x-router': 'cloudlist.service.kugou.com',
     },
-    allowStatusError: true,
   })
 
-  return extractMusicItems(response.body).map(normalizeRemotePlaylistTrack).filter((track): track is KugouRemotePlaylistTrack => Boolean(track))
-}
-
-async function getKugouPlaylistTracksByGlobalCollectionId(globalCollectionId: string, cookieText: string): Promise<KugouRemotePlaylistTrack[]> {
-  const normalizedGlobalCollectionId = globalCollectionId.trim()
-
-  if (!normalizedGlobalCollectionId) {
-    return []
-  }
-
-  const trackMap = new Map<string, KugouRemotePlaylistTrack>()
-  let beginIndex = 0
-
-  for (let page = 0; page < KUGOU_PLAYLIST_TRACK_MAX_PAGES; page += 1) {
-    const pageTracks = await getKugouPlaylistTrackPageByGlobalCollectionId(normalizedGlobalCollectionId, cookieText, beginIndex)
-    const previousTrackCount = trackMap.size
-
-    pageTracks.forEach((track) => {
-      trackMap.set(track.id, track)
-    })
-
-    if (pageTracks.length === 0 || trackMap.size === previousTrackCount) {
-      break
-    }
-
-    beginIndex += pageTracks.length
-  }
-
-  return Array.from(trackMap.values())
+  return kugouPlaylistPage(response.body)
 }
 
 async function getKugouPlaylistTrackPageByGlobalCollectionId(
@@ -883,230 +812,18 @@ async function getKugouPlaylistTrackPageByGlobalCollectionId(
       global_collection_id: normalizedGlobalCollectionId,
     },
     cookie,
-    allowStatusError: true,
   })
 
-  return extractMusicItems(response.body).map(normalizeRemotePlaylistTrack).filter((track): track is KugouRemotePlaylistTrack => Boolean(track))
+  return kugouPlaylistPage(response.body)
 }
 
-function logKugouPlaylistTracksDiagnostic(
-  playlist: Pick<KugouRemotePlaylist, 'id' | 'listId' | 'globalCollectionId'>,
-  source: 'listid' | 'global_collection_id',
-  trackCount: number,
-) {
-  console.info(
-    '[auralis:remote-playlist-tracks]')
-}
-
-function logKugouEmptyPlaylistTracksDiagnostic(playlist: Pick<KugouRemotePlaylist, 'id' | 'title' | 'trackCount' | 'listId' | 'globalCollectionId'>) {
-  console.warn(
-    '[auralis:remote-playlist-tracks-empty]')
-}
-
-export async function createKugouRemotePlaylistLegacy(cookieText: string, title: string): Promise<RemotePlaylistMutationResult> {
-  const cookie = withDeviceCookie(parseCookieText(cookieText))
-  const userId = assertKugouRemoteUserId(cookie)
-  const clienttime = Math.floor(Date.now() / 1000)
-  const response = await kugouRequest({
-    baseURL: 'https://gateway.kugou.com',
-    url: '/cloudlist.service/v5/add_list',
-    method: 'POST',
-    data: {
-      userid: userId,
-      token: cookie.token || '',
-      total_ver: 0,
-      name: title.trim() || '新建歌单',
-      type: 0,
-      source: 1,
-      is_pri: 0,
-      from_shupinmv: 0,
-    },
-    params: {
-      last_time: clienttime,
-      last_area: 'gztx',
-      userid: userId,
-      token: cookie.token || '',
-    },
-    cookie,
-    allowStatusError: true,
+function kugouPlaylistPage(body: Record<string, unknown>) {
+  if (pickNumber(body, ['status']) === 0) throw incompleteKugouList()
+  return extractMusicItems(body, true).map((item) => {
+    const track = normalizeRemotePlaylistTrack(item)
+    if (!track) throw incompleteKugouList()
+    return track
   })
-
-  ensureKugouMutationSuccess(response.body, '创建酷狗歌单失败')
-
-  return {
-    ok: true,
-    message: '酷狗歌单已创建。',
-    playlistId: pickString(response.body, ['data.listid', 'data.list_id', 'data.id', 'listid', 'list_id', 'id']) ?? undefined,
-  }
-}
-
-export async function deleteKugouRemotePlaylistLegacy(): Promise<RemotePlaylistMutationResult> {
-  throw new Error('酷狗远程删除歌单需要额外加密流程，当前版本暂不支持。请先在酷狗官方 App 删除后重新同步。')
-}
-
-export async function addKugouRemotePlaylistTracksLegacy(
-  cookieText: string,
-  listId: string,
-  tracks: Track[],
-): Promise<RemotePlaylistMutationResult> {
-  const cookie = withDeviceCookie(parseCookieText(cookieText))
-  const userId = assertKugouRemoteUserId(cookie)
-  const resources = tracks.map(formatKugouPlaylistResource).filter(Boolean)
-
-  if (resources.length === 0) {
-    throw new Error('所选歌曲缺少酷狗 hash，无法推送到酷狗歌单。')
-  }
-
-  const clienttime = Math.floor(Date.now() / 1000)
-  const response = await kugouRequest({
-    baseURL: 'https://gateway.kugou.com',
-    url: '/cloudlist.service/v6/add_song',
-    method: 'POST',
-    data: {
-      userid: userId,
-      token: cookie.token || '',
-      listid: listId,
-      list_ver: 0,
-      type: 0,
-      slow_upload: 1,
-      scene: 'false;null',
-      data: resources,
-    },
-    params: {
-      last_time: clienttime,
-      last_area: 'gztx',
-      userid: userId,
-      token: cookie.token || '',
-    },
-    cookie,
-    allowStatusError: true,
-  })
-
-  ensureKugouMutationSuccess(response.body, '添加歌曲到酷狗歌单失败')
-
-  return {
-    ok: true,
-    message: `已添加 ${resources.length} 首歌曲到酷狗歌单。`,
-    playlistId: listId,
-  }
-}
-
-export async function removeKugouRemotePlaylistTracksLegacy(
-  cookieText: string,
-  listId: string,
-  tracks: Track[],
-): Promise<RemotePlaylistMutationResult> {
-  const cookie = withDeviceCookie(parseCookieText(cookieText))
-  const userId = assertKugouRemoteUserId(cookie)
-  const fileIds = tracks.map((track) => track.kugouFileId).filter((fileId): fileId is string => Boolean(fileId))
-
-  if (fileIds.length === 0) {
-    throw new Error('所选歌曲缺少酷狗 fileId，无法从酷狗歌单删除。请重新同步歌单后再试。')
-  }
-
-  const response = await kugouRequest({
-    baseURL: 'https://gateway.kugou.com',
-    url: '/v4/delete_songs',
-    method: 'POST',
-    data: {
-      listid: listId,
-      userid: userId,
-      data: fileIds.map((fileId) => ({ fileid: Number(fileId) })),
-      type: 0,
-      token: cookie.token || '',
-      list_ver: 0,
-    },
-    cookie,
-    headers: {
-      'x-router': 'cloudlist.service.kugou.com',
-    },
-    allowStatusError: true,
-  })
-
-  ensureKugouMutationSuccess(response.body, '从酷狗歌单删除歌曲失败')
-
-  return {
-    ok: true,
-    message: `已从酷狗歌单删除 ${fileIds.length} 首歌曲。`,
-    playlistId: listId,
-  }
-}
-
-export async function createKugouRemotePlaylist(cookieText: string, title: string): Promise<RemotePlaylistMutationResult> {
-  return createKugouRemotePlaylistLegacy(cookieText, title)
-}
-
-export async function deleteKugouRemotePlaylist(cookieText: string, listId: string): Promise<RemotePlaylistMutationResult> {
-  const normalizedListId = listId.trim()
-
-  if (!normalizedListId) {
-    throw new Error('当前酷狗歌单缺少 listid，无法删除。')
-  }
-
-  const response = await deleteKugouRemotePlaylistRequest(cookieText, normalizedListId)
-
-  ensureKugouMutationSuccess(response.body, '删除酷狗歌单失败')
-
-  return {
-    ok: true,
-    message: '酷狗歌单已删除。',
-    playlistId: normalizedListId,
-  }
-}
-
-export async function addKugouRemotePlaylistTracks(
-  cookieText: string,
-  listId: string,
-  tracks: Track[],
-): Promise<RemotePlaylistMutationResult> {
-  return addKugouRemotePlaylistTracksLegacy(cookieText, listId, tracks)
-}
-
-export async function removeKugouRemotePlaylistTracks(
-  cookieText: string,
-  listId: string,
-  tracks: Track[],
-): Promise<RemotePlaylistMutationResult> {
-  return removeKugouRemotePlaylistTracksLegacy(cookieText, listId, tracks)
-}
-
-[
-  deleteKugouRemotePlaylistLegacy,
-].forEach(() => undefined)
-
-export async function getKugouFavoriteSnapshot(cookieText: string, tracks: Track[]): Promise<RemoteFavoriteSnapshot> {
-  const kugouTracks = tracks.filter((track) => track.source === 'kugou' && track.kugouMixSongId)
-  const mixSongIds = Array.from(new Set(kugouTracks.map((track) => track.kugouMixSongId).filter((id): id is string => Boolean(id))))
-
-  if (mixSongIds.length === 0) {
-    return {
-      provider: 'kugou',
-      trackIds: [],
-    }
-  }
-
-  const response = await kugouRequest({
-    baseURL: 'https://gateway.kugou.com',
-    url: '/count/v1/audio/mget_collect',
-    method: 'GET',
-    params: {
-      mixsongids: mixSongIds.join(','),
-    },
-    cookie: withDeviceCookie(parseCookieText(cookieText)),
-    allowStatusError: true,
-  })
-  const favoriteMixSongIds = extractKugouFavoriteMixSongIds(response.body)
-  const favoriteTrackIds = kugouTracks
-    .filter((track) => track.kugouMixSongId && favoriteMixSongIds.has(track.kugouMixSongId))
-    .map((track) => track.id)
-
-  console.info(
-    '[auralis:kugou-favorite-count]')
-
-  return {
-    provider: 'kugou',
-    trackIds: Array.from(new Set(favoriteTrackIds)),
-  }
 }
 
 interface KugouLyricCandidate {
@@ -1146,17 +863,21 @@ async function kugouLyricSearchRequest(track: Track, cookie: Record<string, stri
   const status = response.ok ? 200 : 502
 
   if (!response.ok) {
-    logKugouLyricHttpDiagnostic('search-http-error', response.status, body, track)
+    console.warn('[auralis:kugou-lyric-http]')
   }
+  checkKugouLyricsResponse('kugou-lyrics-search', response, body, cookie)
 
   return { status, body, cookies }
 }
 
 async function searchKugouLyricWithFallback(track: Track, cookie: Record<string, string>): Promise<KugouResponse> {
-  const primaryResponse = await kugouLyricSearchRequest(track, cookie)
-
-  if (extractLyricCandidate(primaryResponse.body)) {
-    return primaryResponse
+  let primaryResponse: KugouResponse | undefined
+  try {
+    primaryResponse = await kugouLyricSearchRequest(track, cookie)
+    if (extractLyricCandidate(primaryResponse.body) || !track.artist) return primaryResponse
+  } catch (error) {
+    if (!track.artist || isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+    reportPlatformFailure('kugou-lyrics-search', error)
   }
 
   const fallbackResponse = await kugouLyricSearchRequest({ ...track, artist: '' }, cookie)
@@ -1165,13 +886,12 @@ async function searchKugouLyricWithFallback(track: Track, cookie: Record<string,
     return fallbackResponse
   }
 
-  return primaryResponse
+  return primaryResponse ?? fallbackResponse
 }
 
 async function kugouLyricDownloadRequest(
   candidate: KugouLyricCandidate,
   cookie: Record<string, string>,
-  track: Track,
   format: 'krc' | 'lrc',
 ): Promise<KugouResponse> {
   const params: Record<string, string | number> = {
@@ -1219,10 +939,18 @@ async function kugouLyricDownloadRequest(
   const status = response.ok ? 200 : 502
 
   if (!response.ok) {
-    logKugouLyricHttpDiagnostic('download-http-error', response.status, body, track)
+    console.warn('[auralis:kugou-lyric-http]')
   }
+  checkKugouLyricsResponse('kugou-lyrics-' + format, response, body, cookie)
 
   return { status, body, cookies }
+}
+
+function checkKugouLyricsResponse(operation: string, response: Response, body: Record<string, unknown>, cookie: Record<string, string>) {
+  checkKugouCredential(cookie, response, body)
+  const details = kugouDetails(operation, body, response.status)
+  if (!response.ok || (details.upstreamCode && details.upstreamCode !== 200)) throw kugouFailure(details)
+  if (!Object.keys(body).length) throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未返回有效的歌词数据。', details)
 }
 
 function buildLyricKeyword(track: Track) {
@@ -1289,7 +1017,7 @@ function extractLyricText(body: Record<string, unknown>) {
   }
 }
 
-function extractKrcLyrics(body: Record<string, unknown>, track: Track): KugouLyricsResult | null {
+function extractKrcLyrics(body: Record<string, unknown>): KugouLyricsResult | null {
   const encodedContent = pickString(body, ['content', 'data.content'])
 
   if (!encodedContent) {
@@ -1298,12 +1026,12 @@ function extractKrcLyrics(body: Record<string, unknown>, track: Track): KugouLyr
 
   try {
     const raw = decodeKrcContent(encodedContent)
-    logKugouLyricTranslationProbe('krc-raw', track, body, raw)
+    logKugouLyricTranslationProbe(body, raw)
     const lines = parseKrcText(raw)
     const translatedLines = mergeKrcLanguageTracks(lines, extractKrcLanguageTracks(raw, lines))
 
     if (translatedLines.length === 0) {
-      logKugouKrcDiagnostic('parse-empty', track, raw)
+      console.warn('[auralis:kugou-krc-empty]')
       return null
     }
 
@@ -1312,9 +1040,8 @@ function extractKrcLyrics(body: Record<string, unknown>, track: Track): KugouLyr
       raw,
       lines: translatedLines,
     }
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-krc-decode-failed]')
+  } catch {
+    console.warn('[auralis:kugou-krc-decode-failed]')
     return null
   }
 }
@@ -1412,7 +1139,7 @@ function extractKrcLanguageTracks(krcText: string, sourceLines: TimedLyricLine[]
     const decodedText = Buffer.from(languageMatch[1], 'base64').toString('utf8')
     const parsed = JSON.parse(decodedText) as unknown
     const content = isRecord(parsed) && Array.isArray(parsed.content) ? parsed.content : []
-    logKugouLyricLanguageBlocks(content)
+    console.info('[auralis:kugou-lyric-language-blocks]')
 
     const sourceIsMostlyChinese = isMostlyChineseText(sourceLines.map((line) => line.text).join(''))
     const tracks: KrcLanguageTracks = { romanizations: [], translations: [] }
@@ -1440,16 +1167,10 @@ function extractKrcLanguageTracks(krcText: string, sourceLines: TimedLyricLine[]
     })
 
     return tracks
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-lyric-translation-parse-failed]')
+  } catch {
+    console.warn('[auralis:kugou-lyric-translation-parse-failed]')
     return { romanizations: [], translations: [] }
   }
-}
-
-function logKugouLyricLanguageBlocks(content: unknown[]) {
-  console.info(
-    '[auralis:kugou-lyric-language-blocks]')
 }
 
 function getKrcLanguageBlockKind(entry: Record<string, unknown>, lines: string[], sourceIsMostlyChinese: boolean): 'romanization' | 'translation' | null {
@@ -1542,12 +1263,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function logKugouKrcDiagnostic(stage: string, track: Track, raw: string) {
-  console.warn(
-    '[auralis:kugou-krc-empty]')
-}
-
-function logKugouLyricFormatDiagnostic(stage: string, body: Record<string, unknown>, track: Track) {
+function logKugouLyricFormatDiagnostic(body: Record<string, unknown>) {
   const decodedContent = pickString(body, [
     'decodeContent',
     'data.decodeContent',
@@ -1561,13 +1277,11 @@ function logKugouLyricFormatDiagnostic(stage: string, body: Record<string, unkno
   const encodedContent = pickString(body, ['content', 'data.content'])
   const decodedFromBase64 = encodedContent ? decodeLyricContentPreview(encodedContent) : null
   const contentPreview = decodedContent ?? decodedFromBase64
-  logKugouLyricTranslationProbe(stage, track, body, contentPreview)
-
-  console.info(
-    '[auralis:kugou-lyric-format]')
+  logKugouLyricTranslationProbe(body, contentPreview)
+  console.info('[auralis:kugou-lyric-format]')
 }
 
-function logKugouLyricTranslationProbe(stage: string, track: Track, body: Record<string, unknown>, content: string | null) {
+function logKugouLyricTranslationProbe(body: Record<string, unknown>, content: string | null) {
   const bodyMatches = findTranslationLikeKeys(body)
   const contentMatches = findTranslationLikeContent(content)
 
@@ -1639,26 +1353,6 @@ function decodeLyricContentPreview(encodedContent: string) {
   }
 }
 
-function detectLyricContentKind(content: string | null) {
-  if (!content) {
-    return 'empty'
-  }
-
-  if (content.includes('<') && content.includes('>')) {
-    return 'xml-like'
-  }
-
-  if (/\[\d{1,2}:\d{2}(?:\.\d{1,3})?]/.test(content)) {
-    return 'lrc-like'
-  }
-
-  if (/\[\d+,\d+]/.test(content) || /<\d+,\d+,\d+>/.test(content)) {
-    return 'word-time-like'
-  }
-
-  return 'unknown-text'
-}
-
 function sanitizeLyricPreview(content: string | null) {
   if (!content) {
     return null
@@ -1667,104 +1361,19 @@ function sanitizeLyricPreview(content: string | null) {
   return content.replace(/\s+/g, ' ').slice(0, 160)
 }
 
-function logKugouLyricDiagnostic(stage: string, body: Record<string, unknown>, track: Track) {
-  console.warn(
-    '[auralis:kugou-lyric-empty]')
-}
-
-function logKugouLyricHttpDiagnostic(stage: string, httpStatus: number, body: Record<string, unknown>, track: Track) {
-  console.warn(
-    '[auralis:kugou-lyric-http]')
-}
-
-function logKugouRequestDiagnostic(
-  options: {
-    baseURL: string
-    url: string
-    method: 'GET' | 'POST'
-  },
-  httpStatus: number,
-  body: Record<string, unknown>,
-  headers: Record<string, string> = {},
-) {
-  console.warn(
-    '[auralis:kugou-request-failed]')
-}
-
-function logKugouTopCardDiagnostic(
-  cardId: number,
-  pageSize: number,
-  response: KugouResponse,
-  musicItems: Array<Record<string, unknown>>,
-  tracks: KugouSearchTrack[],
-) {
-  const data = pickObject(response.body, ['data'])
-  const firstItem = musicItems[0]
-
-  console.warn(
-    '[auralis:kugou-top-card]')
-}
-
-function extractPlayableUrl(body: Record<string, unknown>) {
-  const directUrl = pickString(body, [
-    'url.0',
-    'url',
-    'play_url',
-    'playUrl',
-    'audio_url',
-    'backup_url.0',
-    'backup_url',
-    'backupUrl.0',
-    'backupUrl',
-    'data.url.0',
-    'data.url',
-    'data.play_url',
-    'data.playUrl',
-    'data.audio_url',
-    'data.backup_url.0',
-    'data.backup_url',
-    'info.url.0',
-    'info.url',
-    'info.play_url',
-  ])
-
-  if (directUrl && isLikelyAudioUrl(directUrl)) {
-    return directUrl
+function explicitPlayableUrls(body: Record<string, unknown>) {
+  const urls = new Set<string>()
+  for (const keys of [['url', 'play_url', 'playUrl', 'audio_url', 'purl'], ['backup_url', 'backupUrl']]) {
+    for (const item of [body, pickByPath(body, 'data'), pickByPath(body, 'info')]) {
+      for (const key of keys) {
+        const value = pickByPath(item, key)
+        for (const url of Array.isArray(value) ? value : [value]) {
+          if (typeof url === 'string' && isLikelyAudioUrl(url)) urls.add(url)
+        }
+      }
+    }
   }
-
-  return findPlayableUrlDeep(body)
-}
-
-function extractExplicitPlayableUrl(body: Record<string, unknown>) {
-  const directUrl = pickString(body, [
-    'url.0',
-    'url',
-    'play_url',
-    'playUrl',
-    'audio_url',
-    'backup_url.0',
-    'backup_url',
-    'backupUrl.0',
-    'backupUrl',
-    'purl',
-    'data.url.0',
-    'data.url',
-    'data.play_url',
-    'data.playUrl',
-    'data.audio_url',
-    'data.backup_url.0',
-    'data.backup_url',
-    'data.purl',
-    'info.url.0',
-    'info.url',
-    'info.play_url',
-    'info.audio_url',
-    'info.backup_url.0',
-    'info.backup_url',
-    'info.purl',
-  ])
-
-  return directUrl && isLikelyAudioUrl(directUrl) ? directUrl : null
+  return [...urls]
 }
 
 function findPlayableUrlDeep(source: unknown): string | null {
@@ -1818,21 +1427,6 @@ function isLikelyAudioUrl(value: string) {
   return /^https?:\/\//i.test(value) && !/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(value)
 }
 
-function logKugouUrlDiagnostic(body: Record<string, unknown>, track: Track) {
-  const diagnostic = {
-    trackId: track.id,
-    title: track.title,
-    hash: track.kugouHash,
-    rootKeys: Object.keys(body),
-    status: pickNumber(body, ['status', 'error_code', 'err_code']),
-    message: pickMessage(body),
-    dataKeys: Object.keys(extractFirstObject(body)),
-    sample: sanitizeForDiagnostic(body),
-  }
-
-  console.warn('[auralis:kugou-url-empty]')
-}
-
 function sanitizeForDiagnostic(source: unknown, depth = 0): unknown {
   if (depth > 2) {
     return '[depth-limit]'
@@ -1856,33 +1450,6 @@ function sanitizeForDiagnostic(source: unknown, depth = 0): unknown {
 
 function shouldSkipDiagnosticKey(key: string) {
   return /cookie|token|vip_token|authorization|password|secu/i.test(key)
-}
-
-function summarizeConceptPrivilege(body: Record<string, unknown>) {
-  const item = findFirstObjectWithAnyKey(body, ['priv_status', 'auth_through', 'fail_process', 'hash_offset', 'tracker_through'])
-
-  return {
-    hasPrivilegeItem: Boolean(item),
-    privStatus: pickNumber(item, ['priv_status', 'data.priv_status']),
-    failProcess: pickStringArray(item, ['fail_process']),
-    authThrough: pickStringArray(item, ['auth_through']),
-    hashOffsetEndMs: pickNumber(item, ['hash_offset.end_ms']),
-    trackerThrough: sanitizeForDiagnostic(pickObject(item, ['tracker_through'])),
-  }
-}
-
-function summarizeVipDetail(body: Record<string, unknown>) {
-  const data = pickObject(body, ['data']) ?? body
-  const busiVip = pickByPath(data, 'busi_vip')
-
-  return {
-    isVip: pickNumber(data, ['is_vip']),
-    vipType: pickNumber(data, ['vip_type']),
-    userType: pickNumber(data, ['user_type']),
-    vipBeginTime: pickString(data, ['vip_begin_time']),
-    vipEndTime: pickString(data, ['vip_end_time']),
-    busiVip: Array.isArray(busiVip) ? busiVip.slice(0, 8).map((item) => sanitizeForDiagnostic(item, 1)) : [],
-  }
 }
 
 function extractConceptVipState(body: Record<string, unknown>): ConceptVipState {
@@ -1938,32 +1505,6 @@ function parseKugouDateTime(value: string) {
   return Number.isFinite(timestamp) ? timestamp : null
 }
 
-function findFirstObjectWithAnyKey(source: unknown, keys: string[], depth = 0): Record<string, unknown> | null {
-  if (!source || typeof source !== 'object' || depth > 5) {
-    return null
-  }
-
-  if (!Array.isArray(source)) {
-    const object = source as Record<string, unknown>
-
-    if (keys.some((key) => key in object)) {
-      return object
-    }
-  }
-
-  const values = Array.isArray(source) ? source : Object.values(source as Record<string, unknown>)
-
-  for (const value of values) {
-    const matched = findFirstObjectWithAnyKey(value, keys, depth + 1)
-
-    if (matched) {
-      return matched
-    }
-  }
-
-  return null
-}
-
 async function refreshKugouCookieText(cookieText: string) {
   const cookie = parseCookieText(cookieText)
   const refreshedCookie = await refreshKugouCookie(cookie)
@@ -2002,9 +1543,8 @@ async function refreshKugouCookie(cookie: Record<string, string>) {
       '[auralis:kugou-token-refresh]')
 
     return playableCookie
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-token-refresh]')
+  } catch {
+    console.warn('[auralis:kugou-token-refresh]')
     return withDeviceCookie(cookie)
   }
 }
@@ -2028,7 +1568,7 @@ async function kugouLoginByTokenRequest(cookie: Record<string, string>): Promise
     dev: cookie.KUGOU_API_DEV ?? device.dev,
   }
   const response = await kugouRequest({
-    baseURL: 'http://login.user.kugou.com',
+    baseURL: 'https://loginservice.kugou.com',
     url: '/v5/login_by_token',
     method: 'POST',
     data,
@@ -2038,7 +1578,7 @@ async function kugouLoginByTokenRequest(cookie: Record<string, string>): Promise
   return { ...response, tempKey: encryptedParams.key }
 }
 
-async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, string>): Promise<KugouResponse> {
+async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, string>, qualities?: readonly PlaybackQuality[]): Promise<KugouResponse> {
   const clienttime = Math.floor(Date.now() / 1000)
   const clienttimeMs = Date.now()
   const requestCookie = withDeviceCookie(cookie)
@@ -2047,11 +1587,10 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
   const userid = requestCookie.userid ?? '0'
   const hash = track.kugouHash ?? ''
   const topLevelVipType = requestCookie.vip_type ?? 0
-  const conceptVipType = Number(requestCookie.concept_vip_type ?? 0)
   const data = {
     area_code: '1',
     behavior: 'play',
-    qualities: ['128', '320', 'flac', 'high', 'multitrack', 'viper_atmos', 'viper_tape', 'viper_clear', 'super'],
+    qualities: qualities ?? ['128', '320', 'flac', 'high', 'multitrack', 'viper_atmos', 'viper_tape', 'viper_clear', 'super'],
     resource: {
       album_audio_id: track.kugouMixSongId ?? 0,
       collect_list_id: '3',
@@ -2091,7 +1630,7 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
     ...(requestCookie.userid ? { userid: requestCookie.userid } : {}),
   }
   params.signature = signatureAndroidParams(params, dataText)
-  const requestUrl = new URL('/v6/priv_url', 'http://tracker.kugou.com')
+  const requestUrl = new URL('/v6/priv_url', 'https://tracker.kugou.com')
 
   console.warn(
     '[auralis:kugou-vip-url-request]')
@@ -2119,25 +1658,51 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
   const text = await response.text()
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
-  const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
+  checkKugouCredential(requestCookie, response, body)
+  const details = kugouDetails('kugou-source', body, response.status)
+  const errorCode = details.upstreamCode
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
-  const explicitPlayableUrl = extractExplicitPlayableUrl(body)
+  const [explicitPlayableUrl] = explicitPlayableUrls(body)
 
-  if (status !== 200) {
-    throw new Error(pickMessage(body) ?? '酷狗 VIP 播放地址接口请求失败')
+  if (status !== 200 || !explicitPlayableUrl) {
+    throw kugouSourceFailure(body, details, track, requestCookie)
   }
 
   console.warn(
     '[auralis:kugou-vip-url-result]')
 
-  if (!explicitPlayableUrl) {
-    throw new Error('酷狗 VIP 接口未返回明确音频地址，回退普通播放接口')
-  }
-
-  return { status, body, cookies }
+  return { status, body, cookies, httpStatus: response.status }
 }
 
-async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>): Promise<KugouResponse> {
+function kugouSourceRestriction(body: Record<string, unknown>) {
+  return explicitPlaybackRestriction('kugou', pickMessage(body) ?? pickString(body, ['error', 'data.error']))
+}
+
+function kugouSourceFailure(
+  body: Record<string, unknown>,
+  details: ReturnType<typeof kugouDetails>,
+  track: Track,
+  cookie: Record<string, string>,
+) {
+  if (details.upstreamCode === 20028 || details.upstreamCode === 34139) return kugouFailure(details)
+  const restriction = kugouSourceRestriction(body)
+  if (restriction) return new PlatformError(restriction.status, restriction.code, restriction.message, details)
+  const message = pickMessage(body) ?? pickString(body, ['error', 'data.error']) ?? ''
+  if (/^(?:File|Hash|M4a) not found$/i.test(message.trim())) {
+    return new PlatformError(404, 'SOURCE_NOT_FOUND', '酷狗找不到这首歌的音频文件。', details)
+  }
+  if (details.upstreamState === 5 && /crash/i.test(message)) return new PlatformError(502, 'UPSTREAM_UNAVAILABLE', '酷狗音源服务报告内部故障，请稍后重试。', details)
+  if (details.upstreamState === 5 && /bad behavior/i.test(message)) return new PlatformError(403, 'TRACK_ACCESS_RESTRICTED', '酷狗因安全规则拒绝了本次音源请求。', details)
+  if (details.upstreamStatus === 200 && details.upstreamState === 2 && !details.upstreamCode) {
+    const requirement = kugouPlaybackRequirement(extractFirstObject(body))
+    const failure = sourceUnavailable('kugou', requirement === undefined ? track.playbackRequirement : requirement,
+      getVipCookieState(cookie).isVip, track.playbackMembership)
+    if (failure.status === 403) return new PlatformError(failure.status, failure.code, failure.message, details)
+  }
+  return kugouFailure(details)
+}
+
+async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>, quality = 128): Promise<KugouResponse> {
   const clienttime = Math.floor(Date.now() / 1000)
   const requestCookie = withDeviceCookie(cookie)
   const dfid = requestCookie.dfid
@@ -2159,7 +1724,7 @@ async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>)
     ssa_flag: 'is_fromtrack',
     version: 11430,
     page_id: LITE_PLAY_PAGE_ID,
-    quality: 128,
+    quality,
     album_audio_id: Number(track.kugouMixSongId ?? 0),
     behavior: 'play',
     pid: LITE_PLAY_PID,
@@ -2196,14 +1761,22 @@ async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>)
   const text = await response.text()
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
-  const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
+  checkKugouCredential(requestCookie, response, body)
+  const details = kugouDetails('kugou-source', body, response.status)
+  const errorCode = details.upstreamCode
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
 
-  if (status !== 200) {
-    throw new Error(pickMessage(body) ?? '酷狗播放地址接口请求失败')
+  if (status !== 200 || [0, 2, 3, 5].includes(details.upstreamState ?? -1)) {
+    throw kugouSourceFailure(body, details, track, requestCookie)
   }
 
-  return { status, body, cookies }
+  return { status, body, cookies, httpStatus: response.status }
+}
+
+function kugouDetails(operation: string, body: Record<string, unknown>, upstreamStatus?: number) {
+  const codes = ['error_code', 'err_code', 'errcode', 'data.error_code', 'data.errcode']
+  const upstreamCode = codes.map((field) => pickNumber(body, [field])).find((code) => code !== null && code !== 0) ?? undefined
+  return { operation, provider: 'kugou' as const, upstreamStatus, upstreamCode, upstreamState: pickNumber(body, ['status']) ?? undefined }
 }
 
 async function kugouRequest(options: {
@@ -2260,82 +1833,30 @@ async function kugouRequest(options: {
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
   const headers = readKugouHeaders(response.headers)
-  const errorCode = pickNumber(body, ['error_code'])
+  const details = kugouDetails(options.url, body, response.status)
+  const errorCode = details.upstreamCode
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
+  checkKugouCredential(cookie, response, body)
 
   if (status !== 200) {
-    logKugouRequestDiagnostic(options, response.status, body, headers)
+    console.warn('[auralis:kugou-request-failed]')
     if (options.allowStatusError) {
-      return { status, body, cookies, headers }
+      return { status, body, cookies, headers, httpStatus: response.status }
     }
-    throw new Error(pickMessage(body) ?? '酷狗接口请求失败')
+    throw kugouFailure(details)
   }
 
-  return { status, body, cookies, headers }
+  return { status, body, cookies, headers, httpStatus: response.status }
 }
 
-async function deleteKugouRemotePlaylistRequest(cookieText: string, listId: string): Promise<KugouResponse> {
-  const cookie = withDeviceCookie(parseCookieText(cookieText))
-  const userId = assertKugouRemoteUserId(cookie)
-  const token = cookie.token || ''
-  const clienttime = Math.floor(Date.now() / 1000)
-  const encryptedPayload = playlistAesEncrypt({
-    listid: Number(listId),
-    total_ver: 0,
-    type: 1,
-  })
-  const dataText = encryptedPayload.value
-  const params: Record<string, string | number> = {
-    dfid: cookie.dfid,
-    mid: cookie.KUGOU_API_MID ?? cookie.mid ?? device.mid,
-    uuid: '-',
-    appid: APP_ID,
-    clientver: CLIENT_VERSION,
-    clienttime,
-    token,
-    userid: userId,
-    key: signParamsKey(clienttime),
-    last_area: 'gztx',
-    last_time: clienttime,
-    p: rsaPkcs1Encrypt({ aes: encryptedPayload.key, uid: userId, token }).toUpperCase(),
+function checkKugouCredential(cookie: Record<string, string>, response: Response, body: Record<string, unknown>) {
+  const message = pickMessage(body)?.trim() ?? ''
+  const tokenRejected = /^(?:(?:用户)?token(?:已)?(?:过期|失效|无效)|(?:登录状态|登录态)(?:已)?(?:失效|过期)|invalid token|token expired)[。.!！]?$/i.test(message)
+  const details = kugouDetails('kugou-credential', body, response.status)
+  if (cookie.token && (response.status === 401 || tokenRejected || details.upstreamCode === 20017 || details.upstreamCode === 20018)) {
+    const failure = rejectedPlatformCredential()
+    throw new PlatformError(failure.status, failure.code, '酷狗登录已失效，请重新授权酷狗账号。', details)
   }
-  params.signature = signatureAndroidParams(params, dataText)
-  const requestUrl = new URL('/v2/delete_list', 'https://gateway.kugou.com')
-
-  Object.entries(params).forEach(([key, value]) => {
-    requestUrl.searchParams.set(key, String(value))
-  })
-
-  const response = await platformFetch(requestUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi',
-      dfid: String(params.dfid),
-      clienttime: String(params.clienttime),
-      mid: String(params.mid),
-      'kg-rc': '1',
-      'kg-thash': '5d816a0',
-      'kg-rec': '1',
-      'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
-      'x-router': 'cloudlist.service.kugou.com',
-      Cookie: stringifyCookie(cookie),
-    },
-    body: dataText,
-  })
-  const buffer = Buffer.from(await response.arrayBuffer())
-  const body = playlistAesDecrypt(buffer.toString('base64'), encryptedPayload.key)
-  const cookies = readSetCookies(response.headers)
-  const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
-  const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
-
-  if (status !== 200) {
-    console.warn(
-      '[auralis:kugou-delete-playlist-error]')
-    throw new Error(pickMessage(body) ?? '删除酷狗歌单失败')
-  }
-
-  return { status, body, cookies }
 }
 
 function extractSearchItems(body: Record<string, unknown>) {
@@ -2354,10 +1875,10 @@ function extractSearchItems(body: Record<string, unknown>) {
     }
   }
 
-  return []
+  return null
 }
 
-function extractMusicItems(body: Record<string, unknown>) {
+function extractMusicItems(body: Record<string, unknown>, strict = false) {
   const candidates = [
     pickByPath(body, 'data.info'),
     pickByPath(body, 'data.list'),
@@ -2386,10 +1907,14 @@ function extractMusicItems(body: Record<string, unknown>) {
 
   for (const candidate of candidates) {
     if (Array.isArray(candidate)) {
+      if (strict && candidate.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+        throw incompleteKugouList()
+      }
       return candidate.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     }
   }
 
+  if (strict) throw incompleteKugouList()
   return findFirstObjectArray(body, (item) => Boolean(pickString(item, ['hash', 'Hash', 'FileHash', 'file_hash', 'audio_hash'])))
 }
 
@@ -2415,6 +1940,7 @@ function extractRankItems(body: Record<string, unknown>) {
 }
 
 function extractPlaylistItems(body: Record<string, unknown>) {
+  if (pickNumber(body, ['status']) === 0) throw incompleteKugouList()
   const candidates = [
     pickByPath(body, 'data.info'),
     pickByPath(body, 'data.list'),
@@ -2429,11 +1955,14 @@ function extractPlaylistItems(body: Record<string, unknown>) {
 
   for (const candidate of candidates) {
     if (Array.isArray(candidate)) {
+      if (candidate.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+        throw incompleteKugouList()
+      }
       return candidate.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     }
   }
 
-  return findFirstObjectArray(body, (item) => Boolean(pickString(item, ['listid', 'list_id', 'id', 'specialid', 'global_collection_id'])))
+  throw incompleteKugouList()
 }
 
 function findFirstObjectArray(source: unknown, predicate: (item: Record<string, unknown>) => boolean): Record<string, unknown>[] {
@@ -2510,7 +2039,7 @@ function normalizeRankCard(item: Record<string, unknown>): KugouRankCard | null 
   }
 }
 
-function normalizeRemotePlaylist(item: Record<string, unknown>, fallbackOwnerUserId: string): Omit<KugouRemotePlaylist, 'tracks'> | null {
+function normalizeRemotePlaylist(item: Record<string, unknown>, fallbackOwnerUserId: string): RemoteList | null {
   const listId = pickString(item, ['listid', 'list_id', 'id', 'specialid', 'special_id'])
 
   if (!listId) {
@@ -2518,91 +2047,18 @@ function normalizeRemotePlaylist(item: Record<string, unknown>, fallbackOwnerUse
   }
 
   const title = pickString(item, ['name', 'listname', 'list_name', 'title', 'specialname', 'playlist_name']) ?? `酷狗歌单 ${listId}`
-  const ownerUserId = pickString(item, ['userid', 'user_id', 'owner_user_id', 'owner.userid']) ?? fallbackOwnerUserId
-
+  const owner = pickString(item, ['userid', 'user_id', 'owner_user_id', 'owner.userid'])
   return {
-    id: `kugou-playlist:${listId}`,
+    provider: 'kugou',
+    providerPlaylistId: listId,
+    providerOwnerUserId: owner ?? fallbackOwnerUserId,
     title,
-    description: pickString(item, ['intro', 'description', 'desc']) ?? '从酷狗同步的歌单',
+    description: pickString(item, ['intro', 'description', 'desc']) ?? '',
     coverUrl: normalizeCoverUrl(pickString(item, ['pic', 'image', 'imgurl', 'cover', 'sizable_cover', 'list_pic'])),
     trackCount: pickNumber(item, ['count', 'total', 'song_count', 'songcount', 'music_count']) ?? 0,
-    listId,
     globalCollectionId: pickString(item, ['global_collection_id', 'globalCollectionId', 'gid']),
-    ownerUserId,
+    isFavorite: (!owner || owner === fallbackOwnerUserId) && /^我喜欢(的音乐)?$/.test(title.replace(/\s/g, '')),
   }
-}
-
-function assertKugouRemoteUserId(cookie: Record<string, string>) {
-  const userId = cookie.userid || cookie.user_id
-
-  if (!userId || !/^\d+$/.test(userId)) {
-    throw new Error('当前酷狗登录信息缺少真实用户 id，请重新登录后再操作远程歌单。')
-  }
-
-  return userId
-}
-
-function formatKugouPlaylistResource(track: Track) {
-  if (!track.kugouHash) {
-    return null
-  }
-
-  return {
-    number: 1,
-    name: `${track.artist} - ${track.title}`,
-    hash: track.kugouHash,
-    size: 0,
-    sort: 0,
-    timelen: Math.max(0, Math.round((track.duration || 0) * 1000)),
-    bitrate: 0,
-    album_id: 0,
-    mixsongid: Number(track.kugouMixSongId || 0),
-  }
-}
-
-function ensureKugouMutationSuccess(body: unknown, fallbackMessage: string) {
-  const status = pickNumber(body, ['status', 'code', 'error_code'])
-  const errcode = pickNumber(body, ['errcode', 'error'])
-
-  if (status === 1 || status === 200 || errcode === 0) {
-    return
-  }
-
-  throw new Error(pickMessage(body && typeof body === 'object' ? (body as Record<string, unknown>) : {}) ?? fallbackMessage)
-}
-
-function extractKugouFavoriteMixSongIds(body: Record<string, unknown>) {
-  const items = extractFavoriteCountItems(body)
-  const ids = new Set<string>()
-
-  items.forEach((item) => {
-    const mixSongId = pickString(item, ['mixsongid', 'mix_song_id', 'MixSongID', 'album_audio_id', 'audio_id', 'id'])
-    const explicitState = pickNumber(item, ['is_collect', 'isCollected', 'collected', 'collect', 'status', 'state'])
-
-    if (mixSongId && explicitState === 1) {
-      ids.add(mixSongId)
-    }
-  })
-
-  return ids
-}
-
-function extractFavoriteCountItems(body: Record<string, unknown>) {
-  const candidates = [
-    pickByPath(body, 'data'),
-    pickByPath(body, 'data.list'),
-    pickByPath(body, 'data.info'),
-    pickByPath(body, 'list'),
-    pickByPath(body, 'info'),
-  ]
-
-  for (const candidate of candidates) {
-    if (Array.isArray(candidate)) {
-      return candidate.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-    }
-  }
-
-  return findFirstObjectArray(body, (item) => Boolean(pickString(item, ['mixsongid', 'mix_song_id', 'album_audio_id', 'audio_id', 'id'])))
 }
 
 function normalizeRemotePlaylistTrack(item: Record<string, unknown>): KugouRemotePlaylistTrack | null {
@@ -2616,6 +2072,18 @@ function normalizeRemotePlaylistTrack(item: Record<string, unknown>): KugouRemot
     ...track,
     kugouFileId: pickString(item, ['fileid', 'file_id', 'FileID', 'id', 'audio_info.fileid', 'audio_info.file_id']),
   }
+}
+
+function kugouPlaybackRequirement(item: unknown) {
+  for (const source of [item, pickByPath(item, 'audio_info'), pickByPath(item, 'privilege')]) {
+    const payType = pickNumber(source, ['PayType', 'pay_type'])
+    const albumPrivilege = pickNumber(source, ['AlbumPrivilege', 'album_privilege', 'privilege'])
+    if (payType === 3 && albumPrivilege === 10) return 'vip' as const
+    if (payType === 0 && albumPrivilege === 0) return null
+  }
+  const restriction = explicitPlaybackRestriction('kugou', isRecord(item) ? pickMessage(item) : undefined)
+  if (restriction?.code === 'TRACK_VIP_REQUIRED') return 'vip' as const
+  if (restriction?.code === 'TRACK_PURCHASE_REQUIRED') return 'purchase' as const
 }
 
 function normalizeSearchTrack(item: Record<string, unknown>): KugouSearchTrack | null {
@@ -2667,6 +2135,8 @@ function normalizeSearchTrack(item: Record<string, unknown>): KugouSearchTrack |
     album: pickString(item, ['album_name', 'AlbumName', 'albumname', 'album_info.album_name', 'album_info.albumname', 'audio_info.album_name']) ?? '未知专辑',
     duration: normalizeDurationSeconds(pickNumber(item, ['duration', 'Duration', 'timelen', 'time_length', 'audio_info.duration', 'audio_info.timelen', 'audio_info.time_length']) ?? 0),
     coverUrl: pickCoverUrl(item),
+    playbackRequirement: kugouPlaybackRequirement(item) ?? undefined,
+    playbackMembership: membershipFromPlaybackMessage('kugou', pickMessage(item)),
     kugouHash: hash,
     kugouMixSongId: pickString(item, [
       'mixsongid',
@@ -2786,28 +2256,6 @@ function aesEncryptWithFixedKey(data: unknown, key: string, iv: string) {
   return Buffer.concat([cipher.update(serializeAesPayload(data), 'utf8'), cipher.final()]).toString('hex')
 }
 
-function playlistAesEncrypt(data: unknown) {
-  const key = randomString(6).toLowerCase()
-  const hash = md5(key)
-  const cipher = crypto.createCipheriv('aes-128-cbc', Buffer.from(hash.slice(0, 16)), Buffer.from(hash.slice(16, 32)))
-  const value = Buffer.concat([cipher.update(serializeAesPayload(data), 'utf8'), cipher.final()]).toString('base64')
-
-  return { key, value }
-}
-
-function playlistAesDecrypt(base64Text: string, key: string): Record<string, unknown> {
-  const hash = md5(key)
-  const decipher = crypto.createDecipheriv('aes-128-cbc', Buffer.from(hash.slice(0, 16)), Buffer.from(hash.slice(16, 32)))
-  const text = Buffer.concat([decipher.update(Buffer.from(base64Text, 'base64')), decipher.final()]).toString('utf8')
-
-  try {
-    const parsed = JSON.parse(text) as unknown
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
-  } catch {
-    return {}
-  }
-}
-
 function serializeAesPayload(data: unknown) {
   return typeof data === 'string' ? data : JSON.stringify(data)
 }
@@ -2831,10 +2279,6 @@ function rsaNoPaddingEncrypt(data: Record<string, unknown>) {
   const padded = Buffer.alloc(128)
   source.copy(padded)
   return crypto.publicEncrypt({ key: PUBLIC_RSA_KEY, padding: crypto.constants.RSA_NO_PADDING }, padded).toString('hex')
-}
-
-function rsaPkcs1Encrypt(data: Record<string, unknown>) {
-  return crypto.publicEncrypt({ key: PUBLIC_RSA_KEY, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(JSON.stringify(data))).toString('hex')
 }
 
 async function generateSidEdt(options: { mid: string; userid: string | number; dfid: string; webgl: string }) {
@@ -3128,19 +2572,37 @@ async function getKugouConceptVipState(cookie: Record<string, string>): Promise<
       },
       cookie,
     })
-    const summary = summarizeVipDetail(response.body)
     const conceptVip = extractConceptVipState(response.body)
-
-    console.warn(
-      '[auralis:kugou-vip-detail]')
-
+    console.warn('[auralis:kugou-vip-detail]')
     return conceptVip
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-vip-detail]')
+  } catch {
+    console.warn('[auralis:kugou-vip-detail]')
 
     return createEmptyConceptVipState()
   }
+}
+
+export async function getKugouMembership(credential: string): Promise<MusicMembership> {
+  const cookie = parseCookieText(credential)
+  const response = await kugouRequest({
+    baseURL: 'https://vip.kugou.com',
+    url: '/user/vipinfo',
+    method: 'GET',
+    params: { clienttoken: cookie.token, clientappid: APP_ID, kugouid: cookie.userid, infotype: 1 },
+    cookie,
+  })
+  const data = pickObject(response.body, ['data'])
+  if (!data || Number(response.body.status) !== 1) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未返回可确认的会员信息。', kugouDetails('kugou-membership', response.body, response.httpStatus))
+  }
+  const music = pickNumber(data, ['m_type'])
+  const vip = pickNumber(data, ['vip_type'])
+  const type = pickNumber(data, ['user_type'])
+  if (type !== null && (type & 16) === 16) return { tier: 'kugou-svip' }
+  if (vip === 6 || (vip !== null && vip > 0 && vip < 5 && music !== null && music > 0)) return { tier: 'kugou-vip' }
+  if (vip === 0 && music !== null && music > 0 && music <= 4) return { tier: 'kugou-music' }
+  if (vip === 0 && music === 0) return { tier: 'none' }
+  return { tier: vip || music ? 'other' : 'unknown' }
 }
 
 function createDevice(): KugouDevice {
@@ -3206,18 +2668,6 @@ function pickString(source: unknown, paths: string[]) {
   }
 
   return null
-}
-
-function pickStringArray(source: unknown, paths: string[]) {
-  for (const path of paths) {
-    const value = pickByPath(source, path)
-
-    if (Array.isArray(value)) {
-      return value.map((item) => String(item)).slice(0, 8)
-    }
-  }
-
-  return []
 }
 
 function pickNumber(source: unknown, paths: string[]) {

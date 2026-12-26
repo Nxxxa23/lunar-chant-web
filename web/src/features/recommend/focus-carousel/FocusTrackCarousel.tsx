@@ -1,43 +1,45 @@
 import { useEffect, useRef, type PointerEvent } from 'react'
-import { Heart, Loader2, Play } from 'lucide-react'
+import { FavoriteButton, AddToPlaylist } from '@/features/favorites/TrackActions'
+import { Loader2, Play } from 'lucide-react'
 import { cn } from '@/shared/lib/utils'
 import { Button } from '@/shared/ui/button'
 import { MediaCard } from '@/shared/ui/MediaCard'
+import { VipBadge } from '@/shared/ui/VipBadge'
+import { playbackMembership, trackPlaybackRequirement } from '@/shared/lib/trackContract'
 import type { Track } from '@/shared/contracts'
 import type { RecommendSectionKey } from '../recommendStore'
 
 interface FocusTrackCarouselProps {
   currentTrackId?: string
-  favoriteTrackIds: string[]
-  loadingMessage: string
+  loading: boolean
+  error?: string
   resolvingTrackId: string | null
   sectionKey: RecommendSectionKey
   selectedIndex: number
   saveActiveIndex: (section: RecommendSectionKey, index: number) => void
   title: string
   tracks: Track[]
-  onFavorite: (track: Track) => void
   onPlay: (track: Track) => void
 }
 
 export function FocusTrackCarousel({
   currentTrackId,
-  favoriteTrackIds,
-  loadingMessage,
+  loading,
+  error,
   resolvingTrackId,
   sectionKey,
   selectedIndex,
   saveActiveIndex,
   title,
   tracks,
-  onFavorite,
   onPlay,
 }: FocusTrackCarouselProps) {
-  const activeIndex = Math.min(selectedIndex, Math.max(0, tracks.length - 1))
+  const activeIndex = Math.min(selectedIndex, 11, Math.max(0, tracks.length - 1))
   const setActiveIndex = saveActiveIndex
   const carouselRef = useRef<HTMLDivElement | null>(null)
   const dragStartXRef = useRef<number | null>(null)
   const dragStartIndexRef = useRef(0)
+  const moved = useRef(false)
   const visibleTracks = tracks.slice(0, 12)
 
   useEffect(() => {
@@ -67,9 +69,10 @@ export function FocusTrackCarousel({
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
+    moved.current = false
     dragStartXRef.current = event.clientX
     dragStartIndexRef.current = activeIndex
-    event.currentTarget.setPointerCapture(event.pointerId)
+    if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
   }
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -78,6 +81,7 @@ export function FocusTrackCarousel({
     }
 
     const offset = Math.round((dragStartXRef.current - event.clientX) / 120)
+    if (offset) moved.current = true
     moveToIndex(dragStartIndexRef.current + offset)
   }
 
@@ -86,28 +90,48 @@ export function FocusTrackCarousel({
   }
 
   return (
-    <section className="px-10 pt-5">
+    <section className="pt-5 sm:px-10">
       <h3 className="text-xl font-semibold">{title}</h3>
+      {error && <p role="alert" className="mt-3 break-words text-sm text-app-muted">{error}</p>}
+      {(loading || visibleTracks.length > 0 || !error) &&
       <div
         ref={carouselRef}
-        className="relative h-110 cursor-grab overflow-hidden overscroll-contain active:cursor-grabbing"
+        role="group" aria-label={title} tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          moveToIndex(activeIndex + (event.key === 'ArrowLeft' ? -1 : 1))
+        }}
+        className="focus-carousel relative touch-pan-y cursor-grab overflow-hidden overscroll-x-contain active:cursor-grabbing"
+        onClickCapture={(event) => {
+          if (moved.current && event.detail > 0) event.stopPropagation()
+          moved.current = false
+        }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
       >
-        {visibleTracks.length > 0 ? (
-          <div className="absolute inset-x-0 top-0 flex h-full items-center justify-center">
+        {loading ? (
+          <div aria-hidden="true" className="absolute inset-0">
+            {[-1, 0, 1].map((offset) => (
+              <div
+                key={offset}
+                className="absolute left-1/2 top-1/2 rounded-[32px] border border-app-border bg-app-panel shadow-app-panel"
+                style={carouselCardStyle(offset)}
+              />
+            ))}
+          </div>
+        ) : visibleTracks.length > 0 ? (
+          <div className="recommend-content-reveal absolute inset-x-0 top-0 flex h-full items-center justify-center">
             {visibleTracks.map((track, index) => (
               <RecommendFocusCard
                 key={track.id}
                 active={currentTrackId === track.id}
                 carouselIndex={index}
                 focusIndex={activeIndex}
-                isFavorite={favoriteTrackIds.includes(track.id)}
                 isResolving={resolvingTrackId === track.id}
                 track={track}
-                onFavorite={() => onFavorite(track)}
                 onPlay={() => onPlay(track)}
                 onSelect={() => moveToIndex(index)}
               />
@@ -115,22 +139,35 @@ export function FocusTrackCarousel({
           </div>
         ) : (
           <div className="flex h-full items-center justify-center rounded-app-3xl text-app-muted shadow-app-panel backdrop-blur-app-panel">
-            {loadingMessage || '暂时没有推荐歌曲'}
+            暂时没有推荐歌曲
           </div>
         )}
-      </div>
+      </div>}
     </section>
   )
+}
+
+function carouselCardStyle(offset: number) {
+  const distance = Math.abs(offset)
+  const [width, height] = [[300, 400], [260, 330], [200, 260], [128, 226]][Math.min(distance, 3)]
+  const translateX = offset * (distance <= 1 ? 138 : 112)
+  const translateY = distance === 0 ? 0 : distance === 1 ? 8 : 20
+  return {
+    width: `calc(var(--focus-width) * ${width / 300})`,
+    height: `calc(var(--focus-width) * ${height / 300})`,
+    transform: `translate(calc(-50% + ${translateX}px), calc(-50% + ${translateY}px))`,
+    zIndex: 30 - distance,
+    opacity: distance > 3 ? 0 : 1,
+    filter: distance === 0 ? 'brightness(1)' : `brightness(var(--carousel-brightness-${Math.min(distance, 3)}))`,
+  }
 }
 
 interface RecommendFocusCardProps {
   active: boolean
   carouselIndex: number
   focusIndex: number
-  isFavorite: boolean
   isResolving: boolean
   track: Track
-  onFavorite: () => void
   onPlay: () => void
   onSelect: () => void
 }
@@ -140,47 +177,34 @@ function RecommendFocusCard({
   carouselIndex,
   focusIndex,
   active,
-  isFavorite,
   isResolving,
   onPlay,
-  onFavorite,
   onSelect,
 }: RecommendFocusCardProps) {
   const offset = carouselIndex - focusIndex
-  const isFocused = offset === 0
-  const distance = Math.abs(offset)
-  const hidden = Math.abs(offset) > 3
-  const cardWidth = distance === 0 ? 300 : distance === 1 ? 260 : distance === 2 ? 200 : 128
-  const cardHeight = distance === 0 ? 400 : distance === 1 ? 330 : distance === 2 ? 260 : 226
-  const translateX = offset * (distance <= 1 ? 138 : 112)
-  const translateY = distance === 0 ? 0 : distance === 1 ? 8 : 20
 
   return (
     <MediaCard
       active={active}
       coverUrl={track.coverUrl}
-      overlayClassName="bg-gradient-to-t from-black/84 via-black/20 to-white/8"
+      overlayClassName="media-shade media-shade-recommend"
       className={cn(
         'absolute left-1/2 top-1/2 transition-all duration-500',
-        hidden && 'pointer-events-none opacity-0',
+        Math.abs(offset) > 3 && 'pointer-events-none',
       )}
-      style={{
-        width: cardWidth,
-        height: cardHeight,
-        transform: `translate(calc(-50% + ${translateX}px), calc(-50% + ${translateY}px))`,
-        zIndex: 30 - Math.abs(offset),
-        opacity: hidden ? 0 : 1,
-        filter: isFocused ? 'brightness(1)' : `brightness(${Math.max(0.38, 0.76 - distance * 0.12)})`,
-      }}
+      style={carouselCardStyle(offset)}
     >
-      <button type="button" className="absolute inset-0 z-0 text-left" onClick={onSelect}>
-        <div className="absolute bottom-5 left-5 right-5 z-10">
-          <p className="line-clamp-2 bg-transparent text-xl font-semibold text-white">{track.title}</p>
-          <p className="mt-1 truncate bg-transparent text-sm text-white/70">{track.artists.join(' / ')}</p>
+      <button type="button" className="absolute inset-0 z-0 text-left" aria-current={offset === 0 ? true : undefined} tabIndex={Math.abs(offset) > 3 ? -1 : 0} onClick={onSelect}>
+        <div className="media-caption absolute inset-x-0 bottom-0 z-10 px-5 pb-5">
+          <div className="flex min-w-0 items-start gap-2">
+            <p className="line-clamp-2 bg-transparent text-xl font-semibold">{track.title}</p>
+            {trackPlaybackRequirement(track) === 'vip' && <VipBadge tier={playbackMembership(track.provider, track.providerData.playbackMembership)} />}
+          </div>
+          <p className="media-subtitle mt-1 truncate bg-transparent text-sm">{track.artists.join(' / ')}</p>
         </div>
       </button>
 
-      <div className="absolute bottom-5 right-5 z-30 flex gap-2">
+      {offset === 0 && <div className="absolute top-5 left-5 z-30 flex gap-2">
         <Button
           type="button"
           size="icon"
@@ -194,20 +218,9 @@ function RecommendFocusCard({
         >
           {isResolving ? <Loader2 className="animate-spin" /> : <Play className="fill-current" />}
         </Button>
-        <Button
-          type="button"
-          size="icon"
-          variant="subtle"
-          aria-label="收藏歌曲"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation()
-            onFavorite()
-          }}
-        >
-          <Heart className={cn(isFavorite && 'fill-current text-app-accent')} />
-        </Button>
-      </div>
+        <FavoriteButton track={track} floating />
+        <AddToPlaylist track={track} floating />
+      </div>}
     </MediaCard>
   )
 }

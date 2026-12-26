@@ -1,8 +1,10 @@
 import { ApiError, requestJson } from '@/shared/api/browser'
 import type { AccountContext, SettingsData, UiStateData, Versioned } from '@/shared/contracts'
 import { defaultCloudSettings, normalizeCloudSettings } from '@/shared/lib/settingsState'
-import { defaultUiState, normalizeUiState } from '@/shared/lib/uiState'
-import { normalizeSettingsSnapshot, normalizeUiSnapshot, readSettings, readUiState, settingsPath, uiStatePath } from './accountPreferenceApi'
+import { defaultUiState } from '@/shared/lib/uiState'
+import { normalizeSettingsSnapshot, readSettings, settingsPath } from './accountPreferenceApi'
+import { updateDeviceUi } from '@/shared/lib/deviceState'
+import { notify } from '@/shared/api/notice'
 import { accountGeneration, accountStore } from './useAccountState'
 
 type Patch<T> = (data: T) => T
@@ -49,46 +51,28 @@ const saveSettings = serialize(
   (account, value) => accountStore.getState().publishPreference(account, 'settings', value),
 )
 
-const saveUiState = serialize(
-  uiStatePath, defaultUiState, readUiState, normalizeUiState, normalizeUiSnapshot,
-  () => accountStore.getState().playerData?.uiState,
-  (account, value) => accountStore.getState().publishPreference(account, 'uiState', value),
-)
-
-function changedFields<T extends object>(previous: T, next: T) {
-  return Object.fromEntries(Object.entries(next).filter(([key, value]) => !Object.is(previous[key as keyof T], value))) as Partial<T>
-}
-
-const legacyPlayerDrafts = new WeakMap<AbortSignal, SettingsData['player']>()
-const legacyIndexes = new WeakMap<AbortSignal, UiStateData['recommendActiveIndexes']>()
-
-export async function saveSettingsPatch(account: AccountContext, patch: Patch<SettingsData> | SettingsData) {
-  const signal = accountGeneration(account)
-  if (typeof patch === 'function') return saveSettings(account, signal, patch)
-
-  // B端当前传入完整的播放器视图，从连续提交的草稿提取本次改动。
-  const previous = legacyPlayerDrafts.get(signal) ?? accountStore.getState().playerData?.settings.data?.player ?? defaultCloudSettings.player
-  const { background: previousBackground, ...previousFields } = previous
-  const { background: nextBackground, ...nextFields } = patch.player
-  const fields = changedFields(previousFields, nextFields)
-  const background = changedFields(previousBackground, nextBackground)
-  legacyPlayerDrafts.set(signal, patch.player)
-  const saved = await saveSettings(account, signal, (data) => ({
-    ...data, player: { ...data.player, ...fields, background: { ...data.player.background, ...background } },
-  }))
-  if (legacyPlayerDrafts.get(signal) === patch.player && saved.data) legacyPlayerDrafts.set(signal, saved.data.player)
+async function saveUiState(account: AccountContext, signal: AbortSignal, patch: Patch<UiStateData>) {
+  const { session } = accountStore.getState()
+  signal.throwIfAborted()
+  if (!session.user) throw new Error('请重新登录')
+  let saved
+  try {
+    saved = await updateDeviceUi(session.user, patch)
+  } catch {
+    signal.throwIfAborted()
+    notify({ message: '未能保存本机浏览位置', tone: 'warning' })
+    const local = accountStore.getState().playerData?.uiState
+    saved = { version: local?.version ?? 0, data: patch(local?.data ?? defaultUiState) }
+  }
+  signal.throwIfAborted()
+  accountStore.getState().publishPreference(account, 'uiState', saved)
   return saved
 }
 
-export async function saveUiStatePatch(account: AccountContext, patch: Patch<UiStateData> | UiStateData) {
-  const signal = accountGeneration(account)
-  if (typeof patch === 'function') return saveUiState(account, signal, patch)
+export async function saveSettingsPatch(account: AccountContext, patch: Patch<SettingsData>) {
+  return saveSettings(account, accountGeneration(account), patch)
+}
 
-  // 推荐页传入完整视图，滚动位置仍由滚动记忆的字段更新维护。
-  const previous = legacyIndexes.get(signal) ?? accountStore.getState().playerData?.uiState.data?.recommendActiveIndexes ?? defaultUiState.recommendActiveIndexes
-  const changes = changedFields(previous, patch.recommendActiveIndexes)
-  legacyIndexes.set(signal, patch.recommendActiveIndexes)
-  return saveUiState(account, signal, (data) => ({
-    ...data, recommendActiveIndexes: { ...data.recommendActiveIndexes, ...changes },
-  }))
+export async function saveUiStatePatch(account: AccountContext, patch: Patch<UiStateData>) {
+  return saveUiState(account, accountGeneration(account), patch)
 }

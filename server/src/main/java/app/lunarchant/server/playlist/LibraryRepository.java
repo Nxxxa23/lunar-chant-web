@@ -1,9 +1,12 @@
 package app.lunarchant.server.playlist;
 
+import app.lunarchant.server.internal.ApiFailure;
+import app.lunarchant.server.playlist.PlaylistModels.ImportReceipt;
 import app.lunarchant.server.playlist.PlaylistModels.Member;
 import app.lunarchant.server.playlist.PlaylistModels.Origin;
 import app.lunarchant.server.playlist.PlaylistModels.PlatformPlaylist;
 import app.lunarchant.server.playlist.PlaylistModels.Playlist;
+import app.lunarchant.server.playlist.PlaylistModels.SavedMember;
 import app.lunarchant.server.track.Track;
 import app.lunarchant.server.track.TrackRepository;
 import java.sql.Types;
@@ -42,18 +45,18 @@ class LibraryRepository {
         """
         SELECT p.id, p.provider AS playlist_provider, p.provider_playlist_id, p.provider_owner_user_id,
           p.global_collection_id, p.title AS playlist_title, p.description, p.cover_url AS playlist_cover,
-          p.synced_at, m.provider_entry_id, m.origin,
+          p.synced_at, m.id AS member_id, m.provider_entry_id, m.origin,
         """
             + TRACK_COLUMNS
             + """
 
-        FROM lunarchant.playlist_snapshot p
-        LEFT JOIN lunarchant.playlist_item m ON m.playlist_id = p.id
+        FROM lunarchant.site_playlist p
+        LEFT JOIN lunarchant.playlist_member m ON m.playlist_id = p.id
         LEFT JOIN lunarchant.track t ON t.id = m.track_id
         WHERE p.account_id = ?
         """
             + filter
-            + " ORDER BY p.sort_order, p.id, m.sort_order",
+            + " ORDER BY p.id DESC, m.sort_order",
         rows -> {
           Map<Long, Playlist> result = new LinkedHashMap<>();
           while (rows.next()) {
@@ -78,7 +81,8 @@ class LibraryRepository {
               playlist
                   .members()
                   .add(
-                      new Member(
+                      new SavedMember(
+                          rows.getString("member_id"),
                           tracks.mapTrack(rows),
                           rows.getString("provider_entry_id"),
                           Origin.valueOf(rows.getString("origin"))));
@@ -89,52 +93,68 @@ class LibraryRepository {
         playlistId == null ? new Object[] {accountId} : new Object[] {accountId, playlistId});
   }
 
-  Map<String, SavedPlaylist> snapshotKeys(long accountId) {
-    return jdbc.query(
-        "SELECT provider_playlist_id, id, sort_order FROM lunarchant.playlist_snapshot WHERE account_id = ?",
-        rows -> {
-          Map<String, SavedPlaylist> keys = new LinkedHashMap<>();
-          while (rows.next()) {
-            keys.put(rows.getString(1), new SavedPlaylist(rows.getLong(2), rows.getLong(3)));
-          }
-          return keys;
-        },
-        accountId);
+  Optional<Long> receipt(long user, ImportReceipt input) {
+    return jdbc
+        .queryForList(
+            """
+    SELECT playlist_id FROM lunarchant.playlist_import WHERE account_id=? AND request_id=? AND provider=? AND provider_playlist_id=?
+    """,
+            Long.class,
+            user,
+            input.requestId().toString(),
+            input.provider(),
+            input.providerPlaylistId())
+        .stream()
+        .findFirst();
   }
 
-  long savePlaylist(
-      long accountId,
-      SavedPlaylist previous,
-      PlatformPlaylist playlist,
-      long order,
-      LocalDateTime syncedAt) {
-    if (previous != null) {
-      jdbc.update(
-          """
-          UPDATE lunarchant.playlist_snapshot SET provider_owner_user_id = ?, global_collection_id = ?,
-            title = ?, description = ?, cover_url = ?, sort_order = ?, synced_at = ?, version = version + 1
-          WHERE account_id = ? AND id = ?
-          """,
-          playlist.providerOwnerUserId(),
-          playlist.globalCollectionId(),
-          playlist.title(),
-          playlist.description(),
-          playlist.coverUrl(),
-          order,
-          syncedAt,
-          accountId,
-          previous.id());
-      return previous.id();
-    }
+  void recordImport(long user, ImportReceipt input, long id) {
+    jdbc.update(
+        "INSERT INTO lunarchant.playlist_import(account_id,request_id,provider,provider_playlist_id,playlist_id) VALUES (?,?,?,?,?)",
+        user,
+        input.requestId().toString(),
+        input.provider(),
+        input.providerPlaylistId(),
+        id);
+  }
 
+  String availableTitle(long user, String title, long exceptId) {
+    String base = title.strip();
+    var used =
+        new java.util.HashSet<>(
+            jdbc.queryForList(
+                "SELECT title FROM lunarchant.site_playlist WHERE account_id=? AND id<>?",
+                String.class,
+                user,
+                exceptId));
+    if (!used.contains(base)) return base;
+    for (long i = 2; ; i++) {
+      String suffix = "（" + i + "）";
+      int end = Math.min(base.length(), 510 - suffix.length());
+      if (Character.isHighSurrogate(base.charAt(end - 1))) end--;
+      String candidate = base.substring(0, end) + suffix;
+      if (!used.contains(candidate)) return candidate;
+    }
+  }
+
+  void rename(long user, long id, String title) {
+    if (jdbc.update(
+            "UPDATE lunarchant.site_playlist SET title=? WHERE account_id=? AND id=?",
+            availableTitle(user, title, id),
+            user,
+            id)
+        != 1) throw ApiFailure.notFound();
+  }
+
+  long savePlaylist(long accountId, PlatformPlaylist playlist, LocalDateTime syncedAt) {
     GeneratedKeyHolder keys = new GeneratedKeyHolder();
     client
         .sql(
             """
-            INSERT INTO lunarchant.playlist_snapshot
+            INSERT INTO lunarchant.site_playlist
               (account_id, provider, provider_playlist_id, provider_owner_user_id, global_collection_id,
-               title, description, cover_url, sort_order, version, synced_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+               title, description, cover_url, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """)
         .params(
             accountId,
@@ -142,10 +162,9 @@ class LibraryRepository {
             playlist.providerPlaylistId(),
             playlist.providerOwnerUserId(),
             playlist.globalCollectionId(),
-            playlist.title(),
+            availableTitle(accountId, playlist.title(), 0),
             playlist.description(),
             playlist.coverUrl(),
-            order,
             syncedAt)
         .update(keys, "id");
     return Objects.requireNonNull(keys.getKey()).longValue();
@@ -153,13 +172,26 @@ class LibraryRepository {
 
   void deletePlaylist(long accountId, long playlistId) {
     jdbc.update(
-        "DELETE FROM lunarchant.playlist_snapshot WHERE account_id = ? AND id = ?",
+        "DELETE FROM lunarchant.site_playlist WHERE account_id = ? AND id = ?",
         accountId,
         playlistId);
   }
 
-  void replaceMembers(long playlistId, List<Member> members, Map<String, Long> trackIds) {
-    jdbc.update("DELETE FROM lunarchant.playlist_item WHERE playlist_id = ?", playlistId);
+  void insertMembers(long playlistId, List<Member> members, Map<String, Long> trackIds) {
+    insertMembers(playlistId, members, trackIds, 0);
+  }
+
+  void appendMembers(long playlistId, List<Member> members, Map<String, Long> trackIds) {
+    long start =
+        jdbc.queryForObject(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM lunarchant.playlist_member WHERE playlist_id = ?",
+            Long.class,
+            playlistId);
+    insertMembers(playlistId, members, trackIds, start);
+  }
+
+  private void insertMembers(
+      long playlistId, List<Member> members, Map<String, Long> trackIds, long order) {
     if (members.isEmpty()) {
       return;
     }
@@ -167,13 +199,12 @@ class LibraryRepository {
         client
             .sql(
                 """
-        INSERT INTO lunarchant.playlist_item (playlist_id, sort_order, track_id, provider_entry_id, origin)
+        INSERT INTO lunarchant.playlist_member (playlist_id, sort_order, track_id, provider_entry_id, origin)
         VALUES (?, ?, ?, ?, ?)
         """)
             .batch();
-    int order = 0;
     for (Member member : members) {
-      int position = order++;
+      long position = order++;
       batch.entry(
           row ->
               row.param(1, playlistId)
@@ -187,32 +218,64 @@ class LibraryRepository {
 
   boolean ownsPlaylist(long accountId, long playlistId) {
     return !jdbc.queryForList(
-            "SELECT id FROM lunarchant.playlist_snapshot WHERE account_id = ? AND id = ?",
+            "SELECT id FROM lunarchant.site_playlist WHERE account_id = ? AND id = ?",
             Long.class,
             accountId,
             playlistId)
         .isEmpty();
   }
 
-  void appendLocalMember(long accountId, long playlistId, long trackId) {
-    int inserted =
-        jdbc.update(
-            """
-        INSERT INTO lunarchant.playlist_item (playlist_id, sort_order, track_id, origin)
-        SELECT ?, COALESCE((SELECT MAX(sort_order) + 1 FROM lunarchant.playlist_item WHERE playlist_id = ?), 0), ?, 'LOCAL'
-        WHERE NOT EXISTS (SELECT 1 FROM lunarchant.playlist_item WHERE playlist_id = ? AND track_id = ?)
+  void appendLocalMember(long playlistId, long trackId) {
+    jdbc.update(
+        """
+        INSERT INTO lunarchant.playlist_member (playlist_id, sort_order, track_id, origin)
+        SELECT ?, COALESCE((SELECT MAX(sort_order) + 1 FROM lunarchant.playlist_member WHERE playlist_id = ?), 0), ?, 'LOCAL'
         """,
+        playlistId,
+        playlistId,
+        trackId);
+  }
+
+  void removeMember(long playlistId, long memberId) {
+    if (jdbc.update(
+            "DELETE FROM lunarchant.playlist_member WHERE playlist_id=? AND id=?",
             playlistId,
-            playlistId,
-            trackId,
-            playlistId,
-            trackId);
-    if (inserted != 0) {
+            memberId)
+        != 1) throw ApiFailure.notFound();
+  }
+
+  void indexMembers(long accountId, long playlistId, LocalDateTime now, boolean favorite) {
+    jdbc.update(
+        """
+    INSERT INTO lunarchant.account_track (account_id,track_id,updated_at)
+    SELECT ?,m.track_id,? FROM lunarchant.playlist_member m
+    WHERE m.playlist_id=? AND NOT EXISTS (SELECT 1 FROM lunarchant.account_track a WHERE a.account_id=? AND a.track_id=m.track_id)
+    GROUP BY m.track_id ORDER BY MIN(m.sort_order)
+    """,
+        accountId,
+        now,
+        playlistId,
+        accountId);
+    if (favorite)
       jdbc.update(
-          "UPDATE lunarchant.playlist_snapshot SET version = version + 1 WHERE account_id = ? AND id = ?",
+          """
+    INSERT INTO lunarchant.account_favorite(account_id,track_id)
+    SELECT ?,m.track_id FROM lunarchant.playlist_member m
+    WHERE m.playlist_id=? AND NOT EXISTS (SELECT 1 FROM lunarchant.account_favorite f WHERE f.account_id=? AND f.track_id=m.track_id)
+    GROUP BY m.track_id ORDER BY MIN(m.sort_order) DESC
+    """,
           accountId,
-          playlistId);
-    }
+          playlistId,
+          accountId);
+  }
+
+  List<Track> favoriteTracks(long accountId) {
+    return jdbc.query(
+        "SELECT "
+            + TRACK_COLUMNS
+            + " FROM lunarchant.account_favorite f JOIN lunarchant.track t ON t.id=f.track_id WHERE f.account_id=? ORDER BY f.sort_order DESC",
+        (row, index) -> tracks.mapTrack(row),
+        accountId);
   }
 
   List<Track> library(long accountId) {
@@ -261,7 +324,7 @@ class LibraryRepository {
     return jdbc.queryForList(
         """
         SELECT t.public_id FROM lunarchant.account_favorite f JOIN lunarchant.track t ON t.id = f.track_id
-        WHERE f.account_id = ? ORDER BY f.sort_order
+        WHERE f.account_id = ? ORDER BY f.sort_order DESC
         """,
         String.class,
         accountId);
@@ -286,19 +349,4 @@ class LibraryRepository {
           trackId);
     }
   }
-
-  void replaceFavorites(long accountId, List<Long> trackIds) {
-    jdbc.update("DELETE FROM lunarchant.account_favorite WHERE account_id = ?", accountId);
-    if (trackIds.isEmpty()) {
-      return;
-    }
-    var batch =
-        client
-            .sql("INSERT INTO lunarchant.account_favorite (account_id, track_id) VALUES (?, ?)")
-            .batch();
-    trackIds.forEach(trackId -> batch.entry(List.of(accountId, trackId)));
-    batch.update();
-  }
-
-  record SavedPlaylist(long id, long sortOrder) {}
 }

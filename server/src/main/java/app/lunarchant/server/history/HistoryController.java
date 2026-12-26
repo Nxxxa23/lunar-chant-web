@@ -35,8 +35,12 @@ class HistoryController {
   }
 
   @GetMapping("/summary")
-  Summary summary(@RequestHeader HttpHeaders headers, @RequestParam String tz) {
-    return history.summary(SessionHeaders.from(headers), tz);
+  Summary summary(
+      @RequestHeader HttpHeaders headers,
+      @RequestParam String tz,
+      @RequestParam(required = false) String provider) {
+    return history.summary(
+        SessionHeaders.from(headers), tz, provider == null ? "netease" : provider);
   }
 
   @PutMapping("/events/{eventId}")

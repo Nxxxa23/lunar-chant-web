@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import { test, type TestContext } from "node:test";
-import type { AccountSummary, Track } from "@/shared/contracts";
+import type { Track } from "@/shared/contracts";
 
 const testRequire = createRequire(__filename);
 const marker = testRequire.resolve("server-only");
@@ -15,18 +15,28 @@ const { GET: getPlaylist }: typeof import("@/app/api/v1/playlists/[id]/route") =
   testRequire("../../src/app/api/v1/playlists/[id]/route");
 const { GET: getFavorites }: typeof import("@/app/api/v1/favorites/route") =
   testRequire("../../src/app/api/v1/favorites/route");
-const { GET: getLibrary }: typeof import("@/app/api/v1/me/library/route") =
-  testRequire("../../src/app/api/v1/me/library/route");
 const {
-  PUT: putLibraryTrack,
-}: typeof import("@/app/api/v1/me/library/tracks/[trackId]/route") =
-  testRequire("../../src/app/api/v1/me/library/tracks/[trackId]/route");
+  PUT: putFavorite,
+}: typeof import("@/app/api/v1/favorites/[trackId]/route") = testRequire(
+  "../../src/app/api/v1/favorites/[trackId]/route",
+);
+const { POST: create }: typeof import("@/app/api/v1/playlists/route") =
+  testRequire("../../src/app/api/v1/playlists/route");
 const {
-  PUT: putSnapshotTrack,
-}: typeof import("@/app/api/v1/playlist-snapshots/[id]/tracks/[trackId]/route") =
-  testRequire(
-    "../../src/app/api/v1/playlist-snapshots/[id]/tracks/[trackId]/route",
-  );
+  PATCH: rename,
+  DELETE: remove,
+}: typeof import("@/app/api/v1/playlists/[id]/route") = testRequire(
+  "../../src/app/api/v1/playlists/[id]/route",
+);
+const {
+  POST: addMember,
+}: typeof import("@/app/api/v1/playlists/[id]/members/route") = testRequire(
+  "../../src/app/api/v1/playlists/[id]/members/route",
+);
+const {
+  DELETE: removeMember,
+}: typeof import("@/app/api/v1/playlists/[id]/members/[memberId]/route") =
+  testRequire("../../src/app/api/v1/playlists/[id]/members/[memberId]/route");
 
 const site = "https://a05.example.test";
 const backend = "http://127.0.0.1:18005";
@@ -42,37 +52,33 @@ const track: Track = {
   durationMs: 120_000,
   providerData: { example: true, empty: null },
 };
-const account: AccountSummary = {
-  id: "25",
-  provider: "netease",
-  providerUserId: "51",
-  nickname: "测试账号",
-  avatarUrl: null,
-  vip: false,
-};
-
 process.env.APP_PUBLIC_ORIGIN = site;
 process.env.APP_INTERNAL_BASE_URL = backend;
 process.env.APP_INTERNAL_TOKEN = "a05-test-token";
 
 function request(
   path: string,
-  options: { revision?: string; body?: unknown; origin?: string } = {},
+  options: {
+    revision?: string;
+    body?: unknown;
+    origin?: string;
+    method?: string;
+  } = {},
 ) {
   const headers = new Headers({
     Cookie: "lunarchant_session=fixture-session; other=private",
     "X-Request-Id": requestId,
-    "X-Account-Id": account.id,
+    "X-Account-Id": "1",
     "X-Session-Revision": options.revision ?? "3",
   });
-  const isWrite = options.body !== undefined;
+  const isWrite = options.body !== undefined || options.method === "DELETE";
   if (isWrite) {
     headers.set("Origin", options.origin ?? site);
     headers.set("Content-Type", "application/json");
   }
   return new Request(`${site}/api/v1${path}`, {
     headers,
-    method: isWrite ? "PUT" : "GET",
+    method: options.method ?? (isWrite ? "PUT" : "GET"),
     body: isWrite ? JSON.stringify(options.body) : undefined,
   });
 }
@@ -91,12 +97,18 @@ function useBackend(t: TestContext, respond: (call: Call) => Response) {
     assert.equal(headers.get("Cookie"), null);
     if (url.pathname === "/internal/v1/session") {
       return Response.json({
-        activeAccount: account,
-        accounts: [account],
+        user: {
+          id: "1",
+          username: "fixture_user",
+          storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+        },
+        bindingRevision: 1,
+
+        accounts: [],
         revision: 3,
       });
     }
-    assert.equal(headers.get("X-Account-Id"), account.id);
+    assert.equal(headers.get("X-Account-Id"), "1");
     assert.equal(headers.get("X-Session-Revision"), "3");
     const call = {
       path: decodeURIComponent(url.pathname),
@@ -116,29 +128,36 @@ async function expectPrivate(response: Response, status: number) {
   return response.json();
 }
 
-test("A05 route handlers forward scoped reads and writes with the published response shapes", async (t) => {
+test("unbound users can create mixed lists, edit duplicates by member ID and update hearts", async (t) => {
+  const other: Track = {
+    ...track,
+    provider: "kugou",
+    providerTrackKey: "abc",
+    id: "kugou:YWJj",
+  };
+  const tracks = [track, other, track];
   const playlist = {
     id: "8",
-    members: [{ track, providerEntryId: null, origin: "LOCAL" }],
+    title: "旅行",
+    members: tracks.map((track, i) => ({
+      track,
+      memberId: String(i + 1),
+      providerEntryId: null,
+      origin: "LOCAL",
+    })),
   };
-  const calls = useBackend(t, ({ path }) => {
-    if (path.endsWith("/playlists"))
+  const calls = useBackend(t, ({ method, path }) => {
+    if (path.endsWith("/playlists") && method === "GET")
       return Response.json({ items: [playlist] });
-    if (path.endsWith("/playlists/8")) return Response.json(playlist);
     if (path.endsWith("/favorites"))
-      return Response.json({ trackIds: [track.id] });
-    if (path.endsWith("/me/library")) return Response.json({ items: [track] });
-    if (path.includes("/playlist-snapshots/"))
-      return Response.json({ playlist, present: true });
-    return Response.json(track);
+      return Response.json({ trackIds: [track.id], items: [track] });
+    if (method === "PUT")
+      return Response.json({ trackId: track.id, present: false });
+    if (method === "DELETE" && path.endsWith("/playlists/8"))
+      return new Response(null, { status: 204 });
+    return Response.json(playlist);
   });
   const detail = { params: Promise.resolve({ id: playlist.id }) };
-  const libraryTrack = { params: Promise.resolve({ trackId: track.id }) };
-  const snapshotTrack = {
-    params: Promise.resolve({ id: playlist.id, trackId: track.id }),
-  };
-  const libraryPath = `/me/library/tracks/${track.id}`;
-  const snapshotPath = `/playlist-snapshots/8/tracks/${track.id}`;
   assert.deepEqual(
     await expectPrivate(await getPlaylists(request("/playlists")), 200),
     { items: [playlist] },
@@ -152,59 +171,124 @@ test("A05 route handlers forward scoped reads and writes with the published resp
   );
   assert.deepEqual(
     await expectPrivate(await getFavorites(request("/favorites")), 200),
-    { trackIds: [track.id] },
+    { trackIds: [track.id], items: [track] },
   );
-  assert.deepEqual(
-    await expectPrivate(await getLibrary(request("/me/library")), 200),
-    { items: [track] },
+  const favorite = "/favorites/" + track.id;
+  await expectPrivate(
+    await putFavorite(request(favorite, { body: { track, present: false } }), {
+      params: Promise.resolve({ trackId: track.id }),
+    }),
+    200,
   );
-  assert.deepEqual(
-    await expectPrivate(
-      await putLibraryTrack(
-        request(libraryPath, { body: { track } }),
-        libraryTrack,
-      ),
-      200,
+  await expectPrivate(
+    await create(
+      request("/playlists", {
+        method: "POST",
+        body: { title: " 旅行 ", tracks },
+      }),
     ),
-    track,
+    201,
   );
-  assert.deepEqual(
-    await expectPrivate(
-      await putSnapshotTrack(
-        request(snapshotPath, { body: { present: true, track } }),
-        snapshotTrack,
-      ),
-      200,
+  await expectPrivate(
+    await rename(
+      request("/playlists/8", { method: "PATCH", body: { title: "晚风" } }),
+      detail,
     ),
-    { playlist, present: true },
+    200,
+  );
+  await expectPrivate(
+    await addMember(
+      request("/playlists/8/members", { method: "POST", body: { track } }),
+      detail,
+    ),
+    200,
+  );
+  await expectPrivate(
+    await addMember(
+      request("/playlists/8/members", {
+        method: "POST",
+        body: { tracks: [track, other] },
+      }),
+      detail,
+    ),
+    200,
+  );
+  await expectPrivate(
+    await removeMember(
+      request("/playlists/8/members/3", { method: "DELETE" }),
+      {
+        params: Promise.resolve({ id: "8", memberId: "3" }),
+      },
+    ),
+    200,
+  );
+  assert.equal(
+    (await remove(request("/playlists/8", { method: "DELETE" }), detail))
+      .status,
+    204,
   );
   assert.deepEqual(calls, [
     { method: "GET", path: "/internal/v1/playlists", body: undefined },
     { method: "GET", path: "/internal/v1/playlists/8", body: undefined },
     { method: "GET", path: "/internal/v1/favorites", body: undefined },
-    { method: "GET", path: "/internal/v1/me/library", body: undefined },
-    { method: "PUT", path: `/internal/v1${libraryPath}`, body: { track } },
     {
       method: "PUT",
-      path: `/internal/v1${snapshotPath}`,
-      body: { present: true, track },
+      path: "/internal/v1" + favorite,
+      body: { track, present: false },
     },
+    {
+      method: "POST",
+      path: "/internal/v1/playlists",
+      body: { title: "旅行", tracks },
+    },
+    {
+      method: "PATCH",
+      path: "/internal/v1/playlists/8",
+      body: { title: "晚风" },
+    },
+    {
+      method: "POST",
+      path: "/internal/v1/playlists/8/members",
+      body: { track },
+    },
+    {
+      method: "POST",
+      path: "/internal/v1/playlists/8/members",
+      body: { tracks: [track, other] },
+    },
+    {
+      method: "DELETE",
+      path: "/internal/v1/playlists/8/members/3",
+      body: undefined,
+    },
+    { method: "DELETE", path: "/internal/v1/playlists/8", body: undefined },
   ]);
 });
 
 test("A05 rejects malformed identifiers, stale sessions and foreign writes before forwarding a resource call", async (t) => {
   const calls = useBackend(t, () => assert.fail("Unexpected resource call"));
-  const path = `/playlist-snapshots/8/tracks/${track.id}`;
+  const path = `/favorites/${track.id}`;
   const ctx = { params: Promise.resolve({ id: "8", trackId: track.id }) };
   const malformed = [
-    { present: false, track },
+    { present: "false", track },
     { present: true, track: { ...track, id: "netease:NDI" } },
     { present: true, track: { ...track, providerTrackKey: "124" } },
     { present: true, track: { ...track, durationMs: 1.5 } },
     { present: true, track: { ...track, providerData: { nested: {} } } },
   ];
   for (const body of malformed) {
-    const result = await putSnapshotTrack(request(path, { body }), ctx);
+    const result = await putFavorite(request(path, { body }), ctx);
+    assert.equal((await expectPrivate(result, 400)).code, "INVALID_REQUEST");
+  }
+  for (const body of [
+    { track, tracks: [track] },
+    { tracks: [] },
+    { tracks: [track, null] },
+  ]) {
+    const result = await addMember(
+      request("/playlists/8/members", { method: "POST", body }),
+      ctx,
+    );
     assert.equal((await expectPrivate(result, 400)).code, "INVALID_REQUEST");
   }
   const invalidDetail = {
@@ -219,7 +303,7 @@ test("A05 rejects malformed identifiers, stale sessions and foreign writes befor
     ).code,
     "INVALID_REQUEST",
   );
-  const crossOrigin = await putSnapshotTrack(
+  const crossOrigin = await putFavorite(
     request(path, {
       origin: "https://elsewhere.test",
       body: { present: true, track },

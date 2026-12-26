@@ -1,9 +1,13 @@
-import { platformFetch } from './request'
+import type { RemoteList } from '@/shared/contracts'
+import type { PlaybackQuality } from '@/shared/lib/playbackQuality'
+import { trackId } from '@/shared/lib/trackContract'
+import { qqRead, sdkSession, invalidQqResponse } from './qqSdk'
+import { cookieToJson } from 'qqmusic-api-enhanced'
+import { PlatformError, platformFetch, rejectedPlatformCredential, reportPlatformFailure, upstreamFailure } from './request'
 import crypto from 'node:crypto'
 import type {
   KugouLyricsResult,
   RemotePlaylist,
-  RemotePlaylistMutationResult,
   TimedLyricLine,
   Track,
 } from '@/shared/types'
@@ -26,12 +30,18 @@ interface MidUrlInfo {
 }
 
 export async function searchQqTracks(keyword: string, cookie: string, page = 1, limit = 30): Promise<Track[]> {
+  const result = await getQqSearchPage(keyword, page, limit, cookie)
+  return result.tracks.filter((track): track is Track => track !== null)
+}
+
+export async function getQqSearchPage(keyword: string, page: number, limit: number, cookie = '') {
   const trimmedKeyword = keyword.trim()
 
   if (!trimmedKeyword) {
-    return []
+    return { tracks: [], total: 0 }
   }
 
+  const operation = 'qq-search'
   const response = await qqGet('https://c.y.qq.com/soso/fcgi-bin/client_search_cp', {
     format: 'json',
     outCharset: 'utf-8',
@@ -48,56 +58,132 @@ export async function searchQqTracks(keyword: string, cookie: string, page = 1, 
     n: String(limit),
     p: String(page),
     catZhida: '1',
-  }, cookie, 'https://y.qq.com/portal/search.html')
+  }, cookie, 'https://y.qq.com/portal/search.html', operation)
 
-  return normalizeQqTracks(response.body)
+  const root = asRecord(response.body)
+  assertQqSuccess(root, response.status, operation)
+  const song = asRecord(asRecord(root.data).song)
+  const total = firstNumber(song.totalnum)
+  if (!Array.isArray(song.list) || total === null || !Number.isSafeInteger(total) || total < 0) {
+    throw qqResponseError(response.status, operation)
+  }
+
+  const incompleteIds = song.list.flatMap((value) => {
+    const source = qqSongRecord(value)
+    const id = firstNumber(source.songid, source.songId, source.id)
+    return !qqSongMid(source) && id !== null && Number.isSafeInteger(id) && id > 0 ? [id] : []
+  })
+  let details = new Map<number, Record<string, unknown>>()
+  if (incompleteIds.length) {
+    try {
+      details = await getQqSongDetails([...new Set(incompleteIds)])
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      reportPlatformFailure('qq-search-track-details', error)
+    }
+  }
+
+  const tracks = song.list.map((value) => {
+    const source = qqSongRecord(value)
+    const id = firstNumber(source.songid, source.songId, source.id)
+    const detail = id === null ? undefined : details.get(id)
+    return normalizeQqSong(detail ? { ...source, ...detail } : source)
+  })
+  const unmapped = tracks.filter((track) => track === null).length
+  if (unmapped && unmapped === tracks.length) throw qqResponseError(response.status, 'qq-search-track-identity')
+  if (unmapped) {
+    reportPlatformFailure('qq-search-track-identity', new PlatformError(502, 'QQ_TRACK_IDENTITY_MISSING', '部分QQ音乐曲目缺少歌曲标识', {
+      provider: 'qq', operation: 'qq-search-track-identity', upstreamStatus: response.status, upstreamMessage: unmapped + '/' + tracks.length,
+    }))
+  }
+  return { tracks, total }
 }
 
-export async function getQqDailyRecommend(cookie: string): Promise<Track[]> {
-  const payload = {
-    comm: createQqComm(cookie),
-    recommend: {
-      method: 'get_recommend',
-      module: 'music.web_srf_svr',
-      param: {
-        page: 0,
-        num: 30,
-        uin: 0,
-        login: 0,
-      },
+async function getQqSongDetails(ids: number[]) {
+  const operation = 'qq-search-track-details'
+  const { data, status } = await qqMusicuRead(operation, 'music.trackInfo.UniformRuleCtrl', 'CgiGetTrackInfo', {
+    ids, ctx: 0, client: 1, types: ids.map(() => 0), modify_stamp: ids.map(() => 0),
+  })
+  if (!Array.isArray(data.tracks)) throw qqResponseError(status, operation)
+  const byId = new Map<number, Record<string, unknown>>()
+  for (const value of data.tracks) {
+    const track = asRecord(value)
+    const id = firstNumber(track.id)
+    if (id !== null && qqSongMid(track)) byId.set(id, track)
+  }
+  return byId
+}
+
+async function qqMusicuRead(operation: string, module: string, method: string, param: Record<string, unknown>, cookie = '') {
+  const response = await platformFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Referer: 'https://y.qq.com/',
+      'User-Agent': USER_AGENT,
+      ...(cookie ? { Cookie: cookie } : {}),
     },
-  }
+    body: JSON.stringify({
+      comm: { ...createQqComm(cookie), uin: cookie ? resolveQqUin(cookie) : 0 },
+      req_0: { module, method, param },
+    }),
+  })
+  if (cookie && response.status === 401) throw rejectedPlatformCredential()
+  const root = asRecord(parseJson(await response.text()))
+  assertQqSuccess(root, response.status, operation)
+  const result = asRecord(root.req_0)
+  assertQqSuccess(result, response.status, operation)
+  return { data: asRecord(result.data), status: response.status }
+}
 
-  try {
-    const response = await qqMusicuRequest(payload, cookie)
-    return normalizeQqTracks(response.body)
-  } catch {
-    return searchQqTracks('流行', cookie)
+function qqResponseError(upstreamStatus: number, operation: string, upstreamCode?: number, upstreamSubcode?: number) {
+  return upstreamFailure(upstreamStatus, { provider: 'qq', operation, upstreamStatus, upstreamCode, upstreamSubcode })
+}
+
+function assertQqSuccess(root: Record<string, unknown>, status: number, operation: string) {
+  const code = firstNumber(root.code)
+  const subcode = firstNumber(root.subcode)
+  if (status < 200 || status >= 300 || code !== 0 || (subcode !== null && subcode !== 0)) {
+    throw qqResponseError(status, operation, code ?? undefined, subcode ?? undefined)
   }
 }
 
-export async function getQqMoreSongs(cookie: string): Promise<Track[]> {
-  const payload = {
-    comm: createQqComm(cookie),
-    new_song: {
-      module: 'newsong.NewSongServer',
-      method: 'get_new_song_info',
-      param: {
-        type: 5,
-        num: 36,
-      },
-    },
-  }
-
-  try {
-    const response = await qqMusicuRequest(payload, cookie)
-    return normalizeQqTracks(response.body)
-  } catch {
-    return searchQqTracks('新歌', cookie)
-  }
+function normalizeQqPublicTracks(rows: unknown, status: number, operation: string) {
+  if (!Array.isArray(rows)) throw qqResponseError(status, operation)
+  const tracks = rows.map(normalizeQqSong).filter((track): track is Track => track !== null)
+  if (rows.length && !tracks.length) throw qqResponseError(status, operation)
+  return tracks
 }
 
-export async function resolveQqTrack(track: Track, cookie: string): Promise<Track> {
+export async function getQqNewSongs(): Promise<Track[]> {
+  const operation = 'qq-recommend-new-songs'
+  const { data, status } = await qqMusicuRead(operation, 'newsong.NewSongServer', 'get_new_song_info', { type: 5 })
+  return normalizeQqPublicTracks(data.songlist, status, operation)
+}
+
+export async function getQqPersonalSongs(cookie: string, section: 'vip' | 'private') {
+  const daily = section === 'vip'
+  const operation = daily ? 'qq-daily' : 'qq-radio'
+  const data = daily
+    ? await qqRead(cookie, operation, 'music.srfDissInfo.aiDissInfo', 'uniform_get_Dissinfo', {
+      dirid: 202, optype: 3, tag: 1, userinfo: 0, pic_dpi: 300,
+    })
+    : await qqRead(cookie, operation, 'music.radioProxy.MbTrackRadioSvr', 'get_radio_track', {
+      id: 99, firstplay: 1, num: 15,
+    })
+  return normalizeQqPublicTracks(daily ? data.songlist : data.tracks, 200, operation)
+}
+
+export async function getQqRisingSongs(limit: number): Promise<Track[]> {
+  const operation = 'qq-recommend-rising-chart'
+  const { data, status } = await qqMusicuRead(operation, 'musicToplist.ToplistInfoServer', 'GetDetail', {
+    topid: 62, offset: 0, num: limit, period: '',
+  })
+  if (asRecord(data.data).title !== '飙升榜') throw qqResponseError(status, operation)
+  return normalizeQqPublicTracks(data.songInfoList, status, operation)
+}
+
+export async function resolveQqTrack(track: Track, cookie: string, quality?: PlaybackQuality): Promise<Track> {
   const songMid = getQqSongMid(track)
   const songId = track.qqSongId ?? ''
 
@@ -105,10 +191,10 @@ export async function resolveQqTrack(track: Track, cookie: string): Promise<Trac
     throw new Error('当前 QQ 音乐歌曲缺少 songmid/songid，无法解析播放地址。')
   }
 
-  const playUrl = await resolveQqAudioUrl(songMid || songId, cookie, track.qqMediaMid)
+  const source = await resolveQqAudioUrl(songMid || songId, cookie, track.qqMediaMid, quality)
 
-  if (!playUrl) {
-    throw new Error('QQ 音乐没有返回可播放地址，可能是版权限制、VIP 限制或登录态失效。')
+  if (!source) {
+    throw new PlatformError(404, 'SOURCE_NOT_FOUND', 'QQ音乐未返回可播放音源。')
   }
 
   return {
@@ -116,7 +202,8 @@ export async function resolveQqTrack(track: Track, cookie: string): Promise<Trac
     source: 'qq',
     qqSongMid: songMid || undefined,
     qqSongId: songId || undefined,
-    audioUrl: playUrl,
+    audioUrl: source.url,
+    resolvedQuality: source.quality,
     updatedAt: new Date().toISOString(),
   }
 }
@@ -129,6 +216,7 @@ export async function getQqLyrics(track: Track, cookie: string): Promise<KugouLy
     return null
   }
 
+  const operation = 'qq-lyrics'
   const response = await qqGet('https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg', {
     format: 'json',
     outCharset: 'utf-8',
@@ -136,32 +224,35 @@ export async function getQqLyrics(track: Track, cookie: string): Promise<KugouLy
     loginUin: resolveQqUin(cookie),
     songmid: songMid,
     songid: songId,
-  }, cookie, 'https://y.qq.com/portal/player.html')
+  }, cookie, 'https://y.qq.com/portal/player.html', operation)
   const root = asRecord(response.body)
-  const lyricText = decodeMaybeBase64(firstString(root.lyric, asRecord(root.response).lyric))
+  assertQqSuccess(root, response.status, operation)
+  const data = 'lyric' in root ? root : asRecord(root.response)
+  if (typeof data.lyric !== 'string') throw qqResponseError(response.status, operation)
+  if (!data.lyric.trim()) return null
 
-  if (lyricText.trim()) {
-    return {
-      kind: 'krc',
-      raw: lyricText,
-      lines: parseQqLrcText(lyricText),
-    }
+  const raw = decodeQqLrc(data.lyric)
+  if (!raw) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', 'QQ音乐未返回可识别的歌词', {
+      provider: 'qq', operation, upstreamStatus: response.status,
+    })
   }
-
-  const fallback = await getQqLyricFromMusicu(songMid, songId, cookie)
-
-  if (!fallback.trim()) {
-    return null
-  }
-
-  return {
-    kind: 'krc',
-    raw: fallback,
-    lines: parseQqLrcText(fallback),
-  }
+  const translations = qqLyricAssist(data.trans)
+  const romanizations = qqLyricAssist(data.roma)
+  const lines = parseQqLrcText(raw).map((line) => ({
+    ...line,
+    ...(translations.has(line.time) ? { translation: translations.get(line.time) } : {}),
+    ...(romanizations.has(line.time) ? { romanization: romanizations.get(line.time) } : {}),
+  }))
+  return { kind: 'krc', raw, lines }
 }
 
-export async function getQqUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemotePlaylist[]> {
+export async function getQqUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemoteList[]> {
+  const session = sdkSession(cookie)
+  if (session) {
+    if (!fallbackUserId) throw invalidQqResponse('qq-playlist-owner')
+    return getSdkPlaylists(session, fallbackUserId)
+  }
   const ownerUserId = fallbackUserId?.trim() || resolveQqUin(cookie) || createQqFallbackUserId(cookie)
   const response = await qqGet('https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg', {
     _: Date.now().toString(),
@@ -183,34 +274,13 @@ export async function getQqUserPlaylists(cookie: string, fallbackUserId?: string
     hostUin: '0',
     loginUin: ownerUserId.replace(/^o/, ''),
   }, cookie, `https://y.qq.com/portal/profile.html?uin=${ownerUserId}`)
-  const playlists = normalizeQqPlaylists(response.body, ownerUserId)
-
-  return Promise.all(
-    playlists.map(async (playlist) => ({
-      ...playlist,
-      tracks: await getQqPlaylistTracks(playlist.listId, cookie),
-    })),
-  )
+  return normalizeQqPlaylists(response.body, ownerUserId)
 }
 
-export function createQqRemotePlaylist(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，不支持从本地新建或修改远程歌单。'))
-}
-
-export function deleteQqRemotePlaylist(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，不支持从本地删除远程歌单。'))
-}
-
-export function addQqRemotePlaylistTracks(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，爱心收藏只会保存到本地收藏状态。'))
-}
-
-export function removeQqRemotePlaylistTracks(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，爱心取消只会保存到本地收藏状态。'))
-}
-
-async function resolveQqAudioUrl(songMid: string, cookie: string, mediaId?: string) {
-  const qualityCandidates = ['320', '128', 'm4a']
+async function resolveQqAudioUrl(songMid: string, cookie: string, mediaId?: string, preferredQuality?: PlaybackQuality) {
+  const operation = 'qq-source'
+  const qualityCandidates = preferredQuality === 'qq-smooth' ? ['m4a'] : preferredQuality === '128' ? ['128', 'm4a'] : ['320', '128', 'm4a']
+  let foundPreview = false
 
   for (const quality of qualityCandidates) {
     const fileType = getQqFileType(quality)
@@ -233,85 +303,95 @@ async function resolveQqAudioUrl(songMid: string, cookie: string, mediaId?: stri
       loginUin: resolveQqUin(cookie),
       comm: createQqComm(cookie),
     }
-    const response = await qqMusicuRequest(payload, cookie)
+    const response = await qqMusicuRequest(payload, cookie, operation)
     const root = asRecord(response.body)
-    const reqData = asRecord(asRecord(root.req_0).data)
+    assertQqSuccess(root, response.status, operation)
+    const result = asRecord(root.req_0)
+    assertQqSuccess(result, response.status, operation)
+    const reqData = asRecord(result.data)
     const domain = pickPlayableDomain(reqData.sip)
-    const midurlinfo = Array.isArray(reqData.midurlinfo) ? reqData.midurlinfo : []
-    const info = midurlinfo.map(asRecord).find((item) => item.songmid === songMid) ?? asRecord(midurlinfo[0])
-    const url = buildPlayUrl(domain, info as MidUrlInfo)
+    if (!Array.isArray(reqData.midurlinfo)) throw qqResponseError(response.status, operation)
+    const midurlinfo = reqData.midurlinfo
+    const entries = midurlinfo.map(asRecord)
+    const info = entries.find((item) => item.songmid === songMid) ??
+      (entries.length === 1 && !entries[0].songmid ? entries[0] : undefined)
+    const url = info ? buildPlayUrl(domain, info as MidUrlInfo) : ''
 
     if (url) {
-      return url
+      const pathname = URL.parse(url)?.pathname ?? ''
+      const file = pathname.split('/').at(-1) ?? ''
+      if (/^RS02/i.test(file)) {
+        foundPreview = true
+        continue
+      }
+      const actualQuality = file.startsWith('M800') && file.endsWith('.mp3') ? '320' as const :
+        file.startsWith('M500') && file.endsWith('.mp3') ? '128' as const :
+        file.startsWith('C400') && file.endsWith('.m4a') ? 'qq-smooth' as const : undefined
+      if (preferredQuality === '128' && actualQuality === '320') continue
+      return { url, quality: actualQuality }
     }
   }
 
-  return ''
+  if (foundPreview) {
+    throw new PlatformError(403, 'TRACK_ACCESS_RESTRICTED', 'QQ音乐本次只返回试听音源，无法完整播放。', {
+      provider: 'qq', operation,
+    })
+  }
+  return null
 }
 
-async function getQqLyricFromMusicu(songMid: string, songId: string, cookie: string) {
-  const response = await qqMusicuRequest({
-    req_0: {
-      module: 'music.musichallSong.PlayLyricInfo',
-      method: 'GetPlayLyricInfo',
-      param: {
-        songMID: songMid,
-        songID: Number(songId || 0),
-        trans_t: 0,
-        roma_t: 0,
-        qrc_t: 0,
-        crypt: 1,
-        lrc_t: 0,
-        interval: 0,
-      },
-    },
-    loginUin: resolveQqUin(cookie),
-    comm: createQqComm(cookie),
-  }, cookie)
-  const root = asRecord(response.body)
-  const data = asRecord(asRecord(root.req_0).data)
+export async function getQqPlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
+  const session = sdkSession(cookie)
+  const liked = session && playlistId === 'liked'
+  const disstid = liked ? 0 : Number(playlistId)
+  if (!liked && (!/^[1-9]\d*$/.test(playlistId) || !Number.isSafeInteger(disstid))) {
+    throw new PlatformError(400, 'INVALID_PLAYLIST', 'QQ音乐歌单标识无效')
+  }
+  const operation = 'qq-playlist-members'
+  const tracks: RemotePlaylist['tracks'] = []
+  const pages = new Set<string>()
+  let snapshot: { total: number; revision: string } | undefined
+  for (;;) {
+    const params = {
+      disstid, dirid: liked ? 201 : 0, tag: liked ? 1 : 0, song_begin: tracks.length, song_num: 500, userinfo: 0, orderlist: 1, onlysonglist: 1,
+      ...(liked ? { enc_host_uin: cookieToJson(session).euin || cookieToJson(session).encryptUin } : {}),
+    }
+    const { data, status } = session
+      ? { data: await qqRead(session, operation, 'music.srfDissInfo.DissInfo', 'CgiGetDiss', params), status: 200 }
+      : await qqMusicuRead(operation, 'music.srfDissInfo.DissInfo', 'CgiGetDiss', params, cookie)
+    assertQqSuccess(data, status, operation)
+    const total = firstNumber(data.total_song_num)
+    const hasMore = firstNumber(data.hasmore)
+    const count = firstNumber(data.songlist_size, session && Array.isArray(data.songlist) ? data.songlist.length : undefined)
+    const songs = data.songlist
+    if (total === null || !Number.isSafeInteger(total) || total < 0 ||
+        !Array.isArray(songs) || count !== songs.length || (hasMore !== 0 && hasMore !== 1)) {
+      throw qqResponseError(status, operation)
+    }
+    const directory = asRecord(data.dirinfo)
+    const revision = JSON.stringify([firstNumber(directory.mtime), firstNumber(directory.song_update_time)])
+    if (snapshot && (snapshot.total !== total || snapshot.revision !== revision)) throw qqResponseError(status, operation)
+    snapshot = { total, revision }
 
-  return decodeMaybeBase64(firstString(data.lyric, data.lrc))
-}
-
-async function getQqPlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
-  try {
-    const response = await qqGet('https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg', {
-      type: '1',
-      json: '1',
-      utf8: '1',
-      onlysong: '0',
-      disstid: playlistId,
-      format: 'json',
-      g_tk: '0',
-      loginUin: resolveQqUin(cookie),
-      hostUin: '0',
-      inCharset: 'utf8',
-      outCharset: 'utf-8',
-      notice: '0',
-      platform: 'yqq.json',
-      needNewCode: '0',
-    }, cookie, `https://y.qq.com/n/ryqq/playlist/${playlistId}`)
-
-    return normalizeQqTracks(response.body).map((track) => ({
-      id: track.id,
-      source: 'qq',
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      duration: track.duration,
-      coverUrl: track.coverUrl,
-      qqSongMid: track.qqSongMid,
-      qqSongId: track.qqSongId,
-      qqMediaMid: track.qqMediaMid,
-    }))
-  } catch (error) {
-    console.warn('[auralis:qq-playlist-tracks-failed]')
-    return []
+    const nextOffset = tracks.length + songs.length
+    if (nextOffset > total || (nextOffset < total) !== (hasMore === 1) || (!songs.length && nextOffset !== total)) {
+      throw qqResponseError(status, operation)
+    }
+    const page = songs.map((song) => {
+      const track = normalizeQqSong(song)
+      if (!track) throw qqResponseError(status, operation)
+      const { id, title, artist, album, duration, coverUrl, qqSongMid, qqSongId, qqMediaMid, playbackRequirement } = track
+      return { id, source: 'qq' as const, title, artist, album, duration, coverUrl, qqSongMid, qqSongId, qqMediaMid, playbackRequirement }
+    })
+    const signature = JSON.stringify(page.map(({ id }) => id))
+    if (pages.has(signature)) throw qqResponseError(status, operation)
+    pages.add(signature)
+    tracks.push(...page)
+    if (nextOffset === total) return tracks
   }
 }
 
-async function qqGet(url: string, params: Record<string, string>, cookie?: string, referer = 'https://y.qq.com/') {
+async function qqGet(url: string, params: Record<string, string>, cookie?: string, referer = 'https://y.qq.com/', operation?: string) {
   const nextUrl = new URL(url)
   Object.entries(params).forEach(([key, value]) => nextUrl.searchParams.set(key, value))
 
@@ -327,7 +407,12 @@ async function qqGet(url: string, params: Record<string, string>, cookie?: strin
   const body = parseJsonp(text)
 
   if (!response.ok) {
-    throw new Error(`QQ 音乐接口请求失败：HTTP ${response.status}`)
+    if (cookie && response.status === 401) throw rejectedPlatformCredential()
+    if (operation) {
+      const root = asRecord(body)
+      throw qqResponseError(response.status, operation, firstNumber(root.code) ?? undefined, firstNumber(root.subcode) ?? undefined)
+    }
+    throw upstreamFailure(response.status)
   }
 
   return {
@@ -337,7 +422,7 @@ async function qqGet(url: string, params: Record<string, string>, cookie?: strin
   }
 }
 
-async function qqMusicuRequest(payload: Record<string, unknown>, cookie?: string): Promise<QqResponse> {
+async function qqMusicuRequest(payload: Record<string, unknown>, cookie: string, operation: string): Promise<QqResponse> {
   const url = new URL('https://u.y.qq.com/cgi-bin/musicu.fcg')
   url.searchParams.set('format', 'json')
   url.searchParams.set('data', JSON.stringify(payload))
@@ -355,7 +440,9 @@ async function qqMusicuRequest(payload: Record<string, unknown>, cookie?: string
   const body = parseJson(await response.text())
 
   if (!response.ok) {
-    throw new Error(`QQ 音乐接口请求失败：HTTP ${response.status}`)
+    if (cookie && response.status === 401) throw rejectedPlatformCredential()
+    const root = asRecord(body)
+    throw qqResponseError(response.status, operation, firstNumber(root.code) ?? undefined, firstNumber(root.subcode) ?? undefined)
   }
 
   return {
@@ -365,33 +452,33 @@ async function qqMusicuRequest(payload: Record<string, unknown>, cookie?: string
   }
 }
 
-function normalizeQqTracks(body: unknown): Track[] {
-  const songs = findFirstArray(body, ['song', 'songs', 'list', 'data', 'items', 'tracks', 'songlist', 'songList']) ?? []
-  const tracks = songs
-    .map(normalizeQqSong)
-    .filter((track): track is Track => Boolean(track))
+function qqSongRecord(value: unknown) {
+  const song = asRecord(value)
+  const nestedSong = asRecord(song.song_info ?? song.songInfo ?? song.track ?? song.Track)
+  return Object.keys(nestedSong).length > 0 ? nestedSong : song
+}
 
-  return dedupeTracks(tracks)
+function qqSongMid(song: Record<string, unknown>) {
+  return [song.songmid, song.songMid, song.mid].find((value): value is string => typeof value === 'string' && /^[a-z0-9]+$/i.test(value.trim()))?.trim() ?? ''
 }
 
 function normalizeQqSong(value: unknown): Track | null {
-  const song = asRecord(value)
-  const nestedSong = asRecord(song.song_info ?? song.songInfo)
-  const source = Object.keys(nestedSong).length > 0 ? nestedSong : song
-  const songMid = firstString(source.songmid, source.songMid, source.mid, source.strMediaMid, source.media_mid, source.mediaMid)
+  const source = qqSongRecord(value)
+  const songMid = qqSongMid(source)
   const songId = firstString(source.songid, source.songId, source.id)
   const nestedAlbum = asRecord(source.album)
   const albumMid = firstString(nestedAlbum.mid, source.albummid, source.albumMid)
-  const id = songMid || songId
+  const pay = asRecord(source.pay)
+  const paid = firstNumber(pay.pay_play, pay.payplay) === 1
 
-  if (!id) {
+  if (!songMid) {
     return null
   }
 
   const now = new Date().toISOString()
 
   return {
-    id: `qq:${id}`,
+    id: trackId('qq', songMid),
     source: 'qq',
     title: firstString(source.songname, source.songName, source.name, source.title) || '未知歌曲',
     artist: pickQqArtist(source),
@@ -399,42 +486,86 @@ function normalizeQqSong(value: unknown): Track | null {
     duration: firstNumber(source.interval, source.duration) ?? 0,
     audioUrl: '',
     coverUrl: pickQqCoverUrl(source, albumMid, songMid),
-    format: 'mp3',
-    qqSongMid: songMid || undefined,
+    format: 'unknown',
+    qqSongMid: songMid,
+    ...(paid ? { playbackRequirement: firstNumber(pay.pay_album, pay.payalbum) === 1 ? 'purchase' as const : 'vip' as const } : {}),
     qqSongId: songId || undefined,
-    qqMediaMid: firstString(source.strMediaMid, source.media_mid, source.mediaMid) || songMid || undefined,
+    qqMediaMid: firstString(asRecord(source.file).media_mid, source.strMediaMid, source.media_mid, source.mediaMid) || undefined,
     createdAt: now,
     updatedAt: now,
   }
 }
 
-function normalizeQqPlaylists(body: unknown, ownerUserId: string): Omit<RemotePlaylist, 'tracks'>[] {
-  const playlists = findFirstArray(body, ['disslist', 'songlist', 'list', 'playlists', 'data', 'mymusic']) ?? []
-
-  return playlists
-    .map((value): Omit<RemotePlaylist, 'tracks'> | null => {
-      const playlist = asRecord(value)
-      const listId = firstString(playlist.dissid, playlist.tid, playlist.id, playlist.dirid)
-
-      if (!listId) {
-        return null
-      }
-
-      return {
-        id: `qq-playlist:${listId}`,
-        provider: 'qq' as const,
-        title: firstString(playlist.dissname, playlist.name, playlist.title, playlist.dirname) || 'QQ 音乐歌单',
-        description: firstString(playlist.desc, playlist.description) || '从 QQ 音乐同步的只读歌单',
-        coverUrl: firstString(playlist.logo, playlist.picurl, playlist.cover, playlist.coverUrl),
-        listId,
-        globalCollectionId: null,
-        ownerUserId,
-      }
-    })
-    .filter((playlist): playlist is Omit<RemotePlaylist, 'tracks'> => Boolean(playlist))
+async function getSdkPlaylists(cookie: string, userId: string): Promise<RemoteList[]> {
+  const lists = new Map<string, RemoteList>()
+  const operation = 'qq-playlists'
+  function append(items: unknown, owned: boolean) {
+    if (!Array.isArray(items)) throw invalidQqResponse(operation)
+    for (const value of items) {
+      const item = asRecord(value)
+      if (item.invalid === true || item.invalid === 1) continue
+      const favorite = owned && firstNumber(item.dirId, item.dirid) === 201
+      const key = firstString(item.tid, item.dissid, item.id)
+      const id = favorite && (!key || key === '0') ? 'liked' : key
+      if (!id || id === '0' || lists.has(id)) continue
+      const creator = firstString(item.uin, item.hostUin, item.creator_uin, asRecord(item.creator).uin)
+      const count = firstNumber(item.songNum, item.songnum, item.song_cnt, item.count)
+      if (count === null || !Number.isSafeInteger(count) || count < 0) throw invalidQqResponse(operation)
+      lists.set(id, {
+        provider: 'qq', providerPlaylistId: id, providerOwnerUserId: owned ? userId : creator || null,
+        title: firstString(item.dirName, item.title, item.dissname, item.name) || (favorite ? '我喜欢' : 'QQ音乐歌单'),
+        description: firstString(item.desc, item.description),
+        coverUrl: firstString(item.logo, item.picUrl, item.picurl, item.albumPicUrl, item.cover) || null,
+        globalCollectionId: null, trackCount: count, isFavorite: favorite,
+      })
+    }
+  }
+  const created = await qqRead(cookie, operation, 'music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin: userId })
+  append(created.v_playlist ?? (created.total === 0 ? [] : null), true)
+  if (created.bFinish === false || created.bFinish === 0) throw invalidQqResponse(operation)
+  const { encryptUin, euin } = cookieToJson(cookie)
+  const uin = encryptUin || euin
+  if (uin) {
+    const seen = new Set<string>()
+    for (let offset = 0; ; ) {
+      const page = await qqRead(cookie, 'qq-saved-playlists', 'music.musicasset.PlaylistFavRead', 'CgiGetPlaylistFavInfo', { uin, offset, size: 100 })
+      const items = page.v_list ?? (page.total === 0 ? [] : null)
+      if (!Array.isArray(items)) throw invalidQqResponse(operation)
+      if (Array.isArray(page.v_failTids) && page.v_failTids.length) throw invalidQqResponse(operation)
+      const signature = JSON.stringify(items.map(item => firstString(asRecord(item).tid, asRecord(item).dissid, asRecord(item).id)))
+      if (seen.has(signature)) throw invalidQqResponse(operation)
+      seen.add(signature)
+      append(items, false)
+      offset += items.length
+      if (page.hasmore !== 1 && page.hasmore !== true && page.hasmore !== '1') break
+      if (!items.length || seen.size >= 1000) throw invalidQqResponse(operation)
+    }
+  }
+  return [...lists.values()]
 }
 
-function parseQqLrcText(lrcText: string): TimedLyricLine[] {
+function normalizeQqPlaylists(body: unknown, ownerUserId: string): RemoteList[] {
+  const playlists = findFirstArray(body, ['disslist', 'songlist', 'list', 'playlists', 'data', 'mymusic'])
+  if (!playlists) throw upstreamFailure(502)
+  return playlists.map((value) => {
+    const playlist = asRecord(value)
+    const listId = firstString(playlist.dissid, playlist.tid, playlist.id, playlist.dirid)
+    if (!listId) throw upstreamFailure(502)
+    return {
+      provider: 'qq',
+      providerPlaylistId: listId,
+      providerOwnerUserId: ownerUserId,
+      title: firstString(playlist.dissname, playlist.name, playlist.title, playlist.dirname) || 'QQ音乐歌单',
+      description: firstString(playlist.desc, playlist.description) || '',
+      coverUrl: firstString(playlist.logo, playlist.picurl, playlist.cover, playlist.coverUrl) || null,
+      globalCollectionId: null,
+      trackCount: firstNumber(playlist.songnum, playlist.song_cnt, playlist.count) ?? 0,
+      isFavorite: String(playlist.dirid) === '201',
+    }
+  })
+}
+
+export function parseQqLrcText(lrcText: string): TimedLyricLine[] {
   if (!lrcText.trim()) {
     return []
   }
@@ -559,20 +690,19 @@ function joinUrl(domain: string, path: string) {
   return `${domain}${path}`
 }
 
-function decodeMaybeBase64(value: string | undefined) {
-  if (!value) {
+function decodeQqLrc(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) return ''
+  if (/^\s*\[/.test(value)) return value
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(value, 'base64'))
+    return /^\s*\[/.test(text) ? text : ''
+  } catch {
     return ''
   }
+}
 
-  if (/^\s*\[/.test(value) || value.includes('\n')) {
-    return value
-  }
-
-  try {
-    return Buffer.from(value, 'base64').toString('utf8')
-  } catch {
-    return value
-  }
+function qqLyricAssist(value: unknown) {
+  return new Map(parseQqLrcText(decodeQqLrc(value)).map(({ time, text }) => [time, text]))
 }
 
 function parseJson(text: string) {
@@ -637,21 +767,6 @@ function findFirstArrayInRecord(record: Record<string, unknown>, preferredKeys: 
   }
 
   return null
-}
-
-function dedupeTracks(tracks: Track[]) {
-  const seen = new Set<string>()
-
-  return tracks.filter((track) => {
-    const key = track.qqSongMid ?? track.qqSongId ?? track.id
-
-    if (seen.has(key)) {
-      return false
-    }
-
-    seen.add(key)
-    return true
-  })
 }
 
 function firstString(...values: unknown[]) {

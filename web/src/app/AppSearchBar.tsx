@@ -1,202 +1,209 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Heart, Loader2, Play, Search } from 'lucide-react'
-import { useAccountState } from '@/features/auth/useAccountState'
+import { Clock3, Loader2, Search, X } from 'lucide-react'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import { saveUiStatePatch } from '@/features/auth/accountPreferenceActions'
+import { getAccountContext, useAccountState } from '@/features/auth/useAccountState'
 import { usePlayerActions } from '@/features/player/usePlayerActions'
-import { saveTrackFavorite } from '@/features/recommend/recommend-page/favorite'
-import { requestJson } from '@/shared/api/browser'
-import type { AccountContext, SearchResult, Track } from '@/shared/contracts'
+import { getSearchHistory, deleteSearch, recordSearch, searchTracks } from '@/features/search/searchApi'
+import { rememberPreview, searchUrl, uniqueSongs } from '@/features/search/SearchResults'
+import { notify } from '@/shared/api/notice'
+import type { AccountContext, DiscoveryProvider, SearchResult } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
-import { cn } from '@/shared/lib/utils'
+import { getMusicProviderLabel, isDiscoveryProvider } from '@/shared/lib/musicProvider'
+import { toViewTrack } from '@/shared/lib/trackContract'
 import { Button } from '@/shared/ui/button'
-import { CachedImage } from '@/shared/ui/CachedImage'
+import { PlatformSelector } from '@/shared/ui/PlatformSelector'
+import { TrackListRow } from '@/shared/ui/TrackListRow'
 
-const SEARCH_DEBOUNCE_DELAY = 280
-
-export function AppSearchBar() {
-  const { session, isSwitching, isHydrated, favoriteTrackIds, refreshAccount } = useAccountState()
-  const current = isHydrated && !isSwitching ? session.activeAccount : null
-  const account = current ? { accountId: current.id, revision: session.revision } : undefined
-  return <AccountSearch key={(current?.id ?? 'guest') + ':' + session.revision}
-    account={account} favoriteTrackIds={account ? favoriteTrackIds : []} refreshAccount={refreshAccount} />
+function saveProvider(account: AccountContext, provider: DiscoveryProvider) {
+  void saveUiStatePatch(account, (current) => ({ ...current, searchProvider: provider })).catch(() => {})
 }
 
-function AccountSearch({ account, favoriteTrackIds, refreshAccount }: {
-  account?: AccountContext
-  favoriteTrackIds: string[]
-  refreshAccount: () => Promise<void>
+export function AppSearchBar() {
+  const { session, playerData, accountDataError } = useAccountState()
+  const params = useSearchParams()
+  const resultsPage = usePathname() === '/search'
+  const q = resultsPage ? params.get('q')?.trim() ?? '' : ''
+  const source = resultsPage ? params.get('provider') : null
+  const routeProvider = isDiscoveryProvider(source) ? source : undefined
+  useEffect(() => {
+    const account = getAccountContext()
+    if (routeProvider && account) saveProvider(account, routeProvider)
+  }, [routeProvider, session.user?.id])
+  if (!session.user || (!playerData && !accountDataError)) return null
+  return (
+    <SearchBox key={JSON.stringify([session.user.id, session.bindingRevision, resultsPage, q, routeProvider])}
+      account={{ accountId: session.user.id, revision: session.revision }}
+      initial={routeProvider ?? playerData?.uiState.data?.searchProvider ?? 'netease'} routeQuery={resultsPage ? q : null} />
+  )
+}
+
+function SearchBox({ account, initial, routeQuery }: {
+  account: AccountContext
+  initial: DiscoveryProvider
+  routeQuery: string | null
 }) {
-  const accountId = account?.accountId
-  const revision = account?.revision
-  const containerRef = useRef<HTMLDivElement>(null)
-  const favoritePending = useRef<string | null>(null)
+  const { generation } = useAccountState()
+  const router = useRouter()
+  const container = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const previewRequest = useRef<AbortController | null>(null)
+  const [keyword, setKeyword] = useState(routeQuery ?? '')
+  const [provider, setProvider] = useState(initial)
+  const [open, setOpen] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [outcome, setOutcome] = useState<{ result?: SearchResult; error?: string }>()
+  const [playing, setPlaying] = useState<string | null>(null)
   const { playTrackFromQueue } = usePlayerActions()
-  const [keyword, setKeyword] = useState('')
-  const [outcome, setOutcome] = useState<{ query: string; results: Track[]; error: string | null } | null>(null)
-  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null)
-  const [favoritingTrackId, setFavoritingTrackId] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-  const [isPanelOpen, setIsPanelOpen] = useState(false)
   const query = keyword.trim()
-  const completed = query && outcome?.query === query ? outcome : null
-  const results = completed?.results ?? []
-  const errorMessage = actionError ?? (query && !account ? '请先登录音乐账号，再搜索音乐。' : completed?.error)
-  const hasPanelContent = !!query && (results.length > 0 || Boolean(errorMessage))
-  const isSearching = Boolean(query && account && !completed)
+  const { accountId, revision } = account
 
   useEffect(() => {
-    function handlePointerDown(event: PointerEvent) {
-      if (!containerRef.current?.contains(event.target as Node)) setIsPanelOpen(false)
+    function outside(event: Event) {
+      if (!container.current?.contains(event.target as Node)) setOpen(false)
     }
-    window.addEventListener('pointerdown', handlePointerDown)
-    return () => window.removeEventListener('pointerdown', handlePointerDown)
+    window.addEventListener('pointerdown', outside)
+    window.addEventListener('focusin', outside)
+    return () => {
+      window.removeEventListener('pointerdown', outside)
+      window.removeEventListener('focusin', outside)
+    }
   }, [])
 
   useEffect(() => {
-    if (!query || !accountId || revision === undefined) return
+    if (!open || !query) return
     const controller = new AbortController()
+    previewRequest.current = controller
     const timer = window.setTimeout(async () => {
       try {
-        const { items } = await requestJson<SearchResult>('/music/search?' + new URLSearchParams({ q: query }), {
-          account: { accountId, revision }, signal: controller.signal,
-        })
-        if (!controller.signal.aborted) setOutcome({ query, results: items, error: items.length ? null : '没有找到相关歌曲。' })
+        const result = await searchTracks({ accountId, revision }, { provider, q: query, limit: 20 }, controller.signal)
+        if (!controller.signal.aborted) setOutcome({ result: { ...result, items: uniqueSongs(result.items) } })
       } catch (error) {
-        if (!controller.signal.aborted) setOutcome({
-          query, results: [], error: getErrorMessage(error, '搜索失败，请稍后重试。'),
-        })
+        if (!controller.signal.aborted) setOutcome({ error: getErrorMessage(error, '搜索失败，请重试。', '搜索' + getMusicProviderLabel(provider) + '歌曲') })
       }
-    }, SEARCH_DEBOUNCE_DELAY)
-    return () => { window.clearTimeout(timer); controller.abort() }
-  }, [query, accountId, revision])
-
-  async function handleFavoriteTrack(track: Track) {
-    if (favoritePending.current) return
-    favoritePending.current = track.id
-    setFavoritingTrackId(track.id)
-    setActionError(null)
-    try {
-      await saveTrackFavorite(account, track, !favoriteTrackIds.includes(track.id))
-      await refreshAccount()
-    } catch (error) {
-      setActionError(getErrorMessage(error, '收藏失败，请先在收藏页同步远程歌单后再试。'))
-      setIsPanelOpen(true)
-    } finally {
-      favoritePending.current = null
-      setFavoritingTrackId(null)
+    }, 280)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+      if (previewRequest.current === controller) previewRequest.current = null
     }
-  }
+  }, [query, provider, keyword, open, accountId, revision, attempt])
 
-  async function handlePlayTrack(track: Track) {
-    setActionError(null)
-    try {
-      await playTrackFromQueue({ track, queue: [track], onResolvingChange: setPlayingTrackId })
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return
-      setActionError(getErrorMessage(error, '播放失败，可能是版权限制或登录态失效。'))
-      setIsPanelOpen(true)
+  function record(q: string) {
+    void recordSearch(account, q).catch((error: unknown) => {
+      if (!generation.aborted) notify({ message: getErrorMessage(error, '搜索历史未保存。', '保存搜索历史'), tone: 'warning' })
+    })
+  }
+  function submit(q: string) {
+    if (!q) return
+    if (outcome?.result && q === query) rememberPreview(generation, provider, q, outcome.result)
+    setKeyword(q)
+    record(q)
+    setOpen(false)
+    input.current?.blur()
+    router.push(searchUrl(provider, q))
+  }
+  function clearPreview() {
+    previewRequest.current?.abort()
+    setOutcome(undefined)
+  }
+  function change(next: DiscoveryProvider) {
+    if (next === provider) return
+    clearPreview()
+    setProvider(next)
+    saveProvider(account, next)
+    if (routeQuery !== null && query) {
+      setOpen(false)
+      router.push(searchUrl(next, query))
+    } else {
+      input.current?.focus()
+      setOpen(true)
     }
   }
 
   return (
-    <div ref={containerRef} className="app-region-no-drag relative">
-      <div className="flex h-10 w-50 items-center gap-3 rounded-app-pill border border-app-border bg-app-panel px-4 text-app-muted shadow-app-panel backdrop-blur-app-panel transition-all duration-300 ease-out focus-within:w-60 focus-within:border-app-border-strong focus-within:bg-app-panel-strong">
-        {isSearching ? <Loader2 className="size-5 shrink-0 animate-spin" /> : <Search className="size-5 shrink-0" />}
-        <input
+    <div ref={container} className="app-region-no-drag relative min-w-0 sm:min-w-56" onKeyDown={(event) => {
+      if (event.key === 'Escape' && !(event.target as Element).closest('dialog')) setOpen(false)
+    }}>
+      <div className="flex h-10 w-64 max-w-full items-center gap-2 rounded-app-pill border border-app-border bg-app-panel py-1 pr-3 pl-1.5 text-app-muted shadow-app-panel backdrop-blur-app-panel transition-all duration-300 ease-out focus-within:border-app-border-strong focus-within:bg-app-panel-strong max-[360px]:gap-1 max-[360px]:px-1 xl:focus-within:w-72">
+        <PlatformSelector compact label="搜索平台" value={provider} change={change} onOpen={() => setOpen(false)} />
+        <span className="h-4 w-px shrink-0 bg-app-border-strong max-[360px]:hidden" />
+        <input ref={input} type="search" aria-label="搜索音乐" maxLength={100} placeholder="搜索" enterKeyHint="search"
           className="min-w-0 flex-1 bg-transparent text-sm text-app-text outline-none placeholder:text-app-muted"
-          placeholder="搜索音乐..."
-          type="search"
-          value={keyword}
-          aria-label="搜索音乐"
-          onChange={(event) => { setKeyword(event.target.value); setIsPanelOpen(true); setActionError(null) }}
-          onFocus={() => {
-            if (keyword.trim() && hasPanelContent) {
-              setIsPanelOpen(true)
-            }
-          }}
-        />
+          value={keyword} onChange={(event) => { clearPreview(); setKeyword(event.target.value); setOpen(true) }}
+          onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); submit(query) }
+          }} />
+        <button type="button" aria-label="查看搜索结果" className="hidden size-6 shrink-0 items-center justify-center sm:flex" onClick={() => query ? submit(query) : input.current?.focus()}>
+          {open && query && !outcome ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+        </button>
       </div>
-
-      {isPanelOpen && hasPanelContent ? (
-        <div className="absolute right-0 top-12 z-50 w-[430px] max-w-[calc(100vw-3rem)] overflow-hidden rounded-app-2xl border border-app-border bg-app-panel-strong shadow-app-panel backdrop-blur-app-panel">
-          {errorMessage ? <p className="px-4 py-5 text-sm text-app-muted">{errorMessage}</p> : null}
-
-          {results.length > 0 ? (
-            <div className="scrollbar-none max-h-[420px] overflow-y-auto p-2">
-              {results.map((track) => {
-                const isFavorite = favoriteTrackIds.includes(track.id)
-
-                return (
-                  <SearchResultRow
-                    key={track.id}
-                    isFavorite={isFavorite}
-                    isFavoriting={favoritingTrackId === track.id}
-                    isResolving={playingTrackId === track.id}
-                    track={track}
-                    onFavorite={() => void handleFavoriteTrack(track)}
-                    onPlay={() => void handlePlayTrack(track)}
-                  />
-                )
-              })}
-            </div>
-          ) : null}
+      {open && (
+        <div className="absolute -right-10 top-12 z-50 max-h-[min(450px,55dvh)] w-[430px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-app-2xl border border-app-border bg-app-panel-strong p-2 shadow-app-panel backdrop-blur-app-panel sm:right-0">
+          {!query ? <History account={account} select={submit} /> : !outcome ? (
+            <p role="status" className="p-4 text-sm text-app-muted">搜索中…</p>
+          ) : outcome.error ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 text-sm"><p role="alert" className="min-w-0 break-words">{outcome.error}</p>
+              <Button variant="ghost" onClick={() => { setAttempt(attempt + 1); setOutcome(undefined) }}>重试</Button></div>
+          ) : !outcome.result?.items.length ? (
+            <p role="status" className="p-4 text-sm text-app-muted">没有找到相关歌曲。</p>
+          ) : (
+            <>
+              {outcome.result.items.slice(0, 5).map((track) => (
+                <TrackListRow key={track.id} siteTrack={track} track={toViewTrack(track)} isResolving={playing === track.id}
+                  onChoose={() => { record(query); setOpen(false) }} onPlay={() => {
+                    void playTrackFromQueue({ track, queue: [track], onResolvingChange: setPlaying }).catch(() => {})
+                  }} />
+              ))}
+              <Button variant="ghost" className="w-full" onClick={() => submit(query)}>查看全部结果</Button>
+            </>
+          )}
         </div>
-      ) : null}
+      )}
     </div>
   )
 }
 
-interface SearchResultRowProps {
-  track: Track
-  isFavorite: boolean
-  isFavoriting: boolean
-  isResolving: boolean
-  onFavorite: () => void
-  onPlay: () => void
-}
+function History({ account, select }: { account: AccountContext; select: (q: string) => void }) {
+  const [items, setItems] = useState<string[]>()
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  const { accountId, revision } = account
+  useEffect(() => {
+    const controller = new AbortController()
+    void getSearchHistory({ accountId, revision }, controller.signal).then((data) => {
+      if (!controller.signal.aborted) setItems(data.items)
+    }, () => {
+      if (!controller.signal.aborted) setError('搜索历史加载失败。')
+    })
+    return () => controller.abort()
+  }, [accountId, revision, attempt])
 
-// SearchResultRow 展示单条搜索结果，并提供直接播放和收藏入口。
-function SearchResultRow({ track, isFavorite, isFavoriting, isResolving, onFavorite, onPlay }: SearchResultRowProps) {
+  async function remove(q?: string) {
+    setError('')
+    try {
+      setItems((await deleteSearch(account, q)).items)
+    } catch {
+      setError('删除失败，请重试。')
+    }
+  }
   return (
-    <div className="flex items-center gap-3 rounded-app-xl px-3 py-3 transition hover:bg-app-panel">
-      <div className="flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-app-md bg-app-panel text-app-muted">
-        {track.coverUrl ? <CachedImage src={track.coverUrl} alt="" imageSize={96} className="size-full object-cover" /> : <Search className="size-5" />}
+    <div className="px-2 py-1 text-sm">
+      <div className="flex min-h-9 items-center justify-between px-2">
+        <h3 className="font-medium">搜索历史</h3>
+        {!!items?.length && <Button size="sm" variant="ghost" onClick={() => void remove()}>清空历史</Button>}
       </div>
-
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-app-text">{track.title}</p>
-        <p className="mt-1 truncate text-xs text-app-muted">
-          {track.artists.join(' / ')} - {track.album}
-        </p>
-      </div>
-
-      <div className="flex shrink-0 items-center gap-2">
-        <Button
-          type="button"
-          size="sm"
-          className="rounded-app-pill !bg-control-solid-bg !text-control-solid-text hover:!bg-control-solid-bg-hover disabled:!bg-app-muted disabled:!text-app-bg [&_svg]:!stroke-current [&_svg]:!text-current"
-          aria-label="播放歌曲"
-          disabled={isResolving}
-          onClick={onPlay}
-        >
-          {isResolving ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5 fill-current" />}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={isFavorite ? '取消收藏' : '收藏歌曲'}
-          className={cn(
-            'rounded-app-pill text-app-muted hover:text-app-text',
-            isFavorite && 'text-app-accent hover:text-app-accent',
-          )}
-          disabled={isFavoriting}
-          onClick={onFavorite}
-        >
-          {isFavoriting ? <Loader2 className="size-3.5 animate-spin" /> : <Heart className={cn('size-3.5', isFavorite && 'fill-current')} />}
-        </Button>
-      </div>
+      {error ? <p className="p-2 text-app-muted" role="alert">{error}
+        <Button size="sm" variant="ghost" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重新加载</Button></p> :
+        !items?.length && <p className="p-2 text-app-muted">{items ? '暂无搜索历史' : '正在读取…'}</p>}
+      {items?.map((q) => <div key={q} className="flex items-center gap-2 rounded-app-lg px-2 hover:bg-app-panel">
+        <Clock3 className="size-4 shrink-0 text-app-muted" />
+        <button className="h-10 min-w-0 flex-1 truncate text-left" onClick={() => select(q)}>{q}</button>
+        <Button size="icon" variant="ghost" aria-label={'删除历史记录 ' + q} onClick={() => void remove(q)}><X /></Button>
+      </div>)}
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import type { AppBackgroundConfig } from './background'
+import type { QualityPreferences } from '../lib/playbackQuality'
 
 export type AppThemeMode = 'day' | 'night'
 export type LegacyPlayerBackgroundKind = 'theme-gradient' | 'static-orbs' | 'dynamic-orbs' | 'spectrum-bars'
@@ -48,4 +49,5 @@ export interface PlayerPageSettings {
 export interface PersistedSettingsState {
   appearance: AppearanceSettings
   player: PlayerPageSettings
+  playbackQuality?: QualityPreferences
 }

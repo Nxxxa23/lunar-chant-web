@@ -1,14 +1,23 @@
 import "server-only";
 
-import type { HistoryEvent, HistorySummary, Track } from "@/shared/contracts";
-import { internalRequest, requireActiveAccount } from "./client";
-import { accountResponse, asRecord, invalidRequest, jsonObject } from "./http";
+import type { HistoryPage, HistorySummary } from "@/shared/contracts";
+import {
+  internalRequest,
+  requireSiteSession,
+  type SiteSession,
+} from "./client";
+import {
+  AccountHttpError,
+  accountResponse,
+  asRecord,
+  invalidRequest,
+  jsonObject,
+} from "./http";
 import { checkedTrack } from "./library";
+import { getMediaTicket } from "@/server/music/media";
+import { PlatformError } from "@/server/platform/request";
+import { isDiscoveryProvider } from "@/shared/lib/musicProvider";
 
-type HistoryPage = {
-  items: { track: Track; playedAt: string }[];
-  nextCursor: string | null;
-};
 type SavedEvent = {
   eventId: string;
   listenedMs: number;
@@ -36,18 +45,13 @@ function queryParameter(request: Request, key: string): string | undefined {
   return values[0];
 }
 
-async function historyRequest<T>(
-  request: Request,
-  path: string,
-  json?: HistoryEvent,
-) {
-  const account = await requireActiveAccount(request);
+async function historyRequest<T>(request: Request, path: string) {
+  const account = await requireSiteSession(request);
   const data = await internalRequest<T>(path, {
-    method: json === undefined ? "GET" : "PUT",
+    method: "GET",
     account,
     sessionToken: account.sessionToken,
     requestId: account.requestId,
-    json,
   });
   return Response.json(data);
 }
@@ -77,9 +81,39 @@ export function getHistorySummary(request: Request) {
   return accountResponse(request, () => {
     const tz = queryParameter(request, "tz");
     if (!tz || tz.length > 255) throw invalidRequest();
-    const query = new URLSearchParams({ tz });
+    const provider = queryParameter(request, "provider") ?? "netease";
+    if (!isDiscoveryProvider(provider)) throw invalidRequest();
+    const query = new URLSearchParams({ tz, provider });
     return historyRequest<HistorySummary>(request, `/history/summary?${query}`);
   });
+}
+
+function initialBinding(
+  account: SiteSession,
+  mediaUrl: unknown,
+  trackId: string,
+) {
+  const prefix = "/api/v1/media/audio/";
+  if (typeof mediaUrl !== "string" || !mediaUrl.startsWith(prefix))
+    throw invalidRequest();
+  try {
+    const ticket = getMediaTicket(mediaUrl.slice(prefix.length), account);
+    if (
+      ticket.trackId !== trackId ||
+      !trackId.startsWith(ticket.provider + ":")
+    )
+      throw invalidRequest();
+    if (ticket.source.preview)
+      throw new AccountHttpError(409, "PREVIEW_NO_HISTORY", "试听片段不计入听歌记录");
+    return {
+      accountId: ticket.bindingId,
+      credentialVersion: ticket.credentialVersion,
+    };
+  } catch (error) {
+    if (error instanceof PlatformError)
+      throw new AccountHttpError(error.status, error.code, error.message);
+    throw error;
+  }
 }
 
 export function putHistoryEvent(request: Request, eventId: string) {
@@ -101,15 +135,21 @@ export function putHistoryEvent(request: Request, eventId: string) {
     )
       throw invalidRequest();
 
-    return historyRequest<SavedEvent>(
-      request,
-      `/history/events/${eventId.toLowerCase()}`,
+    const track = checkedTrack(id, body.track);
+    const started = playedAt(body.playedAt);
+    const account = await requireSiteSession(request);
+    const binding =
+      seq === 0 ? initialBinding(account, body.mediaUrl, track.id) : undefined;
+    const result = await internalRequest<SavedEvent>(
+      "/history/events/" + eventId.toLowerCase(),
       {
-        track: checkedTrack(id, body.track),
-        playedAt: playedAt(body.playedAt),
-        listenedMs,
-        seq,
+        method: "PUT",
+        account,
+        sessionToken: account.sessionToken,
+        requestId: account.requestId,
+        json: { track, playedAt: started, listenedMs, seq, ...binding },
       },
     );
+    return Response.json(result);
   });
 }

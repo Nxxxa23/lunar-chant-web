@@ -1,14 +1,14 @@
 import { requestJson } from '@/shared/api/browser'
-import type { AuthAttempt, AuthFlow, SessionView } from '@/shared/contracts'
+import type { AuthAttempt, PlatformAuthInput, SessionView } from '@/shared/contracts'
 
 const attempts = '/auth/attempts'
 
-export function startAuth(input: { provider: 'netease' | 'kugou'; flow: AuthFlow; phone?: string }) {
-  return requestJson<AuthAttempt>(attempts, { method: 'POST', json: input })
+export function startAuth(input: PlatformAuthInput & { targetAccountId?: string }, session: SessionView) {
+  return requestJson<AuthAttempt>(attempts, { ...sessionOptions(session), method: 'POST', json: input })
 }
 
-export function pollAuth(id: string) {
-  return requestJson<AuthAttempt>(`${attempts}/${encodeURIComponent(id)}/poll`, { method: 'POST' })
+export function pollAuth(id: string, signal?: AbortSignal) {
+  return requestJson<AuthAttempt>(`${attempts}/${encodeURIComponent(id)}/poll`, { method: 'POST', signal })
 }
 
 export function verifyAuth(id: string, code: string) {
@@ -28,7 +28,8 @@ export function readSession(signal?: AbortSignal) {
 }
 
 export function sessionOptions(session: SessionView) {
-  return session.activeAccount
-    ? { account: { accountId: session.activeAccount.id, revision: session.revision } }
-    : { headers: { 'X-Session-Revision': String(session.revision) } }
+  return {
+    account: session.user ? { accountId: session.user.id, revision: session.revision } : undefined,
+    headers: { 'X-Binding-Revision': String(session.bindingRevision) },
+  }
 }

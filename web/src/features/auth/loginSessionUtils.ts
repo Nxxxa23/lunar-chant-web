@@ -1,4 +1,5 @@
 import type { MusicProvider } from '@/shared/contracts'
+import { getErrorMessage } from '@/shared/lib/error'
 
 export const providerLabels: Record<MusicProvider, string> = {
   kugou: '酷狗',
@@ -6,8 +7,19 @@ export const providerLabels: Record<MusicProvider, string> = {
   qq: 'QQ 音乐',
 }
 
-export function authErrorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && !(error instanceof TypeError) && error.message
-    ? error.message
-    : fallback
+export function safeReturnPath(value: string | null) {
+  if (!value || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return '/'
+  try {
+    const url = new URL(value, 'https://local.invalid')
+    const path = decodeURIComponent(url.pathname)
+    if (url.origin !== 'https://local.invalid' || path.startsWith('//') || path.includes('\\') ||
+        /^\/(login|register|api|_next)(\/|$)/i.test(path)) return '/'
+    return url.pathname + url.search + url.hash
+  } catch {
+    return '/'
+  }
+}
+
+export function authErrorMessage(error: unknown, fallback: string, operation?: string) {
+  return getErrorMessage(error, fallback, operation)
 }

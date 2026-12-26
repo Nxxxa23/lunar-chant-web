@@ -1,4 +1,5 @@
 import type { PersistedUiState, RecommendActiveIndexes } from '../types/persistence'
+import { isDiscoveryProvider } from './musicProvider'
 
 export const defaultRecommendActiveIndexes: RecommendActiveIndexes = {
   vip: 0,
@@ -9,7 +10,6 @@ export const defaultRecommendActiveIndexes: RecommendActiveIndexes = {
 
 export const defaultUiState: PersistedUiState = {
   scrollMemory: {},
-  recommendActiveIndexes: defaultRecommendActiveIndexes,
 }
 
 export function normalizeUiState(value: unknown): PersistedUiState {
@@ -17,9 +17,23 @@ export function normalizeUiState(value: unknown): PersistedUiState {
     return defaultUiState
   }
 
+  const filter = value.favoriteFilter
+  const provider = isRecord(filter) ? filter.provider : null
   return {
+    ...(isDiscoveryProvider(value.searchProvider) && { searchProvider: value.searchProvider }),
+    ...(isDiscoveryProvider(value.recommendProvider) && { recommendProvider: value.recommendProvider }),
+    ...(isDiscoveryProvider(value.rankingProvider) && { rankingProvider: value.rankingProvider }),
+    ...(isRecord(value.recommendIndexesByProvider) && {
+      recommendIndexesByProvider: Object.fromEntries(
+        Object.entries(value.recommendIndexesByProvider)
+          .filter(([key]) => isDiscoveryProvider(key))
+          .map(([key, indexes]) => [key, normalizeRecommendActiveIndexes(indexes)]),
+      ),
+    }),
+    ...(isRecord(filter) && typeof filter.query === 'string' &&
+      (provider === 'all' || provider === 'netease' || provider === 'kugou' || provider === 'qq')
+      ? { favoriteFilter: { provider, query: filter.query } } : {}),
     scrollMemory: normalizeScrollMemory(value.scrollMemory),
-    recommendActiveIndexes: normalizeRecommendActiveIndexes(value.recommendActiveIndexes),
   }
 }
 

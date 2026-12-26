@@ -130,6 +130,9 @@ importers:
       next:
         specifier: 16.5.1
         version: 16.5.1(@babel/core@7.29.19(supports-color@5.5.0))(@playwright/test@1.66.0)(@types/node@20.19.43)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      qqmusic-api-enhanced:
+        specifier: 1.0.11
+        version: 1.0.11
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -2630,6 +2633,10 @@ packages:
 
   qified@0.10.1:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
+    engines: {node: '>=20'}
+
+  qqmusic-api-enhanced@1.0.11:
+    resolution: {integrity: sha512-RntFhwh8kjcpml8G8IJHy4jV5E6pAIGDihQtu5bUHVrYrmkwfWKwqcymuv77KAylVb1h7dHSacYqLrjvpmfQ2w==}
     engines: {node: '>=20'}
 
   qrcode@1.5.4:
@@ -5734,6 +5741,8 @@ snapshots:
   qified@0.10.1:
     dependencies:
       hookified: 2.2.0
+
+  qqmusic-api-enhanced@1.0.11: {}
 
   qrcode@1.5.4:
     dependencies:

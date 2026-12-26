@@ -1,12 +1,7 @@
 import { requestJson } from '@/shared/api/browser'
-import type { AccountContext } from '@/shared/contracts'
+import type { AccountContext, SiteProfile } from '@/shared/contracts'
 
-export type AccountProfile = {
-  accountId: string
-  nickname: string | null
-  avatarUrl: string | null
-  avatarAssetId: string | null
-}
+export type AccountProfile = SiteProfile
 
 export async function readAccountProfile(account: AccountContext, signal?: AbortSignal) {
   const profile = await requestJson<AccountProfile>('/me/profile', { account, signal, cache: 'no-store' })

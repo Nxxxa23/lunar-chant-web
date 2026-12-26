@@ -22,10 +22,11 @@ class InternalExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(ApiFailure.class)
   ResponseEntity<ApiError> apiFailure(ApiFailure failure, HttpServletRequest request) {
-    return ResponseEntity.status(failure.status())
-        .contentType(MediaType.APPLICATION_JSON)
-        .body(
-            new ApiError(failure.code(), failure.getMessage(), RequestIdFilter.requestId(request)));
+    var response = ResponseEntity.status(failure.status()).contentType(MediaType.APPLICATION_JSON);
+    if (failure.retryAfter() != null)
+      response.header(HttpHeaders.RETRY_AFTER, failure.retryAfter().toString());
+    return response.body(
+        new ApiError(failure.code(), failure.getMessage(), RequestIdFilter.requestId(request)));
   }
 
   @ExceptionHandler(OptimisticLockingFailureException.class)

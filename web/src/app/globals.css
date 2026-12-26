@@ -1,8 +1,69 @@
 @import "tailwindcss";
 @import "../styles/tokens.css";
 
-*:focus-visible {
-  outline: none;
+:is(button, a, [tabindex], [role="button"]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.app-dialog::backdrop {
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(12px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-dialog[open]:not(.app-dialog-motion) { animation: dialog-in 180ms ease-out; }
+  @keyframes dialog-in {
+    from { opacity: 0; transform: scale(.98); }
+  }
+
+  .app-dialog-motion {
+    opacity: 0;
+    transform: translateY(8px) scale(.98);
+    transition: opacity 160ms ease, transform 160ms ease,
+      display 160ms allow-discrete, overlay 160ms allow-discrete;
+  }
+  .app-dialog-motion[open] {
+    opacity: 1;
+    transform: none;
+    transition-duration: 200ms;
+  }
+  .app-dialog-motion::backdrop {
+    opacity: 0;
+    transition: opacity 160ms ease, display 160ms allow-discrete, overlay 160ms allow-discrete;
+  }
+  .app-dialog-motion[open]::backdrop {
+    opacity: 1;
+    transition-duration: 200ms;
+  }
+  @starting-style {
+    .app-dialog-motion[open] { opacity: 0; transform: translateY(8px) scale(.98); }
+    .app-dialog-motion[open]::backdrop { opacity: 0; }
+  }
+}
+
+.app-notice { animation: notice-in 180ms ease-out; }
+.app-notice[data-leaving="true"] { animation: notice-out 180ms ease-in forwards; pointer-events: none; }
+@keyframes notice-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes notice-out { to { opacity: 0; transform: translateY(10px); } }
+@media (max-width: 1199px) {
+  .update-toast { top: 1rem; right: 1rem; bottom: auto; }
+}
+@media (max-height: 530px) {
+  .player-main .player-cover { display: none; }
+  .player-main { padding: 0; }
+  .player-main .player-track-info { margin-top: 0; }
+  .player-track-info h2 { font-size: 1.125rem; line-height: 1.25; }
+  [data-fullscreen-player] footer canvas { height: min(6dvh, 24px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .player-cover > div { transform: none !important; }
 }
 
 /* Search/filter inputs rely on container focus styles, not browser focus rings. */
@@ -36,16 +97,252 @@ body {
   overflow: hidden;
 }
 
+:root:active-view-transition-type(browse-page)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(browse-page)::view-transition-old(root),
+::view-transition-old(browse-player) {
+  display: none;
+}
+
+:root:active-view-transition-type(browse-page)::view-transition-group(root),
+:root:active-view-transition-type(browse-page)::view-transition-new(root),
+::view-transition-group(browse-player),
+::view-transition-new(browse-player),
+::view-transition-group(.browse-page-content) {
+  animation: none;
+}
+
+/* 封面保持在内容上方，外层链接仍可点击。 */
+:root:active-view-transition-type(browse-page) .mini-player-cover {
+  view-transition-name: browse-player;
+}
+
+::view-transition-group(browse-player) {
+  z-index: 1;
+}
+
+::view-transition-image-pair(.browse-page-content) {
+  overflow: clip;
+}
+
+:root:active-view-transition-type(browse-forward) {
+  --browse-exit-x: -16px;
+  --browse-enter-x: 24px;
+}
+
+:root:active-view-transition-type(browse-backward) {
+  --browse-exit-x: 16px;
+  --browse-enter-x: -24px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(.browse-page-content) {
+    mix-blend-mode: normal;
+    animation: browse-page-out 120ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+
+  ::view-transition-new(.browse-page-content) {
+    mix-blend-mode: normal;
+    animation: browse-page-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 56ms both;
+  }
+
+  [data-recommend-slide] {
+    --recommend-slide-x: 14px;
+    animation: recommend-platform-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-recommend-slide="backward"] {
+    --recommend-slide-x: -14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(.browse-page-content) {
+    display: none;
+  }
+
+  ::view-transition-new(.browse-page-content) {
+    animation: none;
+  }
+}
+
+@keyframes browse-page-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--browse-exit-x, 0px));
+  }
+}
+
+@keyframes browse-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--browse-enter-x, 0px));
+  }
+}
+
+@keyframes recommend-platform-in {
+  from {
+    opacity: .75;
+    transform: translateX(var(--recommend-slide-x));
+  }
+}
+
+:root:active-view-transition-type(auth-mode)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(auth-enter)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(auth-enter)::view-transition-old(root) {
+  animation: auth-entry-fade-out 680ms ease both;
+}
+
+:root:active-view-transition-type(auth-enter)::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(.auth-entry-brand),
+::view-transition-group(.auth-entry-moon) {
+  animation-duration: 1400ms;
+  animation-timing-function: cubic-bezier(0.23, 0.76, 0.25, 1);
+}
+
+::view-transition-old(.auth-entry-moon) {
+  animation: auth-entry-fade-out 1000ms ease both;
+}
+
+::view-transition-new(.auth-entry-moon) {
+  animation: auth-entry-fade-in 1000ms ease both;
+}
+
+::view-transition-old(.auth-entry-form),
+::view-transition-old(entry-auth-form) {
+  animation: auth-entry-form-out 480ms ease both;
+}
+
+::view-transition-new(.auth-entry-nav),
+:root:active-view-transition-type(auth-enter) .auth-entry-nav {
+  animation: auth-entry-up 600ms cubic-bezier(0.23, 0.76, 0.25, 1) 180ms both;
+}
+
+:root:active-view-transition-type(auth-enter) .auth-entry-content {
+  animation: auth-entry-up 780ms cubic-bezier(0.23, 0.76, 0.25, 1) 360ms both;
+}
+
+:root:active-view-transition-type(auth-enter) .auth-entry-player {
+  animation: auth-entry-up 880ms cubic-bezier(0.23, 0.76, 0.25, 1) 520ms both;
+}
+
+@keyframes auth-entry-fade-out {
+  to { opacity: 0; }
+}
+
+@keyframes auth-entry-fade-in {
+  from { opacity: 0; }
+}
+
+@keyframes auth-entry-form-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes auth-entry-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+.app-brand {
+  font-family: var(--font-geist-sans), "Segoe UI", sans-serif;
+}
+
+[data-theme="day"] .app-brand img {
+  filter: invert(1);
+}
+
+.app-background-moon {
+  position: absolute;
+  top: 48%;
+  left: 21%;
+  width: clamp(35rem, 65vw, 66rem);
+  max-width: none;
+  height: auto;
+  transform: translate(-50%, -50%);
+  filter: blur(12px);
+  opacity: 0.32;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  form[data-entering] {
+    view-transition-name: entry-auth-form;
+  }
+
+  .recommend-content-reveal {
+    animation: recommend-content-appear 320ms ease-out both;
+  }
+}
+
+@keyframes recommend-content-appear {
+  from { opacity: 0.52; }
+}
+
+:root:active-view-transition-type(auth-mode)::view-transition-old(root) {
+  display: none;
+}
+
+:root:active-view-transition-type(auth-mode)::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(.auth-mode-card) {
+  animation-duration: 360ms;
+  animation-timing-function: cubic-bezier(0.22, 0.8, 0.22, 1);
+}
+
+::view-transition-old(.auth-mode-card) {
+  animation: auth-card-out 180ms ease-in both;
+}
+
+::view-transition-new(.auth-mode-card) {
+  animation: auth-card-in 300ms cubic-bezier(0.22, 0.8, 0.22, 1) 45ms both;
+}
+
+@keyframes auth-card-out {
+  to {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+
+@keyframes auth-card-in {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:active-view-transition-type(auth-mode)::view-transition-group(root),
+  ::view-transition-group(.auth-mode-card),
+  ::view-transition-old(.auth-mode-card),
+  ::view-transition-new(.auth-mode-card) {
+    animation: none;
+  }
+}
+
 /* 表单控件继承应用字体，避免按钮和输入框看起来像系统默认控件。 */
 button,
 input,
 textarea,
 select {
   font: inherit;
-}
-
-button {
-  color: inherit;
 }
 
 #root {
@@ -79,68 +376,6 @@ button {
 
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes lunarchant-shell-pop-header {
-  0% {
-    opacity: 0.72;
-    transform: translateY(-10px);
-  }
-
-  56% {
-    opacity: 1;
-    transform: translateY(2px);
-  }
-
-  78% {
-    opacity: 1;
-    transform: translateY(-1px);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes lunarchant-shell-pop-main {
-  0% {
-    opacity: 0.68;
-    transform: translateY(18px);
-  }
-
-  58% {
-    opacity: 1;
-    transform: translateY(-4px);
-  }
-
-  80% {
-    opacity: 1;
-    transform: translateY(1px);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes lunarchant-shell-pop-player {
-  0% {
-    opacity: 0.62;
-  }
-
-  54% {
-    opacity: 1;
-  }
-
-  78% {
-    opacity: 1;
-  }
-
-  100% {
-    opacity: 1;
   }
 }
 
@@ -240,6 +475,41 @@ button {
   animation: lunarchant-player-skip-right 280ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
 
+.focus-carousel {
+  --focus-width: min(300px, 73vw, clamp(198px, 75dvh - 315px, 300px));
+  height: calc(var(--focus-width) * 4 / 3 + 40px);
+}
+
+@media (min-width: 640px) {
+  .focus-carousel { --focus-width: clamp(225px, 75dvh - 300px, 300px); }
+}
+
+.media-shade { @apply bg-gradient-to-t from-black/84 via-black/32 to-black/10; }
+.media-shade-recommend { @apply via-black/20 to-white/8; }
+.media-caption { color: white; }
+.media-subtitle { color: rgb(255 255 255 / 85%); }
+
+/* 日间只在已载入的封面上给文字垫底。遮罩随标题换行增高。 */
+[data-theme="day"] .media-shade { display: none; }
+[data-theme="day"] .media-caption {
+  color: var(--color-text);
+  --subtitle: var(--color-text-muted);
+  background: linear-gradient(transparent, var(--color-panel-strong) 45%);
+}
+[data-theme="day"] .media-subtitle { color: var(--subtitle); }
+[data-theme="day"] .media-card:has(> img[data-loaded]) .media-caption {
+  color: white;
+  --subtitle: rgb(255 255 255 / 90%);
+  background: var(--caption-shade);
+  padding-top: var(--caption-fade);
+}
+
+@media (max-height: 530px) {
+  .auth-entry-content > section { padding-top: 8px; }
+}
+
+[data-fullscreen-player] :focus-visible { outline-color: var(--player-control-text); }
+
 .player-control-button {
   @apply border-player-control-border bg-player-control-bg text-player-control-text shadow-player-control;
 
@@ -284,25 +554,6 @@ button {
 .player-mode-selected svg {
   color: var(--player-control-text) !important;
   stroke: currentColor !important;
-}
-
-/* 全屏播放器退出时，底层真实页面做一次错开的弹出扩张动画。 */
-html.lunarchant-player-reveal .app-shell-reveal-header {
-  transform-origin: top center;
-  will-change: transform, opacity;
-  animation: lunarchant-shell-pop-header 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-html.lunarchant-player-reveal .app-shell-reveal-main {
-  transform-origin: center bottom;
-  will-change: transform, opacity;
-  animation: lunarchant-shell-pop-main 560ms cubic-bezier(0.22, 1, 0.36, 1) 24ms both;
-}
-
-html.lunarchant-player-reveal .app-shell-reveal-player {
-  transform-origin: center center;
-  will-change: opacity;
-  animation: lunarchant-shell-pop-player 360ms ease-out 56ms both;
 }
 
 /* frameless Electron 窗口拖拽区域：放在自定义标题栏的空白区域上。 */

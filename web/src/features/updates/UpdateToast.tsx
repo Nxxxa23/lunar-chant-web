@@ -64,7 +64,7 @@ export function UpdateToast({ buildId }: { buildId: string }) {
   }
 
   return (
-    <aside className="app-region-no-drag fixed bottom-8 right-8 z-[360] w-[340px] max-w-[calc(100vw-4rem)] overflow-hidden rounded-app-3xl border border-app-border bg-app-panel-strong p-5 text-app-text shadow-app-cover backdrop-blur-app-panel transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]">
+    <aside className="app-region-no-drag update-toast fixed bottom-8 right-8 z-[360] w-[340px] max-w-[calc(100vw-4rem)] overflow-hidden rounded-app-3xl border border-app-border bg-app-panel-strong p-5 text-app-text shadow-app-cover backdrop-blur-app-panel transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]">
       <div className="pointer-events-none absolute inset-0 bg-app-bg-soft/35" />
 
       <div className="relative z-10">
@@ -93,7 +93,7 @@ export function UpdateToast({ buildId }: { buildId: string }) {
           {state.status === 'available' ? (
             <Button
               type="button"
-              className="flex-1 gap-2 !bg-control-solid-bg !text-control-solid-text shadow-app-panel transition duration-200 hover:!-translate-y-0.5 hover:!bg-control-solid-bg-hover hover:shadow-app-cover active:!translate-y-0 active:scale-[0.98] [&_svg]:stroke-current"
+              className="flex-1 gap-2 shadow-app-panel transition duration-200 hover:!-translate-y-0.5 hover:shadow-app-cover active:!translate-y-0 active:scale-[0.98] [&_svg]:stroke-current"
               onClick={() => window.location.reload()}
             >
               <RefreshCw className="size-4" />

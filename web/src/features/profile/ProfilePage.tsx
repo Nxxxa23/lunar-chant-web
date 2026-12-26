@@ -1,122 +1,142 @@
 'use client'
 
-import { useMemo, useState, type ChangeEvent } from 'react'
-import { useRouter } from 'next/navigation'
+import { useMemo, useState } from 'react'
+import { MusicAccountsSection } from '@/features/auth/MusicAccountsSection'
 import { isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
-import { useLibraryPlayback } from '@/features/music/useLibraryPlayback'
+import { saveUiStatePatch } from '@/features/auth/accountPreferenceActions'
+import { usePlayerActions } from '@/features/player/usePlayerActions'
+import { usePlayerStore } from '@/features/player/playerStore'
+import { PlatformSelector } from '@/shared/ui/PlatformSelector'
+import { Button } from '@/shared/ui/button'
 import { useListeningHistory } from '@/features/music/useListeningHistory'
-import type { AccountContext, AccountSummary, Track } from '@/shared/contracts'
+import type { AccountContext, DiscoveryProvider, HistorySummary, Track } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
+import { discoveryPlatforms } from '@/shared/lib/musicProvider'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { matchTrackKeyword } from '@/shared/lib/trackUtils'
 import { ListeningHeatmap, ProfileIdentityCard, ProfileMetric, ProfileTrackList } from './ProfileComponents'
 import { formatListeningDuration, formatPlayedAt } from './profileStats'
+import { AvatarEditor } from './AvatarEditor'
 import { saveProfileAvatar, saveProfileNickname, useProfileStore } from './profileStore'
 
-const MAX_VISIBLE_PROFILE_TRACKS = 18
-const emptyLibrary: Track[] = []
-
 export function ProfilePage() {
-  const { session, isHydrated, isSwitching, playlistData } = useAccountState()
-  if (!isHydrated || isSwitching) return null
-  const active = isHydrated && !isSwitching ? session.activeAccount : null
-  const account = active ? { accountId: active.id, revision: session.revision } : null
-  return (
-    <AccountProfile
-      key={account ? `${account.accountId}:${account.revision}` : 'guest'}
-      active={active}
-      account={account}
-      library={account ? playlistData?.library ?? emptyLibrary : emptyLibrary}
-    />
-  )
+  const { session, playerData, accountDataError } = useAccountState()
+  if (!session.user || (!playerData && !accountDataError)) return null
+  return <SiteProfile key={session.user.id} account={{ accountId: session.user.id, revision: session.revision }}
+    initial={playerData?.uiState.data?.rankingProvider ?? 'netease'} />
 }
 
-function AccountProfile({ active, account, library }: {
-  active: AccountSummary | null
-  account: AccountContext | null
-  library: Track[]
-}) {
-  const router = useRouter()
-  const history = useListeningHistory(account)
-  const summary = history.data?.summary
-  const [rankQuery, setRankQuery] = useState('')
-  const [historyQuery, setHistoryQuery] = useState('')
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const playback = useLibraryPlayback(account, library, setErrorMessage)
-  const rankedRows = useMemo(() => summary?.topTracks.map(({ track, playCount }) => ({
-    viewTrack: toViewTrack(track), track, meta: `${playCount} 次`,
-  })) ?? [], [summary])
-  const recentRows = useMemo(() => history.data?.recent.map(({ track, playedAt }) => ({
-    viewTrack: toViewTrack(track), track, meta: formatPlayedAt(playedAt),
-  })) ?? [], [history.data])
-  const days = useMemo(() => summary?.days.map(({ date, count }) => ({ dateKey: date, count })) ?? [], [summary])
-
+function SiteProfile({ account, initial }: { account: AccountContext; initial: DiscoveryProvider }) {
+  const [provider, setProvider] = useState(initial)
+  const history = useListeningHistory(account, provider)
+  function change(next: DiscoveryProvider) {
+    setProvider(next)
+    void saveUiStatePatch(account, (current) => ({ ...current, rankingProvider: next })).catch(() => {})
+  }
   return (
-    <section className="mx-auto flex w-full max-w-7xl flex-col gap-6 pb-40 pt-10">
-      <div className="grid min-w-0 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <ProfileIdentity
-          active={active}
-          account={account}
-          onSwitchAccount={() => router.push('/login')}
-          setErrorMessage={setErrorMessage}
-        />
-        <div className="min-w-0">
-          <ListeningHeatmap days={days} />
-          <div className="mt-3 flex justify-end gap-10 pr-5">
-            <ProfileMetric label="累计时长" value={formatListeningDuration((summary?.listenedMs ?? 0) / 1000)} />
-            <ProfileMetric label="有效播放" value={`${summary?.playCount ?? 0} 次`} />
-          </div>
-        </div>
-      </div>
-
-      {errorMessage || history.error ? (
+    <section className="mx-auto flex w-full max-w-7xl flex-col gap-6 pb-40 pt-4 sm:pt-10">
+      <h2 className="text-4xl font-semibold tracking-[-0.04em]">个人主页</h2>
+      <ProfileOverview account={account} summary={history.data?.summary} />
+      <MusicAccountsSection />
+      {history.error && (
         <p role="alert" className="rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm text-app-text">
-          {errorMessage || history.error}
-          {history.error ? (
-            <button type="button" className="ml-2 underline" onClick={history.retry}>重试</button>
-          ) : null}
+          {history.error}
+          <Button size="sm" variant="ghost" className="ml-2" onClick={history.retry}>重试</Button>
         </p>
-      ) : null}
-
-      <div className="grid min-w-0 gap-6 xl:grid-cols-2">
-        <ProfileTrackList
-          currentTrackId={playback.currentTrackId}
-          emptyText="还没有形成播放排行，先去听几首歌吧。"
-          query={rankQuery}
-          resolvingTrackId={playback.resolvingTrackId}
-          title="听歌次数排行"
-          tracks={rankedRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, rankQuery)).slice(0, MAX_VISIBLE_PROFILE_TRACKS)}
-          onPlay={(track) => void playback.play(track)}
-          onQueryChange={setRankQuery}
-        />
-        <ProfileTrackList
-          currentTrackId={playback.currentTrackId}
-          emptyText="最近播放列表还是空的，开始播放后这里就会出现记录。"
-          query={historyQuery}
-          resolvingTrackId={playback.resolvingTrackId}
-          title="最近听歌记录"
-          tracks={recentRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, historyQuery)).slice(0, MAX_VISIBLE_PROFILE_TRACKS)}
-          onPlay={(track) => void playback.play(track)}
-          onQueryChange={setHistoryQuery}
-        />
-      </div>
+      )}
+      <ProfileListening provider={provider} change={change} history={history} />
     </section>
   )
 }
 
-function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: {
-  active: AccountSummary | null
-  account: AccountContext | null
-  onSwitchAccount: () => void
-  setErrorMessage: (message: string | null) => void
+function ProfileOverview({ account, summary }: {
+  account: AccountContext
+  summary: HistorySummary | null | undefined
 }) {
+  const days = useMemo(() => summary?.days.map(({ date, count }) => ({ dateKey: date, count })) ?? [], [summary])
+  return (
+    <div className="grid min-w-0 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <ProfileIdentity account={account} />
+      <div className="min-w-0">
+        <ListeningHeatmap days={days} />
+        <div className="mt-3 flex flex-wrap justify-end gap-5 pr-3 sm:gap-10 sm:pr-5">
+          <ProfileMetric label="累计时长" value={summary ? formatListeningDuration(summary.listenedMs / 1000) : '—'} />
+          <ProfileMetric label="有效播放" value={summary ? String(summary.playCount) + ' 次' : '—'} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ProfileListening({ provider, change, history }: {
+  provider: DiscoveryProvider
+  change: (next: DiscoveryProvider) => void
+  history: ReturnType<typeof useListeningHistory>
+}) {
+  const { playTrackFromQueue } = usePlayerActions()
+  const currentTrackId = usePlayerStore((state) => state.currentTrack?.id)
+  const queueIndex = usePlayerStore((state) => state.queueIndex)
+  const [resolving, setResolving] = useState<string | null>(null)
+  const [rankQuery, setRankQuery] = useState('')
+  const [historyQuery, setHistoryQuery] = useState('')
+  const rankedRows = useMemo(() => history.data?.summary?.topTracks.map(({ track, playCount }, index) => ({
+    key: track.id, index, viewTrack: toViewTrack(track), track, meta: String(playCount) + ' 次',
+  })) ?? [], [history.data?.summary])
+  const recentRows = useMemo(() => history.data?.recent.map(({ eventId, track, playedAt, sourceName }, index) => ({
+    key: eventId, index, viewTrack: toViewTrack(track), track, meta: formatPlayedAt(playedAt), sourceName,
+  })) ?? [], [history.data?.recent])
+  function play(rows: { key: string; track: Track }[], index: number) {
+    const { track, key } = rows[index]
+    void playTrackFromQueue({
+      track, index, queue: rows.map((row) => row.track),
+      onResolvingChange: (id) => setResolving(id ? key : null),
+    }).catch(() => {})
+  }
+  return (
+    <div className="grid min-w-0 gap-6 xl:grid-cols-2">
+      <ProfileTrackList
+        title="听歌次数排行"
+        controls={<PlatformSelector value={provider} label="排行平台" change={change} providers={discoveryPlatforms} />}
+        currentTrackId={currentTrackId}
+        emptyText="还没有形成播放排行，先去听几首歌吧。"
+        query={rankQuery}
+        loading={history.loading}
+        failed={!!history.error}
+        resolving={resolving}
+        tracks={rankedRows.filter(({ viewTrack }) => matchTrackKeyword(viewTrack, rankQuery))}
+        onPlay={(index) => play(rankedRows, index)}
+        onQueryChange={setRankQuery}
+      />
+      <ProfileTrackList
+        title="最近听歌记录"
+        currentTrackId={currentTrackId}
+        queueIndex={queueIndex}
+        emptyText="还没有播放记录。"
+        query={historyQuery}
+        loading={history.loading && !history.data}
+        failed={!!history.error}
+        resolving={resolving}
+        tracks={recentRows.filter(({ viewTrack, sourceName }) => matchTrackKeyword(viewTrack, historyQuery) ||
+          sourceName?.toLowerCase().includes(historyQuery.trim().toLowerCase()))}
+        onPlay={(index) => play(recentRows, index)}
+        onQueryChange={setHistoryQuery}
+        hasMore={history.hasMore}
+        loadingMore={history.loadingMore}
+        loadMore={history.loadMore}
+      />
+    </div>
+  )
+}
+
+function ProfileIdentity({ account }: { account: AccountContext }) {
   const nickname = useProfileStore((profile) => profile.nickname)
   const avatar = useProfileStore((profile) => profile.avatarDataUrl)
   const [nicknameDraft, setNicknameDraft] = useState<string | null>(null)
-  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
-  const isKugou = active?.provider === 'kugou'
+  const { profile } = useAccountState()
+  const [original, setOriginal] = useState<File | string | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   async function handleNicknameSave() {
-    if (!account || nicknameDraft === null || !isCurrentAccount(account)) return
+    if (nicknameDraft === null || !isCurrentAccount(account)) return
     const trimmed = nicknameDraft.trim()
     if (trimmed === nickname) {
       setNicknameDraft(null)
@@ -131,33 +151,19 @@ function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: 
     }
   }
 
-  async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!account || !file || !isKugou || isUploadingAvatar || !isCurrentAccount(account)) return
-    setIsUploadingAvatar(true)
-    setErrorMessage(null)
-    try {
-      await saveProfileAvatar(account, file)
-    } catch (error) {
-      if (isCurrentAccount(account)) setErrorMessage(getErrorMessage(error, '头像更新失败，请稍后重试。'))
-    } finally {
-      setIsUploadingAvatar(false)
-    }
-  }
-
   return (
-    <ProfileIdentityCard
-      canCustomizeAvatar={isKugou}
-      displayAvatarUrl={(isKugou && avatar) || active?.avatarUrl || null}
-      hasVip={active?.vip ?? false}
-      nickname={nicknameDraft ?? nickname}
-      editingDisabled={!account}
-      isUploadingAvatar={isUploadingAvatar}
-      onAvatarChange={(event) => void handleAvatarChange(event)}
-      onSwitchAccount={onSwitchAccount}
-      onNicknameChange={setNicknameDraft}
-      onNicknameSave={() => void handleNicknameSave()}
-    />
+    <>
+      <ProfileIdentityCard
+        displayAvatarUrl={avatar}
+        nickname={nicknameDraft ?? nickname}
+        errorMessage={errorMessage}
+        onRecrop={profile?.avatarOriginalAssetId ? () => setOriginal(profile.avatarOriginalAssetId) : undefined}
+        onAvatarChange={setOriginal}
+        onNicknameChange={setNicknameDraft}
+        onNicknameSave={() => void handleNicknameSave()}
+      />
+      {original && <AvatarEditor original={original} initial={typeof original === 'string' ? profile?.avatarCrop : null}
+        onSave={(file, source, crop) => saveProfileAvatar(account, file, source, crop)} onClose={() => setOriginal(null)} />}
+    </>
   )
 }

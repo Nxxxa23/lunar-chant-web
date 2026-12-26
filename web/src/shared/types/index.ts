@@ -8,7 +8,7 @@ export type {
   BackgroundSettings,
 } from './background'
 export type { ColorRole, RadiusToken, ShadowToken } from './design'
-export type { AudioFormat, Track, TrackSource } from './track'
+export type { AudioFormat, PlaybackRequirement, Track, TrackSource } from './track'
 export type { KugouLyricsResult, LyricWord, TimedLyricLine } from './lyric'
 export type { Playlist } from './playlist'
 export type { ListeningHistoryItem, PersistedProfileState } from './profile'

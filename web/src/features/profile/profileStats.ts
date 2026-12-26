@@ -5,7 +5,7 @@ export interface HeatmapDay {
   dateKey: string
 }
 
-export const HEATMAP_COLORS = ['#ebedf0', '#9be9a8', '#40c463', '#30a14e', '#216e39']
+export const HEATMAP_COLORS = ['var(--heatmap-empty, #303744)', '#9be9a8', '#40c463', '#30a14e', '#216e39']
 
 export function chunkWeeks(days: HeatmapDay[]) {
   const first = parseDateKey(days[0]?.dateKey)
@@ -53,6 +53,7 @@ export function formatListeningDuration(totalSeconds: number) {
   const hours = Math.floor(safeSeconds / 3600)
   const minutes = Math.floor((safeSeconds % 3600) / 60)
 
+  if (safeSeconds < 60) return String(safeSeconds) + ' 秒'
   if (hours > 0) return `${hours} 小时 ${minutes} 分钟`
   return `${minutes} 分钟`
 }

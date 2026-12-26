@@ -1,12 +1,8 @@
 import "server-only";
 
-import type { AccountLibrary, Playlist, Track } from "@/shared/contracts";
+import type { Track } from "@/shared/contracts";
 import { normalizeProviderTrackKey, trackId } from "@/shared/lib/trackContract";
-import {
-  internalRequest,
-  requireActiveAccount,
-  type ActiveAccount,
-} from "./client";
+import { internalRequest, requireSiteSession } from "./client";
 import { accountResponse, asRecord, invalidRequest, jsonObject } from "./http";
 
 export function checkedPlaylistId(id: string): string {
@@ -94,79 +90,120 @@ export function checkedTrackId(id: string): string {
   return id;
 }
 
-export function scopedLibraryRequest<T>(
-  auth: ActiveAccount,
+function title(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || value.trim().length > 510)
+    throw invalidRequest();
+  return value.trim();
+}
+
+function memberTrack(value: unknown) {
+  const id = asRecord(value)?.id;
+  if (typeof id !== "string") throw invalidRequest();
+  return checkedTrack(id, value);
+}
+
+async function libraryRequest(
+  request: Request,
   path: string,
   json?: unknown,
+  status = 200,
 ) {
-  return internalRequest<T>(path, {
-    method: json === undefined ? "GET" : "PUT",
+  const auth = await requireSiteSession(request);
+  const result = await internalRequest(path, {
+    method: request.method,
     account: auth,
     sessionToken: auth.sessionToken,
     requestId: auth.requestId,
     json,
   });
+  return status === 204
+    ? new Response(null, { status })
+    : Response.json(result, { status });
 }
 
-async function libraryRequest<T>(
-  request: Request,
-  path: string,
-  json?: unknown,
-) {
-  const auth = await requireActiveAccount(request);
-  return Response.json(await scopedLibraryRequest<T>(auth, path, json));
-}
+const playlistPath = (id: string) => "/playlists/" + checkedPlaylistId(id);
 
 export function getPlaylists(request: Request) {
-  return accountResponse(request, () =>
-    libraryRequest<{ items: Playlist[] }>(request, "/playlists"),
-  );
+  return accountResponse(request, () => libraryRequest(request, "/playlists"));
 }
 
 export function getPlaylist(request: Request, id: string) {
   return accountResponse(request, () =>
-    libraryRequest<Playlist>(request, `/playlists/${checkedPlaylistId(id)}`),
+    libraryRequest(request, playlistPath(id)),
   );
 }
 
-export function putSnapshotTrack(
-  request: Request,
-  id: string,
-  trackId: string,
-) {
+export function createPlaylist(request: Request) {
   return accountResponse(request, async () => {
-    const playlistId = checkedPlaylistId(id);
     const body = await jsonObject(request);
-    if (body.present !== true) throw invalidRequest();
-    const track = checkedTrack(trackId, body.track);
-    return libraryRequest<{ playlist: Playlist; present: true }>(
+    if (!Array.isArray(body.tracks)) throw invalidRequest();
+    return libraryRequest(
       request,
-      `/playlist-snapshots/${playlistId}/tracks/${encodeURIComponent(track.id)}`,
-      { present: true, track },
+      "/playlists",
+      {
+        title: title(body.title),
+        tracks: body.tracks.map(memberTrack),
+      },
+      201,
     );
   });
 }
 
-export function getFavorites(request: Request) {
-  return accountResponse(request, () =>
-    libraryRequest<{ trackIds: string[] }>(request, "/favorites"),
-  );
-}
-
-export function getLibrary(request: Request) {
-  return accountResponse(request, () =>
-    libraryRequest<AccountLibrary>(request, "/me/library"),
-  );
-}
-
-export function putLibraryTrack(request: Request, trackId: string) {
+export function renamePlaylist(request: Request, id: string) {
   return accountResponse(request, async () => {
     const body = await jsonObject(request);
-    const track = checkedTrack(trackId, body.track);
-    return libraryRequest<Track>(
+    return libraryRequest(request, playlistPath(id), {
+      title: title(body.title),
+    });
+  });
+}
+
+export function deletePlaylist(request: Request, id: string) {
+  return accountResponse(request, () =>
+    libraryRequest(request, playlistPath(id), undefined, 204),
+  );
+}
+
+export function addMember(request: Request, id: string) {
+  return accountResponse(request, async () => {
+    const body = await jsonObject(request);
+    const path = playlistPath(id) + "/members";
+    if (body.tracks === undefined) {
+      return libraryRequest(request, path, { track: memberTrack(body.track) });
+    }
+    if (
+      body.track !== undefined ||
+      !Array.isArray(body.tracks) ||
+      !body.tracks.length
+    )
+      throw invalidRequest();
+    return libraryRequest(request, path, {
+      tracks: body.tracks.map(memberTrack),
+    });
+  });
+}
+
+export function removeMember(request: Request, id: string, memberId: string) {
+  return accountResponse(request, () =>
+    libraryRequest(
       request,
-      `/me/library/tracks/${encodeURIComponent(track.id)}`,
-      { track },
-    );
+      playlistPath(id) + "/members/" + checkedPlaylistId(memberId),
+    ),
+  );
+}
+
+export function getFavorites(request: Request) {
+  return accountResponse(request, () => libraryRequest(request, "/favorites"));
+}
+
+export function putFavorite(request: Request, id: string) {
+  return accountResponse(request, async () => {
+    const body = await jsonObject(request);
+    if (typeof body.present !== "boolean") throw invalidRequest();
+    const track = checkedTrack(id, body.track);
+    return libraryRequest(request, "/favorites/" + encodeURIComponent(id), {
+      track,
+      present: body.present,
+    });
   });
 }

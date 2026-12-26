@@ -4,6 +4,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     public readonly body: ApiErrorBody,
+    public readonly retryAfter?: number,
   ) {
     super(body.message);
     this.name = "ApiError";
@@ -35,6 +36,22 @@ function isApiErrorBody(value: unknown): value is ApiErrorBody {
   );
 }
 
+function logRequestFailure(path: string, method: string, error: ApiError) {
+  console.warn(
+    "[LunarChant API] " +
+      JSON.stringify({
+        method,
+        path,
+        status: error.status || undefined,
+        code: error.code,
+        message: error.message,
+        requestId: error.requestId,
+        retryAfter: error.retryAfter,
+        platform: error.body.platform,
+      }),
+  );
+}
+
 export async function requestJson<T>(
   path: string,
   options: RequestOptions = {},
@@ -47,9 +64,12 @@ export async function requestJson<T>(
   if (!url.pathname.startsWith("/api/v1/"))
     throw new TypeError("API 路径超出 /api/v1");
 
-  const { json, account, headers: inputHeaders, ...init } = options;
+  const { json, account, headers: inputHeaders, signal, ...init } = options;
   const headers = new Headers(inputHeaders);
   headers.set("Accept", "application/json");
+  const requestId =
+    headers.get("X-Request-Id") ?? globalThis.crypto.randomUUID();
+  headers.set("X-Request-Id", requestId);
   if (account) {
     headers.set("X-Account-Id", account.accountId);
     headers.set("X-Session-Revision", String(account.revision));
@@ -61,24 +81,65 @@ export async function requestJson<T>(
     body = JSON.stringify(json);
   }
 
+  const timeout =
+    path.startsWith("/music/") || path.startsWith("/auth/attempts")
+      ? AbortSignal.timeout(30_000)
+      : undefined;
+  const requestSignal =
+    timeout && signal
+      ? AbortSignal.any([timeout, signal])
+      : (timeout ?? signal);
+  const method = init.method ?? "GET";
   const response = await fetch(url.pathname + url.search, {
     ...init,
     body,
     headers,
+    signal: requestSignal,
     credentials: "same-origin",
+  }).catch((reason: unknown) => {
+    if (signal?.aborted) throw reason;
+    const timedOut = requestSignal?.reason?.name === "TimeoutError";
+    const error = new ApiError(0, {
+      code: timedOut ? "REQUEST_TIMEOUT" : "NETWORK_ERROR",
+      message: timedOut
+        ? "本站响应超时，请重试。"
+        : "浏览器无法连接本站，请检查网络后重试。",
+      requestId,
+    });
+    logRequestFailure(url.pathname, method, error);
+    throw error;
   });
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);
-    throw new ApiError(
+    const error = new ApiError(
       response.status,
       isApiErrorBody(payload)
         ? payload
         : {
             code: "HTTP_ERROR",
             message: `请求失败（${response.status}）`,
-            requestId: response.headers.get("X-Request-Id") ?? "",
+            requestId: response.headers.get("X-Request-Id") ?? requestId,
           },
+      Number(response.headers.get("Retry-After")) || undefined,
     );
+    logRequestFailure(url.pathname, method, error);
+    if (
+      path !== "/session" &&
+      typeof window !== "undefined" &&
+      [
+        "ACCOUNT_CHANGED",
+        "SESSION_EXPIRED",
+        "PLATFORM_REAUTH_REQUIRED",
+        "PLATFORM_ACCOUNT_REQUIRED",
+      ].includes(error.code)
+    ) {
+      window.dispatchEvent(
+        new CustomEvent("lunarchant:account-error", {
+          detail: { error, revision: headers.get("X-Session-Revision") },
+        }),
+      );
+    }
+    throw error;
   }
 
   if (response.status === 204) return undefined as T;

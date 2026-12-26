@@ -1,17 +1,13 @@
-# B 分支验收
+# 搜索和播放器验收
 
-在 `web/` 运行 `pnpm test:unit` 执行 A/B 单测，`pnpm test:browser --list` 检查浏览器用例注册。A 的跨分支依赖合入后运行 `pnpm typecheck`、`pnpm lint`、`pnpm format:check` 和 `pnpm build`。单测直接覆盖会话修订号、曲目标识、分页、歌单成员、媒体票据、Range 和播放队列。
+在`web/`中执行`pnpm test:unit`，再用`pnpm test:browser --list`核对浏览器用例。单元测试检查曲目标识、搜索游标、推荐缓存、平台歌单读取、音源票据、分段请求和播放队列。
 
-启动合并后的 Web 和 Spring Boot，再运行 `pnpm test:browser`。默认访问 `http://127.0.0.1:3000`。真实搜索需要设置 `PLAYWRIGHT_ACCOUNT_STATE` 为本地 Playwright 登录态文件路径，以及已知能返回歌曲的 `PLAYWRIGHT_SEARCH_QUERY`。登录态文件存放在仓库外。
+按[本地启动说明](../../../README.md)启动Web和Spring Boot。浏览器用例默认连接`http://127.0.0.1:3000`，其他地址用`PLAYWRIGHT_BASE_URL`指定。运行`pnpm test:browser tests/b --workers=2`时，将`--output`指向仓库外临时目录。
 
-| 验收项      | 合并后验证                                                                       |
-| ----------- | -------------------------------------------------------------------------------- |
-| B01/B18/B20 | 首页、直达和拦截播放页、前进后退，覆盖层关闭后恢复原页面及滚动位置               |
-| B03/B04/B21 | 网易云扫码及短信、酷狗短信滑块、QQ 兼容会话。使用授权测试账号                    |
-| B05/B06/B13 | 四组推荐、原焦点索引、搜索防抖、关闭与重开、红心读回及旧账号响应丢弃             |
-| B07–B10     | 唱片入口、单音频节点、播放和拖动。核对 200/206/416、拖动到未缓冲位置、歌词和频谱 |
-| B11–B14     | 有序歌单成员、两张歌单部分成功、收藏读回、首次播放历史及自然累计                 |
-| B15–B17     | 刷新恢复但等主动播放、换账号停播、播放器设置、资源权限与背景恢复                 |
-| B19         | 同版本重新部署，检查旧页面显示刷新提示，最小化后可重新展开                       |
+`discovery.spec.ts`中的真实搜索用例需要把`PLAYWRIGHT_ACCOUNT_STATE`指向隔离库测试用户的Playwright登录态文件。设置`PLAYWRIGHT_SEARCH_PROVIDER=qq`并用`PLAYWRIGHT_SEARCH_QUERY`指定关键词，即可验证QQ音乐公开搜索。该文件含会话信息，应留在仓库外。缺少登录态时此项跳过。其余使用合成数据的浏览器测试可以独立运行。
 
-跨分支引用包括 `server/account/client`、`features/auth/{useAccountState,AuthDialogGate,accountPreferenceActions}`、`features/{profile/profileStore,settings/settingsStore}`、`shared/lib/{pageScrollMemory,settingsState}`、A 的页面和账号数据路由。
+`qq-sdk.test.ts`用合成响应检查两种扫码状态、音乐身份、会员、四个推荐分区、歌单分页、逐字歌词、音质和试听。`discovery.spec.ts`用损坏的合成音频检查浏览器解码失败后的降档、进度恢复和偏好保留。
+
+手动联调时，在同一本站账号下分别授权网易云、酷狗和QQ音乐。先用手机QQ或微信扫码，核对昵称和会员，再检查每日推荐、猜你喜欢、我喜欢、自建和收藏歌单。用《晴天》检查播放、拖动和音质，用《Lemon》检查逐字、翻译和罗马音。另一渠道重新授权时核对音乐身份，若为不同账号则先解绑。
+
+检查推荐、搜索和单曲排行的选择互不影响，再从混合歌单播放三个平台的歌曲，进入全屏、拖动、返回、换绑。用另一浏览器登录同一账号，核对听歌记录和设置同步，队列和播放进度各自保留。

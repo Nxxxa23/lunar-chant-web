@@ -12,13 +12,10 @@ routeRequire.cache[marker] ??= Object.assign(new Module(marker), {
 const profile: typeof import("@/app/api/v1/me/profile/route") = routeRequire(
   "../../src/app/api/v1/me/profile/route",
 );
-const playback: typeof import("@/app/api/v1/me/playback-state/route") =
-  routeRequire("../../src/app/api/v1/me/playback-state/route");
+const imports: typeof import("@/app/api/v1/me/profile/import/route") =
+  routeRequire("../../src/app/api/v1/me/profile/import/route");
 const settings: typeof import("@/app/api/v1/me/settings/route") = routeRequire(
   "../../src/app/api/v1/me/settings/route",
-);
-const uiState: typeof import("@/app/api/v1/me/ui-state/route") = routeRequire(
-  "../../src/app/api/v1/me/ui-state/route",
 );
 const assets: typeof import("@/app/api/v1/me/assets/[segment]/route") =
   routeRequire("../../src/app/api/v1/me/assets/[segment]/route");
@@ -30,6 +27,8 @@ const account: AccountSummary = {
   nickname: "验收账号",
   avatarUrl: null,
   vip: false,
+  authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
 const origin = "https://a11.example.test";
 const backend = "http://127.0.0.1:18011";
@@ -49,6 +48,7 @@ function request(
     body?: BodyInit;
     omitAccountHeaders?: boolean;
     revision?: string;
+    bindingRevision?: string;
     origin?: string;
     cookie?: string;
   } = {},
@@ -58,9 +58,11 @@ function request(
     Cookie: options.cookie ?? "lunarchant_session=a11-fixture",
   });
   if (!options.omitAccountHeaders) {
-    headers.set("X-Account-Id", account.id);
+    headers.set("X-Account-Id", "1");
     headers.set("X-Session-Revision", options.revision ?? "3");
   }
+  if (options.bindingRevision !== undefined)
+    headers.set("X-Binding-Revision", options.bindingRevision);
   if (method !== "GET") headers.set("Origin", options.origin ?? origin);
   if (options.json) headers.set("Content-Type", "application/json");
   return new Request(origin + "/api/v1" + path, {
@@ -73,6 +75,8 @@ function request(
 function mockBackend(
   t: TestContext,
   respond: (path: string, init: RequestInit) => Response | Promise<Response>,
+  accounts: AccountSummary[] = [],
+  remote?: (url: URL, init: RequestInit) => Response,
 ) {
   const calls: string[] = [];
   const variables = {
@@ -83,6 +87,7 @@ function mockBackend(
   };
   Object.assign(process.env, variables);
   t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (remote && url.origin !== backend) return remote(url, init);
     assert.equal(url.origin, backend);
     assert.equal(init.cache, "no-store");
     const headers = new Headers(init.headers);
@@ -92,12 +97,17 @@ function mockBackend(
     assert.equal(headers.get("Cookie"), null);
     if (url.pathname === "/internal/v1/session") {
       return Response.json({
-        activeAccount: account,
-        accounts: [account],
+        user: {
+          id: "1",
+          username: "fixture_user",
+          storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+        },
+        bindingRevision: 1,
+        accounts,
         revision: 3,
       });
     }
-    assert.equal(headers.get("X-Account-Id"), account.id);
+    assert.equal(headers.get("X-Account-Id"), "1");
     assert.equal(headers.get("X-Session-Revision"), "3");
     const path = url.pathname.replace("/internal/v1", "");
     calls.push(`${init.method ?? "GET"} ${path}`);
@@ -117,10 +127,10 @@ async function expectResponse(
   assert.deepEqual(await response.json(), body);
 }
 
-test("profile and all three versioned resources forward reads and writes with account scope", async (t) => {
+test("profile and versioned settings forward reads and writes with account scope", async (t) => {
   const initial = { version: 0, data: null };
   const identity = {
-    accountId: account.id,
+    accountId: "1",
     nickname: account.nickname,
     avatarUrl: null,
     avatarAssetId: null,
@@ -148,19 +158,7 @@ test("profile and all three versioned resources forward reads and writes with ac
   );
 
   const cases = [
-    [
-      "/me/playback-state",
-      playback,
-      {
-        currentTrack: null,
-        queue: [],
-        currentTimeMs: 0,
-        volume: 0.5,
-        mode: "sequence",
-      },
-    ],
     ["/me/settings", settings, { appearance: { themeMode: "day" } }],
-    ["/me/ui-state", uiState, { scrollMemory: { "page:/local": 140 } }],
   ] as const;
   for (const [path, route, data] of cases) {
     await expectResponse(await route.GET(request(path)), 200, initial);
@@ -177,7 +175,7 @@ test("profile and all three versioned resources forward reads and writes with ac
   ]);
 });
 
-test("multipart and image downloads preserve bytes and forward the active account from the cookie", async (t) => {
+test("multipart and image downloads preserve bytes and forward the site account from the cookie", async (t) => {
   const uploaded = { assetId, kind: "avatar", url: assetUrl };
   const calls = mockBackend(t, async (path, init) => {
     if (path.endsWith("/avatar")) {
@@ -296,4 +294,179 @@ test("invalid uploads and stale requests stop locally, and resource errors remai
     404,
     notFound,
   );
+});
+
+const importFromKugou = (nickname: boolean, avatar: boolean) =>
+  imports.POST(
+    request("/me/profile/import", "POST", {
+      bindingRevision: "1",
+      json: {
+        provider: "kugou",
+        nickname,
+        avatar,
+        avatarUrl: "https://example.invalid/do-not-use",
+      },
+    }),
+  );
+
+test("profile import uses only authorized metadata and saves the avatar as site data", async (t) => {
+  const binding = { ...account, avatarUrl: "http://img1.kgimg.com/avatar.png" };
+  const requests: unknown[] = [];
+  let downloads = 0;
+  const calls = mockBackend(
+    t,
+    (path, init) => {
+      if (path === "/me/assets/avatar") {
+        assert.ok(init.body instanceof FormData);
+        assert.equal((init.body.get("file") as File).size, png.length);
+        return Response.json({ assetId });
+      }
+      assert.equal(new Headers(init.headers).get("X-Binding-Revision"), "1");
+      const patch = JSON.parse(String(init.body));
+      requests.push(patch);
+      return Response.json({ accountId: "1", ...patch });
+    },
+    [binding],
+    (url, init) => {
+      downloads++;
+      assert.equal(url.href, "https://img1.kgimg.com/avatar.png");
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "manual");
+      return new Response(png, { headers: { "Content-Type": "image/png" } });
+    },
+  );
+  assert.equal((await importFromKugou(true, false)).status, 200);
+  assert.equal(downloads, 0);
+  assert.equal((await importFromKugou(false, true)).status, 200);
+  assert.equal(downloads, 1);
+  assert.deepEqual(requests, [
+    { nickname: account.nickname },
+    {
+      avatarAssetId: assetId,
+      avatarOriginalAssetId: assetId,
+      avatarCrop: null,
+    },
+  ]);
+  assert.deepEqual(calls, [
+    "PATCH /me/profile",
+    "POST /me/assets/avatar",
+    "PATCH /me/profile",
+  ]);
+});
+
+test("profile import accepts the NetEase CDN's image/jpg header and preserves the image bytes", async (t) => {
+  const avatarUrl = "https://p4.music.126.net/test/avatar.jpg";
+  const binding: AccountSummary = {
+    ...account,
+    provider: "netease",
+    avatarUrl,
+  };
+  const patch = {
+    nickname: binding.nickname,
+    avatarAssetId: assetId,
+    avatarOriginalAssetId: assetId,
+    avatarCrop: null,
+  };
+  const calls = mockBackend(
+    t,
+    async (path, init) => {
+      if (path === "/me/assets/avatar") {
+        assert.ok(init.body instanceof FormData);
+        const file = init.body.get("file");
+        assert.ok(file instanceof File);
+        assert.equal(file.type, "image/jpeg");
+        assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
+        return Response.json({ assetId });
+      }
+      assert.deepEqual(JSON.parse(String(init.body)), patch);
+      return Response.json({ accountId: "1", ...patch });
+    },
+    [binding],
+    (url) => {
+      assert.equal(url.href, avatarUrl);
+      return new Response(png, {
+        headers: { "Content-Type": "image/jpg" },
+      });
+    },
+  );
+
+  await expectResponse(
+    await imports.POST(
+      request("/me/profile/import", "POST", {
+        bindingRevision: "1",
+        json: { provider: "netease", nickname: true, avatar: true },
+      }),
+    ),
+    200,
+    { accountId: "1", ...patch },
+  );
+  assert.deepEqual(calls, ["POST /me/assets/avatar", "PATCH /me/profile"]);
+});
+
+test("an expired or replaced binding and rejected image cannot overwrite the saved profile", async (t) => {
+  const binding = { ...account, avatarUrl: "https://img1.kgimg.com/a.png" };
+  const accounts: AccountSummary[] = [];
+  const calls = mockBackend(
+    t,
+    () => {
+      binding.credentialVersion = "2";
+      return Response.json({ assetId });
+    },
+    accounts,
+    (url) => {
+      if (url.pathname === "/redirect")
+        return Response.redirect("https://example.invalid/avatar.png");
+      if (url.pathname === "/huge")
+        return new Response(new Uint8Array(129), {
+          headers: { "content-type": "image/png" },
+        });
+      return new Response(png, { headers: { "content-type": "image/png" } });
+    },
+  );
+  assert.equal((await importFromKugou(false, false)).status, 400);
+  assert.equal((await importFromKugou(true, true)).status, 409);
+  accounts.push(binding);
+  binding.authorizationStatus = "REAUTH_REQUIRED";
+  assert.equal(
+    (await (await importFromKugou(true, true)).json()).code,
+    "PLATFORM_REAUTH_REQUIRED",
+  );
+  binding.authorizationStatus = "AUTHORIZED";
+  binding.avatarUrl = "https://example.invalid/avatar.png";
+  assert.equal((await importFromKugou(true, true)).status, 502);
+  binding.avatarUrl = "https://img1.kgimg.com/redirect";
+  assert.equal((await importFromKugou(true, true)).status, 502);
+  binding.avatarUrl = "https://img1.kgimg.com/huge";
+  assert.equal((await importFromKugou(true, true)).status, 413);
+  binding.avatarUrl = "https://img1.kgimg.com/a.png";
+  assert.equal(
+    (await (await importFromKugou(true, true)).json()).code,
+    "ACCOUNT_CHANGED",
+  );
+  assert.deepEqual(calls, ["POST /me/assets/avatar"]);
+});
+
+test("a missing or stale profile import revision cannot read a replacement account", async (t) => {
+  let downloads = 0;
+  const calls = mockBackend(
+    t,
+    () => assert.fail("stale import committed"),
+    [{ ...account, avatarUrl: "https://img1.kgimg.com/replacement.png" }],
+    () => {
+      downloads++;
+      return new Response(png);
+    },
+  );
+  for (const bindingRevision of [undefined, "0"]) {
+    const response = await imports.POST(
+      request("/me/profile/import", "POST", {
+        bindingRevision,
+        json: { provider: "kugou", nickname: true, avatar: true },
+      }),
+    );
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, "ACCOUNT_CHANGED");
+  }
+  assert.equal(downloads, 0);
+  assert.deepEqual(calls, []);
 });

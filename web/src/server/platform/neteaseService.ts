@@ -1,42 +1,80 @@
-import { PlatformError, platformFetch, withPlatformTimeout } from './request'
-import crypto from 'node:crypto'
+import type { PlatformErrorDetails, RemoteList } from '@/shared/contracts'
+import { PlatformError, platformConnectionError, platformFetch, withPlatformTimeout, rejectedPlatformCredential, isRejectedPlatformCredential, reportPlatformFailure, upstreamFailure } from './request'
+import { explicitPlaybackRestriction, playbackRestricted, sourceUnavailable } from './playbackErrors'
+import { getQualityOption, qualityCandidates, type MusicMembership, type PlaybackQuality } from '@/shared/lib/playbackQuality'
+import { membershipFromPlaybackMessage } from '@/shared/lib/trackContract'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
 import type {
   AuthSession,
   KugouLyricsResult,
   NeteaseCaptchaLoginResult,
-  NeteaseCaptchaResult,
   NeteaseQrCheckResult,
   NeteaseQrImageResult,
   NeteaseQrKeyResult,
+  PlaybackRequirement,
   RemotePlaylist,
-  RemotePlaylistMutationResult,
   TimedLyricLine,
   Track,
 } from '@/shared/types'
 
-const NETEASE_API_BASE_URL = process.env.NETEASE_BASE_URL?.trim().replace(/\/+$/, '') || 'https://apis.netstart.cn/music'
+const CONFIGURED_NETEASE_API_BASE_URL = process.env.NETEASE_BASE_URL?.trim().replace(/\/+$/, '')
 const PLAYLIST_PAGE_SIZE = 50
 const PLAYLIST_TRACK_PAGE_SIZE = 1000
-const PLAYLIST_READ_CONCURRENCY = 5
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) LunarChant/1.1.0'
+const QR_RETRY_DELAY_MS = 650
 const qrLoginCookieByKey = new Map<string, { cookie: string; expiresAt: number }>()
-const require = createRequire(import.meta.url)
-const enhancedNeteaseApi = require('@neteasecloudmusicapienhanced/api') as {
+const nodeRequire = createRequire(import.meta.url)
+const NETEASE_PACKAGE = '@neteasecloudmusicapienhanced/api'
+const enhancedNeteaseApi = nodeRequire(NETEASE_PACKAGE) as {
   captcha_sent: EnhancedNeteaseApiFunction
   captcha_verify: EnhancedNeteaseApiFunction
+  cloudsearch: EnhancedNeteaseApiFunction
   login_cellphone: EnhancedNeteaseApiFunction
   login_qr_check: EnhancedNeteaseApiFunction
   login_qr_create: EnhancedNeteaseApiFunction
   login_qr_key: EnhancedNeteaseApiFunction
   login_status: EnhancedNeteaseApiFunction
-  playlist_create: EnhancedNeteaseApiFunction
-  playlist_delete: EnhancedNeteaseApiFunction
+  lyric_new: EnhancedNeteaseApiFunction
+  personalized_newsong: EnhancedNeteaseApiFunction
   playlist_detail: EnhancedNeteaseApiFunction
   playlist_track_all: EnhancedNeteaseApiFunction
-  playlist_tracks: EnhancedNeteaseApiFunction
+  recommend_songs: EnhancedNeteaseApiFunction
+  search: EnhancedNeteaseApiFunction
+  song_detail: EnhancedNeteaseApiFunction
+  song_url: EnhancedNeteaseApiFunction
+  song_url_v1: EnhancedNeteaseApiFunction
+  top_song: EnhancedNeteaseApiFunction
   user_playlist: EnhancedNeteaseApiFunction
   vip_info_v2: EnhancedNeteaseApiFunction
+}
+
+type AxiosConfig = { signal?: AbortSignal; maxRedirects?: number }
+// Resolve the SDK's own Axios dependency at runtime, where the package entry is a real path.
+const nativeModule = process.getBuiltinModule('node:module') as typeof import('node:module')
+const installedRequire = nativeModule.createRequire(resolve('package.json'))
+const neteaseAxios = nativeModule.createRequire(installedRequire.resolve(NETEASE_PACKAGE))('axios').default as {
+  interceptors: { request: { use: (handler: (config: AxiosConfig) => AxiosConfig) => void } }
+}
+const neteaseGlobals = globalThis as typeof globalThis & {
+  lunarchantNeteaseTransport?: { signals: AsyncLocalStorage<AbortSignal>; clients: WeakSet<object> }
+}
+const neteaseTransport = neteaseGlobals.lunarchantNeteaseTransport ??= {
+  signals: new AsyncLocalStorage<AbortSignal>(),
+  clients: new WeakSet<object>(),
+}
+if (!neteaseTransport.clients.has(neteaseAxios)) {
+  // The SDK uses this Axios instance but does not forward a signal from its endpoints.
+  neteaseAxios.interceptors.request.use((config) => {
+    const signal = neteaseTransport.signals.getStore()
+    if (signal) {
+      config.signal = config.signal ? AbortSignal.any([config.signal, signal]) : signal
+      config.maxRedirects = 0
+    }
+    return config
+  })
+  neteaseTransport.clients.add(neteaseAxios)
 }
 
 type EnhancedNeteaseApiFunction = (params?: Record<string, unknown>) => Promise<{
@@ -51,24 +89,38 @@ interface NeteaseResponse {
   cookies: string[]
 }
 
-class NeteaseHttpError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly apiCode: string | number | null,
-  ) {
-    super(message)
+type NeteaseSmsOperation = 'netease-sms-send' | 'netease-sms-captcha-verify' | 'netease-sms-login' | 'netease-sms-identity'
+
+class NeteaseHttpError extends PlatformError {
+  readonly sourceRestriction?: PlatformError
+
+  constructor(readonly upstreamStatus: number, body: unknown, gatewayOperation?: string) {
+    const connectionCode = !gatewayOperation && upstreamStatus === 502 ? neteaseConnectionCode(body) : undefined
+    const details: PlatformErrorDetails = gatewayOperation
+      ? { provider: 'netease', operation: gatewayOperation, upstreamStatus, upstreamCode: neteaseBusinessCode(body) }
+      : { provider: 'netease', operation: 'netease-sdk', sdkStatus: upstreamStatus, upstreamCode: connectionCode ? undefined : neteaseBusinessCode(body) }
+    const error = connectionCode ? platformConnectionError(connectionCode, details) : upstreamFailure(upstreamStatus, details)
+    super(error.status, error.code, error.message, error.details)
+    const restriction = readNeteaseAudio(body).restriction
+    if (restriction) this.sourceRestriction = new PlatformError(restriction.status, restriction.code, restriction.message, details)
   }
 }
 
 export async function getNeteaseQrKey(): Promise<NeteaseQrKeyResult> {
-  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_key)
+  const requestKey = enhancedNeteaseApi.login_qr_key
+  const response = await callEnhancedNeteaseApi(requestKey).catch(async (error: unknown) => {
+    if (!(error instanceof NeteaseHttpError) || ![502, 503, 504].includes(error.upstreamStatus)) {
+      throw error
+    }
+    await delay(QR_RETRY_DELAY_MS)
+    return callEnhancedNeteaseApi(requestKey)
+  })
   const body = asRecord(response.body)
   const data = asRecord(body.data)
   const key = typeof data.unikey === 'string' ? data.unikey : ''
 
   if (!key) {
-    throw new Error('网易云没有返回有效的二维码 key。')
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回本次扫码所需的二维码凭据，请刷新。', { provider: 'netease', operation: 'netease-qr-key', upstreamCode: neteaseBusinessCode(body) })
   }
 
   storeNeteaseQrCookies(key, response.cookies)
@@ -94,7 +146,7 @@ export async function createNeteaseQrImage(key: string): Promise<NeteaseQrImageR
   const qrImage = typeof data.qrimg === 'string' ? data.qrimg : ''
 
   if (!qrUrl || !qrImage) {
-    throw new Error('网易云没有返回有效的二维码图片。')
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回完整的二维码图片，请刷新。', { provider: 'netease', operation: 'netease-qr-create', upstreamCode: neteaseBusinessCode(body) })
   }
 
   storeNeteaseQrCookies(normalizedKey, response.cookies)
@@ -115,7 +167,10 @@ export async function checkNeteaseQrLogin(key: string): Promise<NeteaseQrCheckRe
 
   const response = await requestNeteaseQrCheck(normalizedKey)
   const body = asRecord(response.body)
-  const code = typeof body.code === 'number' ? body.code : 0
+  const code = Number(body.code)
+  if (![800, 801, 802, 803, 404].includes(code)) {
+    throw new PlatformError(502, 'UPSTREAM_REQUEST_REJECTED', '网易云返回了无法识别的扫码状态，请刷新二维码。', { provider: 'netease', operation: 'netease-qr-poll', sdkStatus: response.status, upstreamCode: neteaseBusinessCode(body) })
+  }
   const message = typeof body.message === 'string' ? body.message : getNeteaseQrStatusMessage(code)
 
   storeNeteaseQrCookies(normalizedKey, response.cookies)
@@ -171,7 +226,7 @@ async function requestNeteaseQrCheck(key: string): Promise<NeteaseResponse> {
       throw error
     }
 
-    await delay(650)
+    await delay(QR_RETRY_DELAY_MS)
 
     try {
       return await callEnhancedNeteaseApi(enhancedNeteaseApi.login_qr_check, {
@@ -202,19 +257,16 @@ async function requestNeteaseQrCheck(key: string): Promise<NeteaseResponse> {
   }
 }
 
-export async function sendNeteaseCaptcha(mobile: string): Promise<NeteaseCaptchaResult> {
+export async function sendNeteaseCaptcha(mobile: string): Promise<void> {
   assertMobile(mobile)
 
+  const operation = 'netease-sms-send'
   const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.captcha_sent, {
     phone: mobile,
     ctcode: '86',
-  })
-  const body = asRecord(response.body)
-  const code = typeof body.code === 'number' ? body.code : response.status
-
-  return {
-    ok: code === 200,
-    message: typeof body.message === 'string' ? body.message : code === 200 ? '网易云验证码已发送。' : '网易云验证码发送失败。',
+  }, operation)
+  if (String(pickNeteaseApiCode(response.body) ?? response.status) !== '200') {
+    throw neteaseSmsFailure(operation, response.status, response.body)
   }
 }
 
@@ -229,131 +281,204 @@ export async function loginNeteaseByCaptcha(mobile: string, captcha: string): Pr
 
   await verifyNeteaseCaptcha(mobile, normalizedCaptcha)
 
+  const operation = 'netease-sms-login'
   const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_cellphone, {
     phone: mobile,
     captcha: normalizedCaptcha,
     countrycode: '86',
-  })
+  }, operation)
   const body = asRecord(response.body)
-  const code = typeof body.code === 'number' ? body.code : 0
   const cookie = buildCookie(response.cookies) || (typeof body.cookie === 'string' ? body.cookie : '')
 
-  if (code !== 200 || !cookie) {
-    throw new Error(typeof body.message === 'string' ? body.message : '网易云验证码登录失败，请检查手机号和验证码。')
+  if (String(pickNeteaseApiCode(body)) !== '200' || !cookie) {
+    throw neteaseSmsFailure(operation, response.status, body)
   }
 
   return {
-    session: (await createNeteaseSessionFromBody(cookie, body)) ?? await resolveNeteaseSession(cookie),
+    session: (await createNeteaseSessionFromBody(cookie, body)) ?? await resolveNeteaseSession(cookie, 'netease-sms-identity'),
     message: '网易云登录成功。',
   }
 }
 
 async function verifyNeteaseCaptcha(mobile: string, captcha: string) {
+  const operation = 'netease-sms-captcha-verify'
   const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.captcha_verify, {
     phone: mobile,
     captcha,
     ctcode: '86',
-  })
+  }, operation)
   const body = asRecord(response.body)
 
-  if (body.data !== true) {
-    throw new Error(typeof body.message === 'string' ? body.message : '网易云验证码错误或已过期，请重新获取验证码。')
+  if (body.data !== true || String(pickNeteaseApiCode(body) ?? response.status) !== '200') {
+    throw neteaseSmsFailure(operation, response.status, body)
   }
 }
 
-export async function searchNeteaseTracks(keyword: string, cookie: string, page = 1, limit = 30): Promise<Track[]> {
-  const trimmedKeyword = keyword.trim()
+function neteaseSmsFailure(operation: NeteaseSmsOperation, sdkStatus: number | undefined, body: unknown) {
+  const payload = asRecord(body)
+  const upstreamCode = neteaseBusinessCode(body)
+  const upstreamMessage = firstString(payload.message, payload.msg) ?? ''
+  const connectionCode = sdkStatus === 502 ? neteaseConnectionCode(body) : undefined
+  const details: PlatformErrorDetails = { operation, sdkStatus, upstreamCode: connectionCode ? undefined : upstreamCode, connectionCode }
 
-  if (!trimmedKeyword) {
-    return []
+  if (operation === 'netease-sms-login' && upstreamCode === 10004) {
+    return new PlatformError(403, 'PLATFORM_LOGIN_RESTRICTED', '网易云因安全原因拒绝了短信登录。请在网易云音乐客户端确认登录后，使用扫码授权。', details)
   }
 
-  const encodedKeyword = encodeURIComponent(trimmedKeyword)
-  const endpointLoaders = [
-    async () => {
-      const response = await neteaseRequest(`/cloudsearch?keywords=${encodedKeyword}&limit=${limit}&offset=${(page - 1) * limit}&timestamp=${Date.now()}`, cookie)
-      return normalizeNeteaseSearchResponse(response.body)
-    },
-    async () => {
-      const response = await neteaseRequest(`/search?keywords=${encodedKeyword}&limit=${limit}&offset=${(page - 1) * limit}&timestamp=${Date.now()}`, cookie)
-      return normalizeNeteaseSearchResponse(response.body)
-    },
-  ]
-
-  for (const loadTracks of endpointLoaders) {
-    try {
-      const tracks = await loadTracks()
-
-      if (tracks.length > 0) {
-        return tracks
-      }
-    } catch {
-      // cloudsearch 偶发失败时继续尝试旧搜索接口。
+  if (operation === 'netease-sms-captcha-verify' || operation === 'netease-sms-login') {
+    const explicitRejection = /^(?:短信)?验证码(?:错误或已过期|错误|不正确|无效|已?过期)[。！!]?$/u.test(upstreamMessage)
+    const rejected = operation === 'netease-sms-captcha-verify' && upstreamCode === 200 && payload.data === false
+    if (explicitRejection || rejected) {
+      return new PlatformError(400, 'INVALID_CODE', '网易云验证码错误或已过期，请重新获取验证码。', {
+        ...details, ...(explicitRejection ? { upstreamMessage } : {}),
+      })
     }
   }
 
-  return []
+  if (sdkStatus === 200 && (upstreamCode === 200 || upstreamCode === undefined)) {
+    return new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云返回的短信授权结果不完整，请重试。', details)
+  }
+  if (connectionCode) return platformConnectionError(connectionCode, details)
+  const failureStatus = sdkStatus === 200 ? upstreamCode : sdkStatus
+  return upstreamFailure(failureStatus ?? 502, details)
+}
+
+function neteaseConnectionCode(body: unknown) {
+  const { message, msg } = asRecord(body)
+  return firstString(message, msg)?.match(/\b(?:EAI_AGAIN|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/)?.[0]
+}
+
+function neteaseBusinessCode(body: unknown) {
+  const code = pickNeteaseApiCode(body)
+  return code !== null && /^-?[0-9]{1,9}$/.test(String(code)) ? Number(code) : undefined
+}
+
+export async function searchNeteaseTracks(trimmedKeyword: string, cookie: string, page: number, limit: number) {
+  const encodedKeyword = encodeURIComponent(trimmedKeyword)
+  const offset = (page - 1) * limit
+  const params = { keywords: trimmedKeyword, limit, offset }
+  const endpointLoaders = [
+    () => requestNeteaseCatalog(`/cloudsearch?keywords=${encodedKeyword}&limit=${limit}&offset=${offset}&timestamp=${Date.now()}`, enhancedNeteaseApi.cloudsearch, cookie, params),
+    () => requestNeteaseCatalog(`/search?keywords=${encodedKeyword}&limit=${limit}&offset=${offset}&timestamp=${Date.now()}`, enhancedNeteaseApi.search, cookie, params),
+  ]
+
+  let failure: unknown
+  for (const loadTracks of endpointLoaders) {
+    try {
+      const { body } = await loadTracks()
+      const result = asRecord(asRecord(body).result)
+      if (String(pickNeteaseApiCode(body)) === '301') {
+        throw new PlatformError(403, 'PLATFORM_SEARCH_RESTRICTED', '网易云拒绝了这次搜索，请更换平台或稍后重试')
+      }
+      if (String(pickNeteaseApiCode(body)) !== '200' || (!Array.isArray(result.songs) && result.songCount !== 0)) {
+        throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的搜索结果')
+      }
+      const tracks = normalizeNeteaseSearchResponse(body)
+      const rawCount = Array.isArray(result.songs) ? result.songs.length : 0
+      if (rawCount && !tracks.length) throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的搜索结果')
+      return {
+        tracks, rawCount, total: result.songCount,
+        hasMore: result.hasMore ?? result.more ?? result.hasMoreSong,
+      }
+    } catch (error) {
+      if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+      failure = error
+    }
+  }
+
+  throw failure
 }
 
 export async function getNeteaseDailyRecommend(cookie: string): Promise<Track[]> {
-  const response = await neteaseRequest(`/recommend/songs?timestamp=${Date.now()}`, cookie)
+  const response = await requestNeteaseCatalog(
+    `/recommend/songs?timestamp=${Date.now()}`, enhancedNeteaseApi.recommend_songs, cookie,
+  )
   const body = asRecord(response.body)
   const data = asRecord(body.data)
-  const songs = Array.isArray(data.dailySongs) ? data.dailySongs : []
+  if (String(body.code) !== '200' || !Array.isArray(data.dailySongs)) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的每日推荐')
+  }
+  const songs = data.dailySongs
 
-  return songs.map(normalizeNeteaseSong).filter((track): track is Track => Boolean(track))
+  return normalizeNeteaseRecommendations(songs, data.privileges ?? body.privileges, cookie)
 }
 
 export async function getNeteaseMoreSongs(cookie: string): Promise<Track[]> {
   const endpointLoaders = [
     async () => {
-      const response = await neteaseRequest(`/personalized/newsong?limit=30&timestamp=${Date.now()}`, cookie)
+      const response = await requestNeteaseCatalog(
+        `/personalized/newsong?limit=30&timestamp=${Date.now()}`, enhancedNeteaseApi.personalized_newsong, cookie, { limit: 30 },
+      )
       const body = asRecord(response.body)
-      const songs = Array.isArray(body.result) ? body.result : []
+      if (String(body.code) !== '200' || !Array.isArray(body.result)) {
+        throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的新歌推荐')
+      }
+      const songs = body.result
 
-      return songs.map(normalizeNeteaseSongCandidate).filter((track): track is Track => Boolean(track))
+      return normalizeNeteaseRecommendations(songs, body.privileges, cookie)
     },
     async () => {
-      const response = await neteaseRequest(`/top/song?type=0&timestamp=${Date.now()}`, cookie)
+      const response = await requestNeteaseCatalog(
+        `/top/song?type=0&timestamp=${Date.now()}`, enhancedNeteaseApi.top_song, cookie, { type: 0 },
+      )
       const body = asRecord(response.body)
-      const songs = Array.isArray(body.data) ? body.data : []
+      if (String(body.code) !== '200' || !Array.isArray(body.data)) {
+        throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的新歌列表')
+      }
+      const songs = body.data
 
-      return songs.map(normalizeNeteaseSong).filter((track): track is Track => Boolean(track))
+      return normalizeNeteaseRecommendations(songs, body.privileges, cookie)
     },
   ]
 
+  let receivedSongs = false
+  let failure: unknown
   for (const loadSongs of endpointLoaders) {
     try {
       const songs = await loadSongs()
+      receivedSongs = true
 
       if (songs.length > 0) {
         return dedupeTracks(songs)
       }
-    } catch {
-      // 第三方网易云接口偶发 5xx/空响应时继续尝试下一个来源。
+    } catch (error) {
+      if (isRejectedPlatformCredential(error)) throw error
+      failure = error
+      reportPlatformFailure('netease-new-songs-fallback', error)
     }
   }
 
+  if (!receivedSongs) throw failure
   return []
 }
 
-export async function getNeteaseUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemotePlaylist[]> {
+function requestNeteaseCatalog(
+  path: string,
+  endpoint: EnhancedNeteaseApiFunction,
+  cookie: string,
+  params: Record<string, unknown> = {},
+  deadline?: AbortSignal,
+) {
+  return CONFIGURED_NETEASE_API_BASE_URL
+    ? neteaseRequest(path, cookie, deadline)
+    : callEnhancedNeteaseApi(endpoint, { ...params, cookie }, undefined, deadline)
+}
+
+export async function getNeteaseUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemoteList[]> {
   const userId = fallbackUserId?.trim() || (await resolveNeteaseSession(cookie)).userId
 
   if (!userId || userId.startsWith('netease-cookie-')) {
     throw new Error('当前网易云登录信息缺少真实用户 ID，请重新登录后再同步歌单。')
   }
 
-  const playlists: Omit<RemotePlaylist, 'tracks'>[] = []
+  const playlists: RemoteList[] = []
   const seenIds = new Set<string>()
   let more = true
   while (more) {
-    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.user_playlist, {
-      uid: userId,
-      limit: PLAYLIST_PAGE_SIZE,
-      offset: playlists.length,
-      cookie,
-    })
+    const response = await requestNeteaseCatalog(
+      '/user/playlist?uid=' + encodeURIComponent(userId) + '&limit=' + PLAYLIST_PAGE_SIZE + '&offset=' + playlists.length,
+      enhancedNeteaseApi.user_playlist, cookie, { uid: userId, limit: PLAYLIST_PAGE_SIZE, offset: playlists.length },
+    )
     const body = asRecord(response.body)
     if (String(body.code) !== '200' || !Array.isArray(body.playlist)) {
       throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云未返回有效的歌单列表。')
@@ -361,10 +486,10 @@ export async function getNeteaseUserPlaylists(cookie: string, fallbackUserId?: s
 
     for (const item of body.playlist) {
       const playlist = normalizeNeteasePlaylist(item, userId)
-      if (!playlist || seenIds.has(playlist.listId)) {
+      if (!playlist || seenIds.has(playlist.providerPlaylistId)) {
         throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云歌单分页返回了无效或重复的歌单。')
       }
-      seenIds.add(playlist.listId)
+      seenIds.add(playlist.providerPlaylistId)
       playlists.push(playlist)
     }
 
@@ -374,114 +499,76 @@ export async function getNeteaseUserPlaylists(cookie: string, fallbackUserId?: s
     }
   }
 
-  const result: RemotePlaylist[] = []
-  for (let offset = 0; offset < playlists.length; offset += PLAYLIST_READ_CONCURRENCY) {
-    const batch = playlists.slice(offset, offset + PLAYLIST_READ_CONCURRENCY)
-    result.push(...await Promise.all(batch.map(async (playlist) => ({
-      ...playlist,
-      tracks: await getNeteasePlaylistTracks(playlist.listId, cookie),
-    }))))
-  }
-  return result
+  return playlists
 }
 
-export async function createNeteaseRemotePlaylist(cookie: string, title: string): Promise<RemotePlaylistMutationResult> {
-  {
-    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_create, {
-      name: title.trim() || '新建歌单',
-      privacy: '0',
-      type: 'NORMAL',
-      cookie,
-    })
-    const body = asRecord(response.body)
-    const playlist = asRecord(body.playlist)
-    const rawId = playlist.id ?? body.id
-    const playlistId = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : undefined
-
-    ensureNeteaseMutationSuccess(body, '创建网易云歌单失败')
-
-    return {
-      ok: true,
-      message: '网易云歌单已创建。',
-      playlistId,
-    }
-  }
-
-  const response = await neteaseRequest(`/playlist/create?name=${encodeURIComponent(title.trim() || '新建歌单')}&timestamp=${Date.now()}`, cookie)
-  const body = asRecord(response.body)
-  const playlist = asRecord(body.playlist)
-  const rawId = playlist.id ?? body.id
-  const playlistId = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : undefined
-
-  ensureNeteaseMutationSuccess(body, '创建网易云歌单失败')
-
-  return {
-    ok: true,
-    message: '网易云歌单已创建。',
-    playlistId,
-  }
-}
-
-export async function deleteNeteaseRemotePlaylist(cookie: string, playlistId: string): Promise<RemotePlaylistMutationResult> {
-  {
-    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_delete, {
-      id: playlistId,
-      cookie,
-    })
-    const body = asRecord(response.body)
-
-    ensureNeteaseMutationSuccess(body, '删除网易云歌单失败')
-
-    return {
-      ok: true,
-      message: '网易云歌单已删除。',
-      playlistId,
-    }
-  }
-
-  const response = await neteaseRequest(`/playlist/delete?id=${encodeURIComponent(playlistId)}&timestamp=${Date.now()}`, cookie)
-  const body = asRecord(response.body)
-
-  ensureNeteaseMutationSuccess(body, '删除网易云歌单失败')
-
-  return {
-    ok: true,
-    message: '网易云歌单已删除。',
-    playlistId,
-  }
-}
-
-export async function addNeteaseRemotePlaylistTracks(cookie: string, playlistId: string, tracks: Track[]): Promise<RemotePlaylistMutationResult> {
-  return updateNeteaseRemotePlaylistTracks(cookie, playlistId, tracks, 'add')
-}
-
-export async function removeNeteaseRemotePlaylistTracks(cookie: string, playlistId: string, tracks: Track[]): Promise<RemotePlaylistMutationResult> {
-  return updateNeteaseRemotePlaylistTracks(cookie, playlistId, tracks, 'del')
-}
-
-export async function resolveNeteaseTrack(track: Track, cookie: string): Promise<Track> {
+export async function resolveNeteaseTrack(track: Track, cookie: string, hasVip?: boolean, quality?: PlaybackQuality): Promise<Track> {
   const neteaseId = track.neteaseId ?? (track.source === 'netease' ? track.id.replace(/^netease:/, '') : '')
 
   if (!neteaseId) {
     throw new Error('当前网易云歌曲缺少歌曲 id。')
   }
 
-  const audioUrl = await resolveNeteaseAudioUrl(neteaseId, cookie)
+  const source = await resolveNeteaseAudio(neteaseId, cookie, quality)
 
-  if (!audioUrl) {
-    throw new Error('网易云没有返回可播放地址，可能是版权或账号权限限制。')
+  if (!source.url) {
+    const requirement = source.requirement === undefined ? track.playbackRequirement : source.requirement
+    const failure = source.restriction ?? sourceUnavailable('netease', requirement, hasVip, track.playbackMembership)
+    throw new PlatformError(failure.status, failure.code, failure.message, source.details)
   }
 
   return {
     ...track,
     source: 'netease',
     neteaseId,
-    audioUrl,
+    audioUrl: source.url,
+    resolvedQuality: source.quality,
     updatedAt: new Date().toISOString(),
   }
 }
 
-async function resolveNeteaseAudioUrl(neteaseId: string, cookie: string) {
+async function resolveNeteaseAudio(neteaseId: string, cookie: string, quality?: PlaybackQuality) {
+  if (quality) {
+    const candidates = qualityCandidates('netease', quality)
+    let fallback: ReturnType<typeof readNeteaseAudio> | undefined
+    let preview: ReturnType<typeof readNeteaseAudio> | undefined
+    let empty: ReturnType<typeof readNeteaseAudio> | undefined
+    let lastError: unknown
+    for (const level of candidates) {
+      if (fallback?.quality === level) return fallback
+      try {
+        const source = await requestNeteaseQualitySource(neteaseId, cookie, level)
+        if (!source.url) {
+          if (!empty || source.restriction || (!empty.restriction && empty.requirement === undefined)) empty = source
+          continue
+        }
+        if (source.quality && !candidates.includes(source.quality)) continue
+        if (source.preview) {
+          preview ??= source
+        } else if (source.quality === level) {
+          return source
+        } else if (!fallback || (source.quality && (!fallback.quality || candidates.indexOf(source.quality) < candidates.indexOf(fallback.quality)))) {
+          fallback = source
+        }
+      } catch (error) {
+        if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+        lastError = (error instanceof NeteaseHttpError ? error.sourceRestriction : undefined) ?? lastError ?? error
+      }
+    }
+    if (fallback) return fallback
+    if (preview) return preview
+    if (empty) return empty
+    if (lastError) throw lastError
+    return readNeteaseAudio(null)
+  }
+  if (!CONFIGURED_NETEASE_API_BASE_URL) {
+    try {
+      return await requestNeteaseBitrateSource(neteaseId, cookie, 320_000)
+    } catch (error) {
+      throw error instanceof NeteaseHttpError ? error.sourceRestriction ?? error : error
+    }
+  }
+
   const encodedId = encodeURIComponent(neteaseId)
   const candidates = [
     `/song/url/v1?id=${encodedId}&level=exhigh`,
@@ -490,45 +577,73 @@ async function resolveNeteaseAudioUrl(neteaseId: string, cookie: string) {
     `/song/download/url?id=${encodedId}&br=320000`,
   ]
 
+  let emptySource: ReturnType<typeof readNeteaseAudio> | undefined
+  let restriction: PlatformError | undefined
+  let failure: unknown
   for (const path of candidates) {
     try {
       const response = await neteaseRequest(`${path}&timestamp=${Date.now()}`, cookie)
-      const audioUrl = pickNeteaseAudioUrl(response.body)
-
-      if (audioUrl) {
-        return audioUrl
+      const payload = asRecord(response.body)
+      const source = readNeteaseAudio(payload)
+      restriction ??= source.restriction
+      if (String(payload.code) !== '200' || !('data' in payload)) {
+        throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的音源信息')
       }
+      if (source.url) return source
+      if (!emptySource || emptySource.requirement === undefined) emptySource = source
     } catch (error) {
-      logNeteaseAudioUrlFallback(neteaseId, path, error)
+      if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+      if (error instanceof NeteaseHttpError) restriction ??= error.sourceRestriction
+      failure = error
+      reportPlatformFailure('netease-source-fallback', error)
     }
   }
 
-  return ''
+  if (emptySource) return { ...emptySource, restriction }
+  throw restriction ?? failure
 }
 
-function logNeteaseAudioUrlFallback(neteaseId: string, path: string, error: unknown) {
-  console.warn(
-    '[auralis:netease-audio-url-fallback]')
+async function requestNeteaseQualitySource(neteaseId: string, cookie: string, level: string) {
+  if (CONFIGURED_NETEASE_API_BASE_URL) {
+    const path = '/song/url/v1?id=' + encodeURIComponent(neteaseId) + '&level=' + level + '&timestamp=' + Date.now()
+    const response = await neteaseRequest(path, cookie)
+    return readNeteaseAudio(response.body)
+  }
+  // The local SDK's bitrate endpoint supports both MP3 qualities.
+  if (level === 'standard' || level === 'exhigh') {
+    return requestNeteaseBitrateSource(neteaseId, cookie, level === 'standard' ? 128_000 : 320_000)
+  }
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.song_url_v1, { id: neteaseId, level, cookie })
+  return readNeteaseAudio(response.body)
 }
 
-function pickNeteaseAudioUrl(body: unknown) {
+async function requestNeteaseBitrateSource(neteaseId: string, cookie: string, br: number) {
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.song_url, { id: neteaseId, br, cookie })
+  const payload = asRecord(response.body)
+  const source = readNeteaseAudio(payload)
+  if ((String(payload.code) !== '200' || !('data' in payload)) && !source.restriction) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效的音源信息')
+  }
+  return source
+}
+
+function readNeteaseAudio(body: unknown) {
   const root = asRecord(body)
-  const data = root.data
-
-  if (Array.isArray(data)) {
-    for (const item of data) {
-      const url = asRecord(item).url
-
-      if (typeof url === 'string' && url.trim()) {
-        return url
-      }
-    }
-
-    return ''
+  // 取源请求只包含一首歌。
+  const song = asRecord(Array.isArray(root.data) ? root.data[0] : root.data)
+  const privilege = asRecord(song.privilege)
+  const quality = getQualityOption('netease', song.level)?.id ??
+    (Number(song.br) === 320_000 ? 'exhigh' : Number(song.br) === 128_000 ? 'standard' : undefined)
+  return {
+    url: typeof song.url === 'string' ? song.url.trim() : '',
+    details: { provider: 'netease' as const, operation: 'netease-source', upstreamState: neteaseBusinessCode(song), upstreamCode: neteaseBusinessCode(root) },
+    quality,
+    preview: Boolean(song.freeTrialInfo && song.freeTrialInfo !== 'null'),
+    requirement: Number(song.payed ?? privilege.payed) > 0 ? null : neteasePlaybackRequirement(song.fee ?? privilege.fee),
+    restriction: privilege.toast === true || song.toast === true
+      ? playbackRestricted('netease', 'region')
+      : explicitPlaybackRestriction('netease', song.message ?? song.msg ?? root.message ?? root.msg),
   }
-
-  const url = asRecord(data).url
-  return typeof url === 'string' && url.trim() ? url : ''
 }
 
 export async function getNeteaseLyrics(track: Track, cookie: string): Promise<KugouLyricsResult | null> {
@@ -538,7 +653,9 @@ export async function getNeteaseLyrics(track: Track, cookie: string): Promise<Ku
     return null
   }
 
-  const response = await neteaseRequest(`/lyric?id=${encodeURIComponent(neteaseId)}&timestamp=${Date.now()}`, cookie)
+  const response = await requestNeteaseCatalog(
+    `/lyric?id=${encodeURIComponent(neteaseId)}&timestamp=${Date.now()}`, enhancedNeteaseApi.lyric_new, cookie, { id: neteaseId },
+  )
   const body = asRecord(response.body)
   const tlyric = asRecord(body.tlyric)
   const translationText = typeof tlyric.lyric === 'string' ? tlyric.lyric : ''
@@ -573,24 +690,8 @@ export async function getNeteaseLyrics(track: Track, cookie: string): Promise<Ku
   const lrc = asRecord(body.lrc)
   const lyric = typeof lrc.lyric === 'string' ? lrc.lyric : ''
 
-  if (!lyric.trim()) {
-    logNeteaseLyricFallback(neteaseId, {
-      hasYrc: Boolean(yrcLyric.trim()),
-      hasKlyric: Boolean(klyricText.trim()),
-      hasLrc: false,
-      yrcLength: yrcLyric.length,
-      klyricLength: klyricText.length,
-    })
-    return null
-  }
-
-  logNeteaseLyricFallback(neteaseId, {
-    hasYrc: Boolean(yrcLyric.trim()),
-    hasKlyric: Boolean(klyricText.trim()),
-    hasLrc: true,
-    yrcLength: yrcLyric.length,
-    klyricLength: klyricText.length,
-  })
+  console.info('[auralis:netease-lyric-fallback]')
+  if (!lyric.trim()) return null
 
   return {
     kind: 'krc',
@@ -599,50 +700,63 @@ export async function getNeteaseLyrics(track: Track, cookie: string): Promise<Ku
   }
 }
 
-async function getNeteasePlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
+export async function getNeteasePlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
   const encodedPlaylistId = encodeURIComponent(playlistId)
+  const detail = () => requestNeteaseCatalog(
+    '/playlist/detail?id=' + encodedPlaylistId + '&timestamp=' + Date.now(),
+    enhancedNeteaseApi.playlist_detail, cookie, { id: playlistId },
+  )
   const sources = [
     {
-      detail: () => callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_detail, { id: playlistId, cookie }),
-      page: (offset: number, limit: number) => callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_track_all, {
-        id: playlistId, offset, limit, cookie,
-      }),
+      detail,
+      page: (_offset: number, ids: string[]) => requestNeteaseCatalog(
+        '/song/detail?ids=' + ids.join(','), enhancedNeteaseApi.song_detail, cookie, { ids: ids.join(',') },
+      ),
     },
     {
-      detail: () => neteaseRequest(`/playlist/detail?id=${encodedPlaylistId}&timestamp=${Date.now()}`, cookie),
-      page: (offset: number, limit: number) => neteaseRequest(
-        `/playlist/track/all?id=${encodedPlaylistId}&offset=${offset}&limit=${limit}&timestamp=${Date.now()}`, cookie,
+      detail,
+      page: (offset: number, ids: string[]) => requestNeteaseCatalog(
+        `/playlist/track/all?id=${encodedPlaylistId}&offset=${offset}&limit=${ids.length}&timestamp=${Date.now()}`,
+        enhancedNeteaseApi.playlist_track_all, cookie, { id: playlistId, offset, limit: ids.length },
       ),
     },
   ]
 
+  let failure: unknown
   for (const source of sources) {
     try {
       const body = asRecord((await source.detail()).body)
       const playlist = asRecord(body.playlist)
-      if (String(body.code) !== '200' || !Array.isArray(playlist.trackIds) ||
-        (playlist.trackCount !== undefined && Number(playlist.trackCount) !== playlist.trackIds.length)) {
+      if (String(body.code) !== '200' || !Array.isArray(playlist.trackIds)) {
         throw new Error('Incomplete NetEase playlist detail')
       }
 
       const trackIds = playlist.trackIds.map((entry) => String(asRecord(entry).id))
-      const tracks = normalizeNeteasePlaylistTracks(playlist.tracks, trackIds)
-      if (tracks) return tracks
+      // 网易云显示的曲目数可能滞后，以详情返回的曲目 ID 顺序为准。
+      if (trackIds.length === 0 && (Number(playlist.trackCount) > 0 ||
+        (Array.isArray(playlist.tracks) && playlist.tracks.length > 0))) {
+        throw new Error('Missing NetEase playlist track IDs')
+      }
+      if (!trackIds.every((id) => /^[1-9]\d*$/.test(id))) throw new Error('Invalid NetEase playlist track IDs')
 
-      const result: RemotePlaylist['tracks'] = []
-      for (let offset = 0; offset < trackIds.length; offset += PLAYLIST_TRACK_PAGE_SIZE) {
+      const inline = Array.isArray(playlist.tracks) ? playlist.tracks : []
+      const result = normalizeNeteasePlaylistTracks(inline, trackIds.slice(0, inline.length)) ?? []
+      for (let offset = result.length; offset < trackIds.length; offset += PLAYLIST_TRACK_PAGE_SIZE) {
         const ids = trackIds.slice(offset, offset + PLAYLIST_TRACK_PAGE_SIZE)
-        const page = asRecord((await source.page(offset, ids.length)).body)
+        const page = asRecord((await source.page(offset, ids)).body)
         const members = String(page.code) === '200' ? normalizeNeteasePlaylistTracks(page.songs, ids) : null
         if (!members) throw new Error('Incomplete NetEase playlist tracks')
         result.push(...members)
       }
       return result
-    } catch {
-      console.warn('[auralis:netease-playlist-track-fallback]')
+    } catch (error) {
+      if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+      failure = error
+      reportPlatformFailure('netease-playlist-tracks', error)
     }
   }
 
+  if (failure instanceof PlatformError && failure.code === 'PLATFORM_TIMEOUT') throw failure
   throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云未返回完整的歌单曲目，请稍后重试。')
 }
 
@@ -665,7 +779,7 @@ function normalizeNeteasePlaylistTracks(items: unknown, trackIds: string[]): Rem
   return tracks
 }
 
-async function resolveNeteaseSession(cookie: string): Promise<AuthSession> {
+async function resolveNeteaseSession(cookie: string, smsOperation?: NeteaseSmsOperation): Promise<AuthSession> {
   const normalizedCookie = cookie.trim()
 
   if (!normalizedCookie) {
@@ -674,18 +788,20 @@ async function resolveNeteaseSession(cookie: string): Promise<AuthSession> {
 
   const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.login_status, {
     cookie: normalizedCookie,
-  })
+  }, smsOperation)
   const body = asRecord(response.body)
   const data = asRecord(body.data)
   const profile = asRecord(data.profile)
   const account = asRecord(data.account)
   const userIdValue = profile.userId ?? account.id
   const userId = typeof userIdValue === 'number' || typeof userIdValue === 'string' ? String(userIdValue) : ''
-  const fallbackUserId = `netease-cookie-${crypto.createHash('sha256').update(normalizedCookie).digest('hex').slice(0, 16)}`
+  if (!/^[1-9]\d*$/.test(userId)) {
+    throw new PlatformError(502, 'PLATFORM_IDENTITY_UNAVAILABLE', '网易云暂未返回账号身份，请重试授权', smsOperation ? { operation: smsOperation } : undefined)
+  }
 
   return withNeteaseVipState({
     provider: 'netease',
-    userId: userId || fallbackUserId,
+    userId,
     cookie: normalizedCookie,
     nickname: typeof profile.nickname === 'string' ? profile.nickname : undefined,
     avatarUrl: typeof profile.avatarUrl === 'string' ? profile.avatarUrl : null,
@@ -703,7 +819,7 @@ async function createNeteaseSessionFromBody(cookie: string, body: unknown): Prom
   const userIdValue = profile.userId ?? account.id ?? nestedProfile.userId ?? nestedAccount.id
   const userId = typeof userIdValue === 'number' || typeof userIdValue === 'string' ? String(userIdValue) : ''
 
-  if (!normalizedCookie || !userId) {
+  if (!normalizedCookie || !/^[1-9]\d*$/.test(userId)) {
     return null
   }
 
@@ -725,9 +841,8 @@ async function withNeteaseVipState(session: AuthSession): Promise<AuthSession> {
       ...session,
       hasVip: await getNeteaseVipState(session.cookie, session.userId),
     }
-  } catch (error) {
-    console.warn(
-      '[auralis:netease-vip-state]')
+  } catch {
+    console.warn('[auralis:netease-vip-state]')
 
     return {
       ...session,
@@ -745,19 +860,36 @@ async function getNeteaseVipState(cookie: string, userId: string) {
   return hasActiveNeteaseVip(response.body)
 }
 
-async function callEnhancedNeteaseApi(fn: EnhancedNeteaseApiFunction, params: Record<string, unknown> = {}): Promise<NeteaseResponse> {
+export async function getNeteaseMembership(cookie: string, userId: string): Promise<MusicMembership> {
+  const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.vip_info_v2, { cookie, uid: userId })
+  const data = asRecord(asRecord(response.body).data)
+  if (String(pickNeteaseApiCode(response.body)) !== '200' || !Object.keys(data).length) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回可确认的会员信息。', {
+      provider: 'netease', operation: 'netease-membership', sdkStatus: response.status, upstreamCode: neteaseBusinessCode(response.body),
+    })
+  }
+  for (const [tier, record] of [
+    ['netease-svip', asRecord(data.redplus ?? data.redPlus)],
+    ['netease-vip', asRecord(data.associator)],
+    ['netease-listen', asRecord(data.musicPackage)],
+  ] as const) {
+    const expiresAt = Number(record.expireTime)
+    if (Number(record.vipCode) > 0 && expiresAt > Date.now()) return { tier, expiresAt }
+  }
+  if (hasActiveNeteaseVip(data)) return { tier: 'other' }
+  return { tier: typeof data.vipType === 'number' || 'associator' in data ? 'none' : 'unknown' }
+}
+
+async function callEnhancedNeteaseApi(fn: EnhancedNeteaseApiFunction, params: Record<string, unknown> = {}, smsOperation?: NeteaseSmsOperation, deadline?: AbortSignal): Promise<NeteaseResponse> {
   try {
-    const result = await withPlatformTimeout(fn(params))
+    const result = await withPlatformTimeout((signal) => neteaseTransport.signals.run(signal, () => fn(params)), deadline)
     const status = typeof result.status === 'number' ? result.status : 200
     const body = result.body ?? result
     const cookies = Array.isArray(result.cookie) ? result.cookie : []
 
+    if (params.cookie && (status === 401 || String(pickNeteaseApiCode(body)) === '301')) throw rejectedPlatformCredential()
     if (status !== 200) {
-      throw new NeteaseHttpError(
-        pickNeteaseErrorMessage(body) || `网易云本地接口请求失败：HTTP ${status}`,
-        status,
-        pickNeteaseApiCode(body),
-      )
+      throw smsOperation ? neteaseSmsFailure(smsOperation, status, body) : new NeteaseHttpError(status, body)
     }
 
     return {
@@ -766,43 +898,46 @@ async function callEnhancedNeteaseApi(fn: EnhancedNeteaseApiFunction, params: Re
       cookies,
     }
   } catch (error) {
-    if (error instanceof NeteaseHttpError || error instanceof PlatformError) {
+    if (error instanceof PlatformError) {
+      if (smsOperation && !error.details) {
+        throw new PlatformError(error.status, error.code, error.message, { operation: smsOperation })
+      }
+      throw error
+    }
+    if (error instanceof Error && error.name === 'AbortError') {
       throw error
     }
 
     const record = asRecord(error)
     const body = record.body
-    const status = typeof record.status === 'number' ? record.status : 502
-    const message = pickNeteaseErrorMessage(body) || (error instanceof Error ? error.message : '') || `网易云本地接口请求失败：HTTP ${status}`
-
-    throw new NeteaseHttpError(message, status, pickNeteaseApiCode(body))
+    const status = typeof record.status === 'number' ? record.status : undefined
+    if (params.cookie && (status === 401 || String(pickNeteaseApiCode(body)) === '301')) throw rejectedPlatformCredential()
+    throw smsOperation ? neteaseSmsFailure(smsOperation, status, body) : new NeteaseHttpError(status ?? 502, body)
   }
 }
 
-async function neteaseRequest(path: string, cookie?: string, options?: { suppressHttpErrorLog?: boolean }): Promise<NeteaseResponse> {
-  const response = await platformFetch(`${NETEASE_API_BASE_URL}${path}`, {
+async function neteaseRequest(path: string, cookie?: string, signal?: AbortSignal): Promise<NeteaseResponse> {
+  const base = URL.parse(CONFIGURED_NETEASE_API_BASE_URL ?? '')
+  if (!base || (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname))) ||
+      base.username || base.password || base.search || base.hash) {
+    throw new PlatformError(503, 'PLATFORM_CONFIGURATION_INVALID', '网易云网关配置无效')
+  }
+  const response = await platformFetch(`${base.href.replace(/\/$/, '')}${path}`, {
+    redirect: 'error',
+    signal,
     headers: {
       'User-Agent': USER_AGENT,
       ...(cookie ? { Cookie: cookie } : {}),
     },
   })
-  const text = await response.text()
-  const body = text ? (JSON.parse(text) as unknown) : null
+  const body: unknown = await response.json().catch(() => null)
 
+  if (cookie && (response.status === 401 || String(pickNeteaseApiCode(body)) === '301')) throw rejectedPlatformCredential()
   if (!response.ok) {
-    const message = pickNeteaseErrorMessage(body)
-
-    if (!options?.suppressHttpErrorLog) {
-      console.warn(
-        '[auralis:netease-http-error]')
-    }
-
-    throw new NeteaseHttpError(
-      message ? `网易云接口请求失败：${message}` : `网易云接口请求失败：HTTP ${response.status}`,
-      response.status,
-      pickNeteaseApiCode(body),
-    )
+    reportPlatformFailure('netease-gateway', { status: response.status })
+    throw new NeteaseHttpError(response.status, body, path.split('?')[0])
   }
+  if (!body) throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '网易云未返回有效数据')
 
   return {
     status: response.status,
@@ -812,12 +947,12 @@ async function neteaseRequest(path: string, cookie?: string, options?: { suppres
 }
 
 function isNeteaseNotFoundError(error: unknown) {
-  return error instanceof Error && error.message.includes('Not Found')
+  return error instanceof NeteaseHttpError && error.upstreamStatus === 404
 }
 
 function isNeteaseHttpError(error: unknown, status: number) {
   return error instanceof NeteaseHttpError
-    ? error.status === status
+    ? error.upstreamStatus === status
     : error instanceof Error && error.message.includes(`HTTP ${status}`)
 }
 
@@ -1050,6 +1185,16 @@ function parseNeteaseYrcLine(line: string): TimedLyricLine[] {
   ]
 }
 
+function neteasePlaybackRequirement(fee: unknown): PlaybackRequirement | null | undefined {
+  // 8允许普通账号播放，4要求单独购买。
+  switch (String(fee)) {
+    case '1': return 'vip'
+    case '4': return 'purchase'
+    case '0':
+    case '8': return null
+  }
+}
+
 function normalizeNeteaseSong(value: unknown): Track | null {
   const song = asRecord(value)
   const rawId = song.id
@@ -1062,6 +1207,8 @@ function normalizeNeteaseSong(value: unknown): Track | null {
   const album = asRecord(song.al ?? song.album)
   const artists = Array.isArray(song.ar) ? song.ar : Array.isArray(song.artists) ? song.artists : []
   const firstArtist = asRecord(artists[0])
+  const privilege = asRecord(song.privilege)
+  const playbackRequirement = neteasePlaybackRequirement(song.fee ?? privilege.fee)
   const now = new Date().toISOString()
 
   return {
@@ -1075,14 +1222,51 @@ function normalizeNeteaseSong(value: unknown): Track | null {
     coverUrl: pickNeteaseCoverUrl(album, firstArtist),
     format: 'mp3',
     neteaseId: id,
+    playbackRequirement: playbackRequirement ?? undefined,
+    playbackMembership: playbackRequirement === 'vip' ? membershipFromPlaybackMessage('netease', privilege.message ?? song.message) : undefined,
     createdAt: now,
     updatedAt: now,
   }
 }
 
-function normalizeNeteaseSongCandidate(value: unknown): Track | null {
-  const item = asRecord(value)
-  return normalizeNeteaseSong(item.song ?? value)
+function neteasePrivileges(value: unknown) {
+  return new Map((Array.isArray(value) ? value : []).map((item) => {
+    const privilege = asRecord(item)
+    return [String(privilege.id), privilege] as const
+  }))
+}
+
+async function normalizeNeteaseRecommendations(values: unknown[], privileges: unknown, cookie: string) {
+  const initial = neteasePrivileges(privileges)
+  const songs = values.map((value) => {
+    const item = asRecord(value)
+    const song = asRecord(item.song ?? value)
+    return { ...song, privilege: { ...initial.get(String(song.id)), ...asRecord(item.privilege), ...asRecord(song.privilege) } } as Record<string, unknown>
+  })
+  const missing = [...new Set(songs.filter((song) => neteasePlaybackRequirement(song.fee ?? asRecord(song.privilege).fee) === undefined)
+    .map((song) => String(song.id)).filter((id) => /^[1-9][0-9]*$/.test(id)))].slice(0, 60)
+  if (missing.length) {
+    try {
+      const ids = missing.join(',')
+      const response = await requestNeteaseCatalog('/song/detail?ids=' + ids, enhancedNeteaseApi.song_detail, cookie, { ids }, AbortSignal.timeout(2500))
+      const body = asRecord(response.body)
+      const full = neteasePrivileges(body.privileges)
+      const details = neteasePrivileges(body.songs)
+      const requested = new Set(missing)
+      for (const song of songs) {
+        const id = String(song.id)
+        if (!requested.has(id)) continue
+        const privilege = asRecord(song.privilege)
+        if (neteasePlaybackRequirement(song.fee ?? privilege.fee) !== undefined) continue
+        song.fee = full.get(id)?.fee ?? details.get(id)?.fee ?? song.fee
+        song.privilege = { ...privilege, ...full.get(id) }
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      reportPlatformFailure('netease-recommendation-rights', error)
+    }
+  }
+  return songs.map(normalizeNeteaseSong).filter((song): song is Track => Boolean(song))
 }
 
 function normalizeNeteaseSearchResponse(body: unknown) {
@@ -1109,20 +1293,7 @@ function pickNeteaseCoverUrl(album: Record<string, unknown>, firstArtist: Record
   return null
 }
 
-function logNeteaseLyricFallback(
-  neteaseId: string,
-  payload: {
-    hasYrc: boolean
-    hasKlyric: boolean
-    hasLrc: boolean
-    yrcLength: number
-    klyricLength: number
-  },
-) {
-  console.info('[auralis:netease-lyric-fallback]')
-}
-
-function normalizeNeteasePlaylist(value: unknown, ownerUserId: string): Omit<RemotePlaylist, 'tracks'> | null {
+function normalizeNeteasePlaylist(value: unknown, ownerUserId: string): RemoteList | null {
   const playlist = asRecord(value)
   const rawId = playlist.id
   const listId = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : ''
@@ -1131,14 +1302,18 @@ function normalizeNeteasePlaylist(value: unknown, ownerUserId: string): Omit<Rem
     return null
   }
 
+  const creator = playlist.userId ?? asRecord(playlist.creator).userId
+  const providerOwnerUserId = creator == null ? null : String(creator)
   return {
-    id: `netease-playlist:${listId}`,
     provider: 'netease',
-    title: typeof playlist.name === 'string' ? playlist.name : '网易云歌单',
-    description: typeof playlist.description === 'string' && playlist.description.trim() ? playlist.description : '从网易云同步的歌单',
-    listId,
+    providerPlaylistId: listId,
+    providerOwnerUserId,
     globalCollectionId: null,
-    ownerUserId,
+    title: firstString(playlist.name) || '网易云歌单',
+    description: firstString(playlist.description) || '',
+    coverUrl: firstString(playlist.coverImgUrl, playlist.picUrl) || null,
+    trackCount: Number(playlist.trackCount) || 0,
+    isFavorite: providerOwnerUserId === ownerUserId && Number(playlist.specialType) === 5,
   }
 }
 
@@ -1158,6 +1333,7 @@ function normalizeNeteaseRemoteTrack(value: unknown): RemotePlaylist['tracks'][n
     duration: track.duration,
     coverUrl: track.coverUrl,
     neteaseId: track.neteaseId,
+    playbackRequirement: track.playbackRequirement,
   }
 }
 
@@ -1174,68 +1350,6 @@ function dedupeTracks(tracks: Track[]) {
     seen.add(key)
     return true
   })
-}
-
-async function updateNeteaseRemotePlaylistTracks(
-  cookie: string,
-  playlistId: string,
-  tracks: Track[],
-  op: 'add' | 'del',
-): Promise<RemotePlaylistMutationResult> {
-  const trackIds = tracks.map((track) => track.neteaseId ?? (track.source === 'netease' ? track.id.replace(/^netease:/, '') : '')).filter(Boolean)
-
-  if (trackIds.length === 0) {
-    throw new Error('所选歌曲缺少网易云歌曲 ID，无法推送到网易云歌单。')
-  }
-
-  {
-    const response = await callEnhancedNeteaseApi(enhancedNeteaseApi.playlist_tracks, {
-      op,
-      pid: playlistId,
-      tracks: trackIds.join(','),
-      cookie,
-    })
-    const body = unwrapEnhancedPlaylistMutationBody(response.body)
-
-    ensureNeteaseMutationSuccess(body, op === 'add' ? '添加歌曲到网易云歌单失败' : '从网易云歌单删除歌曲失败')
-
-    return {
-      ok: true,
-      message: op === 'add' ? `已添加 ${trackIds.length} 首歌曲到网易云歌单。` : `已从网易云歌单删除 ${trackIds.length} 首歌曲。`,
-      playlistId,
-    }
-  }
-
-  const response = await neteaseRequest(
-    `/playlist/tracks?op=${op}&pid=${encodeURIComponent(playlistId)}&tracks=${encodeURIComponent(trackIds.join(','))}&timestamp=${Date.now()}`,
-    cookie,
-  )
-  const body = asRecord(response.body)
-
-  ensureNeteaseMutationSuccess(body, op === 'add' ? '添加歌曲到网易云歌单失败' : '从网易云歌单删除歌曲失败')
-
-  return {
-    ok: true,
-    message: op === 'add' ? `已添加 ${trackIds.length} 首歌曲到网易云歌单。` : `已从网易云歌单删除 ${trackIds.length} 首歌曲。`,
-    playlistId,
-  }
-}
-
-function unwrapEnhancedPlaylistMutationBody(body: unknown) {
-  const root = asRecord(body)
-  const nestedBody = asRecord(root.body)
-
-  return Object.keys(nestedBody).length > 0 ? nestedBody : root
-}
-
-function ensureNeteaseMutationSuccess(body: Record<string, unknown>, fallbackMessage: string) {
-  const code = body.code
-
-  if (code === 200 || code === '200') {
-    return
-  }
-
-  throw new Error(typeof body.message === 'string' ? body.message : fallbackMessage)
 }
 
 function buildCookie(cookies: string[]) {
@@ -1309,18 +1423,6 @@ function assertMobile(mobile: string) {
   if (!/^1\d{10}$/.test(mobile.trim())) {
     throw new Error('请输入正确的 11 位手机号')
   }
-}
-
-function pickNeteaseErrorMessage(body: unknown) {
-  const record = asRecord(body)
-
-  for (const value of [record.message, record.msg, asRecord(record.data).message, asRecord(record.data).msg]) {
-    if (typeof value === 'string' && value.trim()) {
-      return value.trim()
-    }
-  }
-
-  return ''
 }
 
 function pickNeteaseApiCode(body: unknown) {

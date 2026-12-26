@@ -1,16 +1,29 @@
-import { getPlaylist } from "@/server/account/library";
-import { playlistHandlers } from "@/server/account/remote-playlists";
+import {
+  getPlaylist,
+  renamePlaylist,
+  deletePlaylist,
+} from "@/server/account/library";
 
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  return getPlaylist(request, (await params).id);
+  const { id } = await params;
+  return getPlaylist(request, id);
+}
+
+export async function PATCH(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id } = await params;
+  return renamePlaylist(request, id);
 }
 
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  return playlistHandlers.remove(request, (await params).id);
+  const { id } = await params;
+  return deletePlaylist(request, id);
 }

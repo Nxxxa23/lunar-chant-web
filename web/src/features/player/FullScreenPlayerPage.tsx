@@ -1,13 +1,16 @@
 'use client'
 
-import { useCallback, useMemo, type PointerEvent } from 'react'
-import { ChevronDown, ListMusic, MoreHorizontal, Pause, Play, Plus, SkipBack, SkipForward } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, type PointerEvent } from 'react'
+import { ChevronDown, ListMusic, MoreHorizontal, Pause, Play, Plus, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react'
+import { FavoriteButton } from '@/features/favorites/TrackActions'
+import { fromProviderTrack } from '@/shared/lib/trackContract'
 import { useRouter } from 'next/navigation'
 import { useAccountState } from '@/features/auth/useAccountState'
 import type { AccountContext, Playlist } from '@/shared/contracts'
 import { usePlayerPreferences } from './player-settings-panel/usePlayerPreferences'
 import { cn } from '@/shared/lib/utils'
 import { BackgroundLayer } from '@/shared/ui/BackgroundLayer'
+import { defaultPlayerColors } from '@/shared/lib/settingsState'
 import { Button } from '@/shared/ui/button'
 import { AddToPlaylistPanel } from './add-to-playlist-panel/AddToPlaylistPanel'
 import { PlayerGeneratedBackground } from './background/PlayerGeneratedBackground'
@@ -27,9 +30,14 @@ import { QueuePanel } from './queue-panel/QueuePanel'
 import { VolumeOverlay } from './volume-overlay/VolumeOverlay'
 
 export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: boolean }) {
+  const { session } = useAccountState()
+  return session.user ? <Player key={session.user.id} intercepted={intercepted} /> : null
+}
+
+function Player({ intercepted }: { intercepted: boolean }) {
   const router = useRouter()
-  const { session, isHydrated, isSwitching, playerData, refreshAccount } = useAccountState()
-  const accountId = isHydrated && !isSwitching ? session.activeAccount?.id : undefined
+  const { session, isHydrated, isSwitching, playerData } = useAccountState()
+  const accountId = isHydrated && !isSwitching ? session.user?.id : undefined
   const revision: number = session.revision
   const currentSession = useMemo<AccountContext | null>(() => accountId ? { accountId, revision } : null, [accountId, revision])
   const exit = useCallback(() => {
@@ -37,6 +45,12 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
     else router.replace('/')
   }, [intercepted, router])
   const currentTrack = usePlayerStore((state) => state.currentTrack)
+  const track = useMemo(() => currentTrack?.source ? fromProviderTrack(currentTrack.source, currentTrack) : null, [currentTrack])
+  const authorized = !isSwitching && session.accounts.some((item) => item.provider === currentTrack?.source && item.authorizationStatus === 'AUTHORIZED')
+  const queueIndex = usePlayerStore((state) => state.queueIndex)
+  const muted = usePlayerStore((state) => state.muted)
+  const toggleMute = usePlayerStore((state) => state.toggleMute)
+  const setVolume = usePlayerStore((state) => state.setVolume)
   const queue = usePlayerStore((state) => state.queue)
   const playMode = usePlayerStore((state) => state.playMode)
   const isPlaying = usePlayerStore((state) => state.isPlaying)
@@ -63,9 +77,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
 
   const playerPanels = usePlayerPanels({
     account: currentSession,
-    refreshAccount,
     currentTrack,
-    playlists,
   })
   const {
     closePlayerPanels,
@@ -95,9 +107,21 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
     onExitStart: closeTransientPlayerUi,
   })
 
+  const shell = useRef<HTMLDivElement>(null)
+  const panelOpen = isQueueOpen || isAddToPlaylistOpen || isSettingsOpen
+  useEffect(() => {
+    const target = shell.current
+    if (!target || !panelOpen) return
+    const trigger = document.activeElement
+    target.querySelector<HTMLElement>('.player-side-panel-open button')?.focus({ preventScroll: true })
+    return () => {
+      if (trigger instanceof HTMLElement && target.contains(trigger)) trigger.focus({ preventScroll: true })
+    }
+  }, [panelOpen])
+
   usePlayerKeyboardShortcuts({
     isPageExitingRef,
-    onExitFullScreen: handleExitFullScreen,
+    onExitFullScreen: panelOpen ? closePlayerPanels : handleExitFullScreen,
     onShowVolumeOverlay: showVolumeOverlayTemporarily,
     onTogglePlay: togglePlay,
   })
@@ -105,7 +129,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
   // 歌词加载、逐帧高亮、手动滚动暂停跟随都封装在 hook 里，页面只负责把计算结果传给 LyricsPanel。
   const fullscreenLyrics = useFullscreenLyrics({
     audioElement,
-    currentSession,
+    currentSession: authorized ? currentSession : null,
     currentTime,
     lyricFontFamily: playerSettings.lyricFontFamily,
     lyricFontSize: playerSettings.lyricFontSize,
@@ -123,14 +147,19 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
   }
 
   return (
-    <div
+    <div ref={shell} data-fullscreen-player="" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !panelOpen) return
+      event.preventDefault()
+      event.stopPropagation()
+      closePlayerPanels()
+    }}
       className={cn(
         'app-region-no-drag fixed inset-0 z-[120] overflow-hidden text-app-text select-none',
         isPageExiting && 'pointer-events-none',
       )}
     >
       {!isPageExiting ? (
-        <div className="app-region-no-drag fixed left-10 top-7 z-[999]">
+        <div className="app-region-no-drag fixed left-4 top-4 sm:left-10 sm:top-7 z-[999]">
           <Button
             type="button"
             variant="ghost"
@@ -165,9 +194,10 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
         )}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-52 bg-gradient-to-t from-black/55 via-black/24 to-transparent" />
 
-        <div className="relative z-10 grid h-full grid-rows-[60px_1fr_100px] overflow-hidden px-10 py-7">
+        <div className="relative z-10 grid h-full grid-rows-[50px_minmax(0,1fr)_104px] overflow-hidden px-4 py-4 sm:px-10 sm:py-7">
           <header className="app-region-no-drag relative z-50 flex items-start justify-end">
             <div className="app-region-no-drag relative z-50 flex items-center gap-2">
+              {track && <FavoriteButton track={track} floating />}
               <Button
                 type="button"
                 variant="ghost"
@@ -202,20 +232,24 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
             </div>
           </header>
 
-          <main className="grid min-h-0 grid-cols-[minmax(160px,1fr)_minmax(160px,1.5fr)] items-stretch gap-0 overflow-hidden py-15">
+          <main className={cn('player-main grid min-h-0 grid-rows-[auto_minmax(0,1fr)] items-stretch overflow-hidden py-2 md:grid-rows-1 md:py-8',
+            playerSettings.layout === 'lyrics-left' ? 'md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] md:[&>section:first-child]:order-last' : 'md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]')}>
             <CoverPanel
               coverIsCircle={coverIsCircle}
               coverRotationDeg={coverRotationDeg}
               currentTrack={currentTrack}
-              titleColor={playerSettings.lyricActiveColor}
             />
             <LyricsPanel
+              lyricsError={fullscreenLyrics.lyricsError}
+              onRetryLyrics={fullscreenLyrics.retryLyrics}
               activeLyricIndex={fullscreenLyrics.activeLyricIndex}
               currentTime={fullscreenLyrics.currentTime}
               displayedLyrics={fullscreenLyrics.displayedLyrics}
               isUserScrollingLyrics={fullscreenLyrics.isUserScrollingLyrics}
               lyricActiveColor={playerSettings.lyricActiveColor}
-              lyricColor={playerSettings.lyricColor}
+              lyricColor={playerSettings.backgroundMode === 'custom' && playerSettings.lyricColor === defaultPlayerColors.lyricColor
+                ? 'var(--player-lyric-muted)' : playerSettings.lyricColor}
+              customBackground={playerSettings.backgroundMode === 'custom'}
               lyricFontFamily={playerSettings.lyricFontFamily}
               lyricFontSize={playerSettings.lyricFontSize}
               lyricGuideCenterY={fullscreenLyrics.lyricGuideCenterY}
@@ -227,7 +261,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               lyricTranslateY={fullscreenLyrics.lyricTranslateY}
               lyrics={fullscreenLyrics.lyrics}
               onJumpToPreviewLyric={fullscreenLyrics.handleJumpToPreviewLyric}
-              onWheel={fullscreenLyrics.handleLyricWheel}
+              onScrollLyrics={fullscreenLyrics.scrollLyrics}
               previewLyric={fullscreenLyrics.previewLyric}
               previewLyricIndex={fullscreenLyrics.previewLyricIndex}
               lyricAssistMode={playerSettings.lyricAssistMode}
@@ -240,14 +274,16 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               <span className="w-11 text-right">{formatDuration(currentTime)}</span>
               <button
                 type="button"
-                className="group relative h-8 flex-1 cursor-pointer rounded-app-pill text-left"
+                className="group relative h-8 flex-1 touch-none cursor-pointer rounded-app-pill text-left"
+                role="slider" aria-valuenow={Math.round(currentTime)} aria-valuemin={0} aria-valuemax={Math.round(safeDuration)} aria-valuetext={formatDuration(currentTime)}
                 aria-label="拖动播放进度"
                 onPointerDown={(event) => {
+                  if (!event.isPrimary || event.button !== 0) return
                   event.currentTarget.setPointerCapture(event.pointerId)
                   handleProgressPointer(event)
                 }}
                 onPointerMove={(event) => {
-                  if (event.buttons !== 1) {
+                  if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId) || event.buttons !== 1) {
                     return
                   }
 
@@ -284,7 +320,14 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               <span className="w-11">{formatDuration(safeDuration)}</span>
             </div>
 
-            <div className="flex items-center justify-center gap-5">
+            <div className="relative flex items-center justify-center gap-4 sm:gap-5">
+              <div className="absolute right-0 flex items-center gap-2">
+                <Button aria-label={muted ? '取消静音' : '静音'} aria-pressed={muted} size="icon" variant="ghost" className="player-control-button" onClick={toggleMute}>
+                  {muted ? <VolumeX /> : <Volume2 />}
+                </Button>
+                <input type="range" aria-label="音量" min="0" max="1" step="0.01" value={muted ? 0 : volume}
+                  className="hidden w-24 accent-white sm:block" onChange={(event) => setVolume(Number(event.target.value))} />
+              </div>
               <Button
                 type="button"
                 variant="ghost"
@@ -292,6 +335,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 className={cn('player-control-button', 'player-skip-control-motion')}
                 data-skip-direction="previous"
                 aria-label="上一首"
+                disabled={!queue.length}
                 onClick={previous}
               >
                 <SkipBack />
@@ -312,6 +356,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 className={cn('player-control-button', 'player-skip-control-motion')}
                 data-skip-direction="next"
                 aria-label="下一首"
+                disabled={!queue.length}
                 onClick={next}
               >
                 <SkipForward />
@@ -342,16 +387,18 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
         />
 
         <QueuePanel
-          currentTrack={currentTrack}
+          queueIndex={queueIndex}
           isOpen={isQueueOpen}
           playMode={playMode}
           queue={queue}
           onClose={() => setIsQueueOpen(false)}
           onPlayModeChange={setPlayMode}
-          onPlayTrack={(track) => playTrack(track, queue)}
+          onPlayTrack={(track, index) => playTrack(track, queue, index)}
         />
 
         <PlayerSettingsPanel
+          layout={playerSettings.layout}
+          onLayoutChange={(value) => updatePlayerSetting('layout', value)}
           background={playerSettings.background}
           backgroundMode={playerSettings.backgroundMode}
           orbMode={playerSettings.orbMode}
