@@ -29,17 +29,17 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const search = useSearchParams().toString()
   // 全屏播放器覆盖主内容时，共用的滚动容器仍属于底下的页面。
-  const pageScrollKey = pathname === '/player' ? null : `page:${pathname}${search ? '?' + search : ''}`
+  const pageScrollKey = !session.user || pathname === '/player' ? null : `page:${pathname}${search ? '?' + search : ''}`
   const pageScrollRef = usePageScrollMemory<HTMLElement>(pageScrollKey)
 
   useLayoutEffect(() => {
     applyThemeVariables(appearance)
   }, [appearance])
 
-  if (pathname === '/login' || pathname === '/register') return children
+  if (!session.user || pathname === '/login' || pathname === '/register') return children
 
   return (
-    <div data-theme={appearance.themeMode} className={`${GeistSans.variable} app-region-no-drag relative h-dvh overflow-hidden bg-app-bg text-app-text`}>
+    <div inert={pathname === '/player'} data-theme={appearance.themeMode} className={`${GeistSans.variable} app-region-no-drag relative h-dvh overflow-hidden bg-app-bg text-app-text`}>
       <BackgroundLayer config={appearance.background} showMoon={appearance.themeMode === 'night'} />
 
       <div className="relative z-10 grid h-full grid-rows-[124px_minmax(0,1fr)_0px] lg:grid-rows-[96px_minmax(0,1fr)_0px]">

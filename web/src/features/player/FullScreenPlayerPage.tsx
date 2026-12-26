@@ -30,6 +30,11 @@ import { QueuePanel } from './queue-panel/QueuePanel'
 import { VolumeOverlay } from './volume-overlay/VolumeOverlay'
 
 export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: boolean }) {
+  const { session } = useAccountState()
+  return session.user ? <Player key={session.user.id} intercepted={intercepted} /> : null
+}
+
+function Player({ intercepted }: { intercepted: boolean }) {
   const router = useRouter()
   const { session, isHydrated, isSwitching, playerData } = useAccountState()
   const accountId = isHydrated && !isSwitching ? session.user?.id : undefined
@@ -233,7 +238,6 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               coverIsCircle={coverIsCircle}
               coverRotationDeg={coverRotationDeg}
               currentTrack={currentTrack}
-              titleColor={playerSettings.lyricActiveColor}
             />
             <LyricsPanel
               lyricsError={fullscreenLyrics.lyricsError}
@@ -257,7 +261,7 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               lyricTranslateY={fullscreenLyrics.lyricTranslateY}
               lyrics={fullscreenLyrics.lyrics}
               onJumpToPreviewLyric={fullscreenLyrics.handleJumpToPreviewLyric}
-              onWheel={fullscreenLyrics.handleLyricWheel}
+              onScrollLyrics={fullscreenLyrics.scrollLyrics}
               previewLyric={fullscreenLyrics.previewLyric}
               previewLyricIndex={fullscreenLyrics.previewLyricIndex}
               lyricAssistMode={playerSettings.lyricAssistMode}
@@ -274,11 +278,12 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
                 role="slider" aria-valuenow={Math.round(currentTime)} aria-valuemin={0} aria-valuemax={Math.round(safeDuration)} aria-valuetext={formatDuration(currentTime)}
                 aria-label="拖动播放进度"
                 onPointerDown={(event) => {
+                  if (!event.isPrimary || event.button !== 0) return
                   event.currentTarget.setPointerCapture(event.pointerId)
                   handleProgressPointer(event)
                 }}
                 onPointerMove={(event) => {
-                  if (event.buttons !== 1) {
+                  if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId) || event.buttons !== 1) {
                     return
                   }
 

@@ -16,7 +16,7 @@ export function usePageScrollMemory<T extends HTMLElement>(
 ): RefObject<T | null> {
   const ref = useRef<T | null>(null)
   const { session, isHydrated, isSwitching, generation, playerData } = useAccountState()
-  const initial = session.accounts.find((item) => item.provider !== 'qq' && item.authorizationStatus === 'AUTHORIZED') ??
+  const initial = session.accounts.find((item) => item.authorizationStatus === 'AUTHORIZED') ??
     session.accounts.find((item) => item.provider !== 'qq')
   const recommendation = playerData?.uiState.data?.recommendProvider ?? initial?.provider ?? 'netease'
   const scrollKey = pageKey === 'page:/' ? 'page:/?provider=' + recommendation : pageKey

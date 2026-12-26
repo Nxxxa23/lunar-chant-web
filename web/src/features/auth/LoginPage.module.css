@@ -140,11 +140,19 @@
 
 .field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   color: #e4e2e0;
   font-size: 0.875rem;
   font-weight: 500;
   transition: color 180ms ease;
+}
+
+.hint {
+  color: #d1cfcd;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  font-weight: 400;
 }
 
 .field:focus-within {

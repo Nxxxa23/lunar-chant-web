@@ -51,6 +51,7 @@ export function QueuePanel({
         <input
           className="min-w-0 flex-1 bg-transparent text-sm text-player-panel-text outline-none placeholder:text-player-panel-muted"
           placeholder="筛选当前播放列表"
+          aria-label="筛选当前播放列表"
           value={queueQuery}
           onChange={(event) => setQueueQuery(event.target.value)}
         />

@@ -51,6 +51,9 @@
 @media (max-height: 530px) {
   .player-main .player-cover { display: none; }
   .player-main { padding: 0; }
+  .player-main .player-track-info { margin-top: 0; }
+  .player-track-info h2 { font-size: 1.125rem; line-height: 1.25; }
+  [data-fullscreen-player] footer canvas { height: min(6dvh, 24px); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -470,6 +473,15 @@ select {
 
 .player-skip-control-motion:active[data-skip-direction="next"] {
   animation: lunarchant-player-skip-right 280ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+.focus-carousel {
+  --focus-width: min(300px, 73vw, clamp(198px, 75dvh - 315px, 300px));
+  height: calc(var(--focus-width) * 4 / 3 + 40px);
+}
+
+@media (min-width: 640px) {
+  .focus-carousel { --focus-width: clamp(225px, 75dvh - 300px, 300px); }
 }
 
 .media-shade { @apply bg-gradient-to-t from-black/84 via-black/32 to-black/10; }

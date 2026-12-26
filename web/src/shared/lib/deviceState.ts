@@ -82,8 +82,38 @@ export async function writeDevicePlayback(user: User, version: number, data: Pla
   return saved.version
 }
 
+// 刷新可能中断尚未提交的 IndexedDB 事务。仅在离开页面时暂存未写完的筛选，
+// 恢复时合并到最新记录，避免覆盖其他标签页的滚动位置和轮播索引。
+function pendingKey(user: User) {
+  return JSON.stringify(['LunarChant.pendingFilters', 1, user.storageKey, user.id])
+}
+
+function selectFilters(state: UiStateData) {
+  const { favoriteFilter, searchProvider, rankingProvider, recommendProvider } = state
+  return {
+    ...(favoriteFilter && { favoriteFilter }),
+    ...(searchProvider && { searchProvider }),
+    ...(rankingProvider && { rankingProvider }),
+    ...(recommendProvider && { recommendProvider }),
+  }
+}
+
+function pendingFilters(user: User) {
+  try {
+    const raw = sessionStorage.getItem(pendingKey(user))
+    if (raw) return selectFilters(normalizeUiState(JSON.parse(raw)))
+  } catch { /* 禁用会话存储时仍可读取 IndexedDB */ }
+  return {}
+}
+
 export async function readDeviceUi(user: User): Promise<UiState> {
   try {
+    const filters = pendingFilters(user)
+    if (Object.keys(filters).length) {
+      const saved = await updateDeviceUi(user, (state) => ({ ...state, ...filters }))
+      try { sessionStorage.removeItem(pendingKey(user)) } catch { /* 已写入 IndexedDB */ }
+      return saved
+    }
     const snapshot = await access<UiStateData>(user, 'ui')
     return { ...snapshot, data: snapshot.data && normalizeUiState(snapshot.data) }
   } catch {
@@ -93,5 +123,17 @@ export async function readDeviceUi(user: User): Promise<UiState> {
 }
 
 export function updateDeviceUi(user: User, patch: (old: UiStateData) => UiStateData) {
+  function onHide(event: PageTransitionEvent) {
+    if (event.persisted) return
+    const filters = selectFilters(patch({ scrollMemory: {} }))
+    if (!Object.keys(filters).length) return
+    try {
+      sessionStorage.setItem(pendingKey(user), JSON.stringify({ ...pendingFilters(user), ...filters }))
+    } catch { /* 会话存储不可用 */ }
+  }
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', onHide)
   return access<UiStateData>(user, 'ui', (snapshot) => normalizeUiState(patch(normalizeUiState(snapshot.data))))
+    .finally(() => {
+      if (typeof window !== 'undefined') window.removeEventListener('pagehide', onHide)
+    })
 }

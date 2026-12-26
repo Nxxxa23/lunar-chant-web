@@ -250,6 +250,9 @@ test("VIP badges and playback reasons stay distinct on search and in the queue",
   const fullScreen = page.getByRole("link", { name: "打开全屏播放器" });
   await fullScreen.focus();
   await fullScreen.press("Enter");
+  await expect(page).toHaveURL(/\/player$/);
+  await expect(page.locator("[inert] main h2")).toHaveText("曲目");
+  await expect(page.locator("[inert] main")).toContainText(vip.title);
   await page.getByRole("button", { name: "下一首" }).click();
   await expect(notices.getByText(memberMessage)).toBeVisible();
   await expect(notices.getByRole("button", { name: /重试/ })).toHaveCount(0);

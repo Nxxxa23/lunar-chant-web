@@ -102,7 +102,7 @@ export function FocusTrackCarousel({
           event.preventDefault()
           moveToIndex(activeIndex + (event.key === 'ArrowLeft' ? -1 : 1))
         }}
-        className="relative h-110 touch-pan-y cursor-grab overflow-hidden overscroll-x-contain active:cursor-grabbing"
+        className="focus-carousel relative touch-pan-y cursor-grab overflow-hidden overscroll-x-contain active:cursor-grabbing"
         onClickCapture={(event) => {
           if (moved.current && event.detail > 0) event.stopPropagation()
           moved.current = false
@@ -149,11 +149,12 @@ export function FocusTrackCarousel({
 
 function carouselCardStyle(offset: number) {
   const distance = Math.abs(offset)
+  const [width, height] = [[300, 400], [260, 330], [200, 260], [128, 226]][Math.min(distance, 3)]
   const translateX = offset * (distance <= 1 ? 138 : 112)
   const translateY = distance === 0 ? 0 : distance === 1 ? 8 : 20
   return {
-    width: distance === 0 ? 300 : distance === 1 ? 260 : distance === 2 ? 200 : 128,
-    height: distance === 0 ? 400 : distance === 1 ? 330 : distance === 2 ? 260 : 226,
+    width: `calc(var(--focus-width) * ${width / 300})`,
+    height: `calc(var(--focus-width) * ${height / 300})`,
     transform: `translate(calc(-50% + ${translateX}px), calc(-50% + ${translateY}px))`,
     zIndex: 30 - distance,
     opacity: distance > 3 ? 0 : 1,

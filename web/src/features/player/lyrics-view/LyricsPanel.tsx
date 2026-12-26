@@ -1,4 +1,4 @@
-import type { CSSProperties, MutableRefObject, WheelEvent } from 'react'
+import { useRef, type CSSProperties, type MutableRefObject } from 'react'
 import { Play } from 'lucide-react'
 import type { LyricAssistMode, LyricFontFamily, LyricMotionMode } from '@/shared/types'
 import { Button } from '@/shared/ui/button'
@@ -27,7 +27,7 @@ interface LyricsPanelProps {
   onRetryLyrics: () => void
   lyricAssistMode: LyricAssistMode
   onJumpToPreviewLyric: () => void
-  onWheel: (event: WheelEvent<HTMLElement>) => void
+  onScrollLyrics: (deltaY: number) => void
   previewLyric?: TimedLyricLine
   previewLyricIndex: number
   viewportRef: MutableRefObject<HTMLElement | null>
@@ -54,23 +54,36 @@ export function LyricsPanel({
   lyricsError,
   onRetryLyrics,
   onJumpToPreviewLyric,
-  onWheel,
+  onScrollLyrics,
   previewLyric,
   previewLyricIndex,
   lyricAssistMode,
   viewportRef,
 }: LyricsPanelProps) {
+  const dragY = useRef(0)
+  const pop = lyricMotionMode === 'pop' && lyrics.length > 0 && !isUserScrollingLyrics
   return (
     <section
       ref={viewportRef}
-      className={`app-region-no-drag pointer-events-none relative z-30 h-full min-h-0 cursor-default select-none px-2 md:px-6 ${lyricMotionMode === 'pop' ? 'overflow-visible' : 'overflow-hidden'}`}
+      aria-label="歌词"
+      onWheel={(event) => onScrollLyrics(event.deltaY)}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0 || !lyrics.length || (event.target as Element).closest('button')) return
+        dragY.current = event.clientY
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={(event) => {
+        if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+        onScrollLyrics(dragY.current - event.clientY)
+        dragY.current = event.clientY
+      }}
+      className={`app-region-no-drag touch-pan-x relative z-30 h-full min-h-0 cursor-default select-none px-2 md:px-6 ${pop ? 'overflow-visible' : 'overflow-hidden'}`}
     >
       {lyricsError ? (
         <Button className="player-control-button pointer-events-auto relative z-10" variant="ghost" onClick={onRetryLyrics}>重试歌词</Button>
       ) : null}
       <div
         className={isUserScrollingLyrics ? 'pointer-events-auto space-y-0 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]' : 'pointer-events-auto space-y-0 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]'}
-        onWheel={onWheel}
         style={{
           paddingBottom: 80,
           paddingTop: 80,
@@ -80,7 +93,7 @@ export function LyricsPanel({
         {displayedLyrics.map((line, index) => {
           const isActive = lyrics.length > 0 && index === activeLyricIndex
           const isPreview = isUserScrollingLyrics && index === previewLyricIndex
-          const isInactivePopLine = lyricMotionMode === 'pop' && !isActive
+          const isInactivePopLine = pop && !isActive
           const assistText = lyricMotionMode === 'pop' ? null : getLyricAssistText(line, lyricAssistMode)
 
           return (
@@ -108,7 +121,7 @@ export function LyricsPanel({
               <p className="break-words bg-transparent leading-[1.24]">
                 {isInactivePopLine ? (
                   <span aria-hidden="true">&nbsp;</span>
-                ) : isActive && lyricMotionMode === 'pop' ? (
+                ) : isActive && pop ? (
                   <PopTimedLyricText
                     activeColor={lyricActiveColor}
                     color={lyricColor}

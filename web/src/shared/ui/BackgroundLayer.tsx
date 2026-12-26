@@ -25,7 +25,7 @@ export function BackgroundLayer({ config = defaultBackground, showMoon = false }
 function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; showMoon: boolean }) {
   const [hasAssetError, setHasAssetError] = useState(false)
   const objectFit = config.fit === 'fill' ? 'fill' : config.fit
-  const shouldShowImage = config.mode === 'image' && config.imagePath && !hasAssetError
+  const imageSrc = config.mode === 'image' && !hasAssetError ? config.imagePath : null
   const shouldShowVideo = config.mode === 'video' && config.videoPath && !hasAssetError
 
   return (
@@ -45,10 +45,12 @@ function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; sh
             filter: `blur(${config.blur}px)`,
           }}
         />
-      ) : shouldShowImage ? (
-        <img
-          className="h-full w-full"
-          src={config.imagePath ?? undefined}
+      ) : imageSrc ? (
+        <Image
+          fill
+          unoptimized
+          loading="eager"
+          src={imageSrc}
           alt=""
           onError={() => setHasAssetError(true)}
           style={{
@@ -65,6 +67,7 @@ function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; sh
               <Image
                 alt=""
                 className="app-background-moon"
+                loading="eager"
                 height={2560}
                 sizes="(max-width: 860px) 560px, (max-width: 1625px) 65vw, 1056px"
                 src="/auth-moon.webp"
@@ -75,7 +78,7 @@ function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; sh
         </>
       )}
 
-      {(shouldShowImage || shouldShowVideo) && (
+      {(imageSrc || shouldShowVideo) && (
         <div className="absolute inset-0" style={{ background: 'var(--custom-background-overlay, rgba(7, 10, 16, 0.83))' }} />
       )}
     </div>

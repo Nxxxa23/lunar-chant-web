@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { useAccountState } from '@/features/auth/useAccountState'
 import { SiteTrackList } from '@/features/favorites/SiteTrackList'
@@ -38,11 +37,9 @@ export function rememberPreview(generation: AbortSignal, provider: DiscoveryProv
   cache(generation, searchUrl(provider, q), { ...result, cursors: [] })
 }
 
-export function SearchResults() {
-  const params = useSearchParams()
+export function SearchResults({ provider, query }: { provider?: string; query?: string }) {
   const { session, generation } = useAccountState()
-  const provider = params.get('provider')
-  const q = params.get('q')?.trim() ?? ''
+  const q = query?.trim() ?? ''
   if (!session.user) return null
   if (!q || q.length > 100 || !isDiscoveryProvider(provider)) {
     return <p role="alert" className="mx-auto max-w-6xl pt-10 text-app-muted">请在顶栏选择平台并输入搜索词。</p>

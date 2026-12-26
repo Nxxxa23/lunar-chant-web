@@ -25,6 +25,7 @@ const colorFields: Array<{
 
 export function SettingsPage() {
   const { generation, session, isHydrated, isSwitching, playerData } = useAccountState()
+  if (!session.user) return null
   return <SettingsForm key={`${session.user?.id}:${session.revision}:${isHydrated && !isSwitching}`}
     enabled={isHydrated && !isSwitching && !generation.aborted && playerData !== null} />
 }
@@ -116,7 +117,7 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
           {uploadError || saveError}
         </p>
       ) : null}
-      <fieldset disabled={!enabled} className="mt-8 grid min-w-0 gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+      <fieldset disabled={!enabled} className="mt-8 grid min-w-0 gap-5 lg:grid-cols-[0.9fr_1.1fr]">
         <div className="lg:col-span-2">
           <GlassPanel title="播放音质" icon={<Headphones className="size-5" />}>
             <PlaybackQualitySettings />
@@ -174,19 +175,21 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
           <p className="mt-4 text-sm leading-6 text-app-muted">主题适用于浏览页面。全屏播放保留深色背景，歌词颜色可在播放页单独设置。</p>
         </GlassPanel>
 
-        <GlassPanel title="全局调色板" icon={<Palette className="size-5" />}>
-          <UnifiedColorPalette
-            activeKey={activeColorField}
-            colorValues={{
-              text: appearance.textColor,
-              muted: appearance.mutedTextColor,
-              accent: appearance.accentColor,
-            }}
-            value={getColorValue(activeColorField)}
-            onActiveKeyChange={setActiveColorField}
-            onChange={(value) => setColorValue(activeColorField, value)}
-          />
-        </GlassPanel>
+        <div className="min-w-0 lg:col-start-2 lg:row-start-2 lg:row-span-2 lg:[&>section]:h-full">
+          <GlassPanel title="全局调色板" icon={<Palette className="size-5" />}>
+            <UnifiedColorPalette
+              activeKey={activeColorField}
+              colorValues={{
+                text: appearance.textColor,
+                muted: appearance.mutedTextColor,
+                accent: appearance.accentColor,
+              }}
+              value={getColorValue(activeColorField)}
+              onActiveKeyChange={setActiveColorField}
+              onChange={(value) => setColorValue(activeColorField, value)}
+            />
+          </GlassPanel>
+        </div>
       </fieldset>
     </section>
   )

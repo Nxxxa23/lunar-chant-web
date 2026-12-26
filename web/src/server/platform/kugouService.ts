@@ -449,7 +449,7 @@ export async function resolveKugouTrack(track: Track, cookieText: string, qualit
   const audioUrl = primary ?? findPlayableUrlDeep(response.body)
 
   if (!audioUrl) {
-    logKugouUrlDiagnostic(response.body, track)
+    console.warn('[auralis:kugou-url-empty]')
     const requirement = kugouPlaybackRequirement(audioInfo)
     const details = kugouDetails('kugou-source', response.body, response.httpStatus)
     const failure = kugouSourceRestriction(response.body) ?? sourceUnavailable('kugou',
@@ -534,25 +534,25 @@ export async function getKugouLyrics(track: Track, cookieText: string): Promise<
   const searchResponse = await searchKugouLyricWithFallback(track, cookie)
   const lyricCandidate = extractLyricCandidate(searchResponse.body)
   if (!lyricCandidate) {
-    logKugouLyricDiagnostic('search-empty', searchResponse.body, track)
+    console.warn('[auralis:kugou-lyric-empty]')
     return null
   }
   let krcError: unknown
   try {
-    const krcResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'krc')
-    logKugouLyricFormatDiagnostic('krc-probe', krcResponse.body, track)
-    const krcLyrics = extractKrcLyrics(krcResponse.body, track)
+    const krcResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, 'krc')
+    logKugouLyricFormatDiagnostic(krcResponse.body)
+    const krcLyrics = extractKrcLyrics(krcResponse.body)
     if (krcLyrics) return krcLyrics
   } catch (error) {
     if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
     krcError = error
     reportPlatformFailure('kugou-lyrics-krc', error)
   }
-  const lyricResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'lrc')
+  const lyricResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, 'lrc')
   const lyricText = extractLyricText(lyricResponse.body)
   if (lyricText) return { kind: 'lrc', raw: lyricText }
   if (krcError) throw krcError
-  logKugouLyricDiagnostic('download-empty', lyricResponse.body, track)
+  console.warn('[auralis:kugou-lyric-empty]')
   return null
 }
 
@@ -608,7 +608,7 @@ export async function getKugouTopCardSongs(cardId: number, cookieText: string, p
   const musicItems = extractMusicItems(response.body)
   const tracks = musicItems.map(normalizeSearchTrack).filter((track): track is KugouSearchTrack => Boolean(track))
 
-  logKugouTopCardDiagnostic(normalizedCardId, normalizedPageSize, response, musicItems, tracks)
+  console.warn('[auralis:kugou-top-card]')
 
   return tracks
 }
@@ -863,7 +863,7 @@ async function kugouLyricSearchRequest(track: Track, cookie: Record<string, stri
   const status = response.ok ? 200 : 502
 
   if (!response.ok) {
-    logKugouLyricHttpDiagnostic('search-http-error', response.status, body, track)
+    console.warn('[auralis:kugou-lyric-http]')
   }
   checkKugouLyricsResponse('kugou-lyrics-search', response, body, cookie)
 
@@ -892,7 +892,6 @@ async function searchKugouLyricWithFallback(track: Track, cookie: Record<string,
 async function kugouLyricDownloadRequest(
   candidate: KugouLyricCandidate,
   cookie: Record<string, string>,
-  track: Track,
   format: 'krc' | 'lrc',
 ): Promise<KugouResponse> {
   const params: Record<string, string | number> = {
@@ -940,7 +939,7 @@ async function kugouLyricDownloadRequest(
   const status = response.ok ? 200 : 502
 
   if (!response.ok) {
-    logKugouLyricHttpDiagnostic('download-http-error', response.status, body, track)
+    console.warn('[auralis:kugou-lyric-http]')
   }
   checkKugouLyricsResponse('kugou-lyrics-' + format, response, body, cookie)
 
@@ -1018,7 +1017,7 @@ function extractLyricText(body: Record<string, unknown>) {
   }
 }
 
-function extractKrcLyrics(body: Record<string, unknown>, track: Track): KugouLyricsResult | null {
+function extractKrcLyrics(body: Record<string, unknown>): KugouLyricsResult | null {
   const encodedContent = pickString(body, ['content', 'data.content'])
 
   if (!encodedContent) {
@@ -1027,12 +1026,12 @@ function extractKrcLyrics(body: Record<string, unknown>, track: Track): KugouLyr
 
   try {
     const raw = decodeKrcContent(encodedContent)
-    logKugouLyricTranslationProbe('krc-raw', track, body, raw)
+    logKugouLyricTranslationProbe(body, raw)
     const lines = parseKrcText(raw)
     const translatedLines = mergeKrcLanguageTracks(lines, extractKrcLanguageTracks(raw, lines))
 
     if (translatedLines.length === 0) {
-      logKugouKrcDiagnostic('parse-empty', track, raw)
+      console.warn('[auralis:kugou-krc-empty]')
       return null
     }
 
@@ -1041,9 +1040,8 @@ function extractKrcLyrics(body: Record<string, unknown>, track: Track): KugouLyr
       raw,
       lines: translatedLines,
     }
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-krc-decode-failed]')
+  } catch {
+    console.warn('[auralis:kugou-krc-decode-failed]')
     return null
   }
 }
@@ -1141,7 +1139,7 @@ function extractKrcLanguageTracks(krcText: string, sourceLines: TimedLyricLine[]
     const decodedText = Buffer.from(languageMatch[1], 'base64').toString('utf8')
     const parsed = JSON.parse(decodedText) as unknown
     const content = isRecord(parsed) && Array.isArray(parsed.content) ? parsed.content : []
-    logKugouLyricLanguageBlocks(content)
+    console.info('[auralis:kugou-lyric-language-blocks]')
 
     const sourceIsMostlyChinese = isMostlyChineseText(sourceLines.map((line) => line.text).join(''))
     const tracks: KrcLanguageTracks = { romanizations: [], translations: [] }
@@ -1169,16 +1167,10 @@ function extractKrcLanguageTracks(krcText: string, sourceLines: TimedLyricLine[]
     })
 
     return tracks
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-lyric-translation-parse-failed]')
+  } catch {
+    console.warn('[auralis:kugou-lyric-translation-parse-failed]')
     return { romanizations: [], translations: [] }
   }
-}
-
-function logKugouLyricLanguageBlocks(content: unknown[]) {
-  console.info(
-    '[auralis:kugou-lyric-language-blocks]')
 }
 
 function getKrcLanguageBlockKind(entry: Record<string, unknown>, lines: string[], sourceIsMostlyChinese: boolean): 'romanization' | 'translation' | null {
@@ -1271,12 +1263,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function logKugouKrcDiagnostic(stage: string, track: Track, raw: string) {
-  console.warn(
-    '[auralis:kugou-krc-empty]')
-}
-
-function logKugouLyricFormatDiagnostic(stage: string, body: Record<string, unknown>, track: Track) {
+function logKugouLyricFormatDiagnostic(body: Record<string, unknown>) {
   const decodedContent = pickString(body, [
     'decodeContent',
     'data.decodeContent',
@@ -1290,13 +1277,11 @@ function logKugouLyricFormatDiagnostic(stage: string, body: Record<string, unkno
   const encodedContent = pickString(body, ['content', 'data.content'])
   const decodedFromBase64 = encodedContent ? decodeLyricContentPreview(encodedContent) : null
   const contentPreview = decodedContent ?? decodedFromBase64
-  logKugouLyricTranslationProbe(stage, track, body, contentPreview)
-
-  console.info(
-    '[auralis:kugou-lyric-format]')
+  logKugouLyricTranslationProbe(body, contentPreview)
+  console.info('[auralis:kugou-lyric-format]')
 }
 
-function logKugouLyricTranslationProbe(stage: string, track: Track, body: Record<string, unknown>, content: string | null) {
+function logKugouLyricTranslationProbe(body: Record<string, unknown>, content: string | null) {
   const bodyMatches = findTranslationLikeKeys(body)
   const contentMatches = findTranslationLikeContent(content)
 
@@ -1368,70 +1353,12 @@ function decodeLyricContentPreview(encodedContent: string) {
   }
 }
 
-function detectLyricContentKind(content: string | null) {
-  if (!content) {
-    return 'empty'
-  }
-
-  if (content.includes('<') && content.includes('>')) {
-    return 'xml-like'
-  }
-
-  if (/\[\d{1,2}:\d{2}(?:\.\d{1,3})?]/.test(content)) {
-    return 'lrc-like'
-  }
-
-  if (/\[\d+,\d+]/.test(content) || /<\d+,\d+,\d+>/.test(content)) {
-    return 'word-time-like'
-  }
-
-  return 'unknown-text'
-}
-
 function sanitizeLyricPreview(content: string | null) {
   if (!content) {
     return null
   }
 
   return content.replace(/\s+/g, ' ').slice(0, 160)
-}
-
-function logKugouLyricDiagnostic(stage: string, body: Record<string, unknown>, track: Track) {
-  console.warn(
-    '[auralis:kugou-lyric-empty]')
-}
-
-function logKugouLyricHttpDiagnostic(stage: string, httpStatus: number, body: Record<string, unknown>, track: Track) {
-  console.warn(
-    '[auralis:kugou-lyric-http]')
-}
-
-function logKugouRequestDiagnostic(
-  options: {
-    baseURL: string
-    url: string
-    method: 'GET' | 'POST'
-  },
-  httpStatus: number,
-  body: Record<string, unknown>,
-  headers: Record<string, string> = {},
-) {
-  console.warn(
-    '[auralis:kugou-request-failed]')
-}
-
-function logKugouTopCardDiagnostic(
-  cardId: number,
-  pageSize: number,
-  response: KugouResponse,
-  musicItems: Array<Record<string, unknown>>,
-  tracks: KugouSearchTrack[],
-) {
-  const data = pickObject(response.body, ['data'])
-  const firstItem = musicItems[0]
-
-  console.warn(
-    '[auralis:kugou-top-card]')
 }
 
 function explicitPlayableUrls(body: Record<string, unknown>) {
@@ -1500,21 +1427,6 @@ function isLikelyAudioUrl(value: string) {
   return /^https?:\/\//i.test(value) && !/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(value)
 }
 
-function logKugouUrlDiagnostic(body: Record<string, unknown>, track: Track) {
-  const diagnostic = {
-    trackId: track.id,
-    title: track.title,
-    hash: track.kugouHash,
-    rootKeys: Object.keys(body),
-    status: pickNumber(body, ['status', 'error_code', 'err_code']),
-    message: pickMessage(body),
-    dataKeys: Object.keys(extractFirstObject(body)),
-    sample: sanitizeForDiagnostic(body),
-  }
-
-  console.warn('[auralis:kugou-url-empty]')
-}
-
 function sanitizeForDiagnostic(source: unknown, depth = 0): unknown {
   if (depth > 2) {
     return '[depth-limit]'
@@ -1538,20 +1450,6 @@ function sanitizeForDiagnostic(source: unknown, depth = 0): unknown {
 
 function shouldSkipDiagnosticKey(key: string) {
   return /cookie|token|vip_token|authorization|password|secu/i.test(key)
-}
-
-function summarizeVipDetail(body: Record<string, unknown>) {
-  const data = pickObject(body, ['data']) ?? body
-  const busiVip = pickByPath(data, 'busi_vip')
-
-  return {
-    isVip: pickNumber(data, ['is_vip']),
-    vipType: pickNumber(data, ['vip_type']),
-    userType: pickNumber(data, ['user_type']),
-    vipBeginTime: pickString(data, ['vip_begin_time']),
-    vipEndTime: pickString(data, ['vip_end_time']),
-    busiVip: Array.isArray(busiVip) ? busiVip.slice(0, 8).map((item) => sanitizeForDiagnostic(item, 1)) : [],
-  }
 }
 
 function extractConceptVipState(body: Record<string, unknown>): ConceptVipState {
@@ -1607,32 +1505,6 @@ function parseKugouDateTime(value: string) {
   return Number.isFinite(timestamp) ? timestamp : null
 }
 
-function findFirstObjectWithAnyKey(source: unknown, keys: string[], depth = 0): Record<string, unknown> | null {
-  if (!source || typeof source !== 'object' || depth > 5) {
-    return null
-  }
-
-  if (!Array.isArray(source)) {
-    const object = source as Record<string, unknown>
-
-    if (keys.some((key) => key in object)) {
-      return object
-    }
-  }
-
-  const values = Array.isArray(source) ? source : Object.values(source as Record<string, unknown>)
-
-  for (const value of values) {
-    const matched = findFirstObjectWithAnyKey(value, keys, depth + 1)
-
-    if (matched) {
-      return matched
-    }
-  }
-
-  return null
-}
-
 async function refreshKugouCookieText(cookieText: string) {
   const cookie = parseCookieText(cookieText)
   const refreshedCookie = await refreshKugouCookie(cookie)
@@ -1671,9 +1543,8 @@ async function refreshKugouCookie(cookie: Record<string, string>) {
       '[auralis:kugou-token-refresh]')
 
     return playableCookie
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-token-refresh]')
+  } catch {
+    console.warn('[auralis:kugou-token-refresh]')
     return withDeviceCookie(cookie)
   }
 }
@@ -1716,7 +1587,6 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
   const userid = requestCookie.userid ?? '0'
   const hash = track.kugouHash ?? ''
   const topLevelVipType = requestCookie.vip_type ?? 0
-  const conceptVipType = Number(requestCookie.concept_vip_type ?? 0)
   const data = {
     area_code: '1',
     behavior: 'play',
@@ -1969,7 +1839,7 @@ async function kugouRequest(options: {
   checkKugouCredential(cookie, response, body)
 
   if (status !== 200) {
-    logKugouRequestDiagnostic(options, response.status, body, headers)
+    console.warn('[auralis:kugou-request-failed]')
     if (options.allowStatusError) {
       return { status, body, cookies, headers, httpStatus: response.status }
     }
@@ -2702,16 +2572,11 @@ async function getKugouConceptVipState(cookie: Record<string, string>): Promise<
       },
       cookie,
     })
-    const summary = summarizeVipDetail(response.body)
     const conceptVip = extractConceptVipState(response.body)
-
-    console.warn(
-      '[auralis:kugou-vip-detail]')
-
+    console.warn('[auralis:kugou-vip-detail]')
     return conceptVip
-  } catch (error) {
-    console.warn(
-      '[auralis:kugou-vip-detail]')
+  } catch {
+    console.warn('[auralis:kugou-vip-detail]')
 
     return createEmptyConceptVipState()
   }
@@ -2803,18 +2668,6 @@ function pickString(source: unknown, paths: string[]) {
   }
 
   return null
-}
-
-function pickStringArray(source: unknown, paths: string[]) {
-  for (const path of paths) {
-    const value = pickByPath(source, path)
-
-    if (Array.isArray(value)) {
-      return value.map((item) => String(item)).slice(0, 8)
-    }
-  }
-
-  return []
 }
 
 function pickNumber(source: unknown, paths: string[]) {

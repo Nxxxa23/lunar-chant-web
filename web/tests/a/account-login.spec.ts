@@ -60,6 +60,39 @@ const kugouSession: SessionView = {
 };
 const qrUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAsUAAAAASUVORK5CYII=";
+test("registration keeps labels and validation focus after switching forms", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/session", (route) =>
+    route.fulfill({ json: guest }),
+  );
+  await page.goto("/login");
+  await page.getByRole("link", { name: "注册" }).click();
+  const form = page.getByRole("form", { name: "注册账号" });
+  const username = form.getByRole("textbox", { name: "用户名", exact: true });
+  const password = form.getByLabel("密码", { exact: true });
+  await expect(username).toHaveAccessibleDescription(/4至32/);
+  await expect(password).toHaveAccessibleDescription(/10至128/);
+  await username.fill("_invalid");
+  await password.fill("short");
+  await form.getByLabel("确认密码").fill("different");
+  const submit = form.getByRole("button", { name: "注册" });
+  await submit.click();
+  await expect(username).toBeFocused();
+  await username.fill("moonlistener");
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  await submit.click();
+  await expect(password).toBeFocused();
+  await password.fill("fixture password");
+  await submit.click();
+  await expect(form.getByLabel("确认密码")).toBeFocused();
+  await form.getByRole("link", { name: "登录" }).click();
+  const login = page.getByRole("form", { name: "登录" });
+  await expect(
+    login.getByRole("textbox", { name: "用户名", exact: true }),
+  ).toBeVisible();
+});
+
 test("a visitor can register and return to the original path without platform requests", async ({
   page,
 }) => {

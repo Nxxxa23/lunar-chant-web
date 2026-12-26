@@ -20,7 +20,7 @@ export function PlaybackQualitySettings() {
   const setQuality = useSettingsStore((state) => state.setPlaybackQuality)
 
   return (
-    <div className="grid gap-6 sm:grid-cols-2 sm:gap-8">
+    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
       {providers.map(({ key, label }) => {
         const binding = session.accounts.find((account) => account.provider === key)
         const authorized = binding?.authorizationStatus === 'AUTHORIZED'
@@ -38,17 +38,14 @@ export function PlaybackQualitySettings() {
           [{ id: undefined, label: '自动' }, ...qualityOptions[key].filter((option) =>
             key !== 'qq' || session.qqAuthorizationAvailable || !('tiers' in option))]
         return (
-          <fieldset key={key} className="min-w-0" disabled={!canChoose}>
+          <fieldset key={key} className={cn('min-w-0', key === 'qq' && 'sm:max-lg:col-span-2')} disabled={!canChoose}>
             <legend className="text-sm font-semibold">{label}</legend>
             <p className="mb-2 mt-1 text-xs text-app-muted">
               {authorized ? membership ? membershipLabels[tier] : '正在查询会员等级'
                 : binding ? '需要重新授权' : key === 'qq' ? '可先保存普通档位偏好，播放需要有效授权' : '未绑定音乐账号'}
             </p>
             {membership?.error && <p role="alert" className="mb-2 break-words text-xs text-app-muted">{membership.error}</p>}
-            {key === 'qq' && membership?.checkPerTrack && (
-              <p className="mb-2 text-xs text-app-muted">播放时按歌曲核对可用音质。所选音质不可用或浏览器无法解码时，自动降低音质。</p>
-            )}
-            <div className="flex flex-col gap-1">
+            <div className={cn('grid content-start gap-1', key === 'qq' && 'sm:max-lg:grid-cols-2')}>
               {options.map((option) => {
                 const tierLocked = option.id !== undefined && qualityLocked({ ...option, id: option.id }, tier)
                 const qqPaid = key === 'qq' && !!option.tiers
@@ -67,7 +64,7 @@ export function PlaybackQualitySettings() {
                         checked={canChoose && checked} disabled={locked} onChange={() => setQuality(key, option.id)} />
                       {locked && <LockKeyhole aria-hidden="true" className="pointer-events-none absolute inset-0 size-4 text-app-muted" />}
                     </span>
-                    <span className={cn(locked && 'text-app-muted')}>{option.label}</span>
+                    <span className={cn('shrink-0', locked && 'text-app-muted')}>{option.label}</span>
                     {option.tiers && <span className="ml-auto text-right text-xs text-app-muted">
                       {showRequirement && '需'}{option.tiers.map((item) => membershipLabels[item]).join('、')}
                       {qqPaid && locked && authorized && !tierLocked && membership?.qualities && (
@@ -78,6 +75,9 @@ export function PlaybackQualitySettings() {
                 )
               })}
             </div>
+            {key === 'qq' && membership?.checkPerTrack && (
+              <p className="mt-3 text-xs leading-5 text-app-muted">播放时按歌曲核对可用音质。所选音质不可用或浏览器无法解码时，自动降低音质。</p>
+            )}
             {key === 'qq' && !session.qqAuthorizationAvailable && <p className="mt-2 text-xs text-app-muted">无损、Hi-Res和臻品系列尚未开放选择。</p>}
           </fieldset>
         )

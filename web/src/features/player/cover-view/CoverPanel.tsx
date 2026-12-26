@@ -11,10 +11,9 @@ interface CoverPanelProps {
   coverIsCircle: boolean
   coverRotationDeg: number
   currentTrack: Track | null
-  titleColor: string
 }
 
-export function CoverPanel({ coverIsCircle, coverRotationDeg, currentTrack, titleColor }: CoverPanelProps) {
+export function CoverPanel({ coverIsCircle, coverRotationDeg, currentTrack }: CoverPanelProps) {
   const quality = usePlayerStore((state) => state.mediaQuality)
   const preview = usePlayerStore((state) => state.mediaPreview)
   const audioQuality = isQualityProvider(currentTrack?.source) ? getQualityOption(currentTrack.source, quality)?.label : undefined
@@ -42,12 +41,12 @@ export function CoverPanel({ coverIsCircle, coverRotationDeg, currentTrack, titl
 
       </div>
 
-      <div className="mt-3 w-full max-w-md px-3 sm:mt-7 text-center">
-        <h2 className="truncate bg-transparent text-xl font-semibold sm:text-3xl tracking-[-0.04em]" style={{ color: titleColor }}>
+      <div className="player-track-info mt-3 w-full max-w-md px-3 sm:mt-7 text-center text-player-control-text [text-shadow:0_1px_5px_rgb(0_0_0/65%)]">
+        <h2 className="line-clamp-2 wrap-anywhere text-xl font-semibold sm:text-3xl tracking-[-0.04em]" title={currentTrack?.title}>
           {currentTrack?.title ?? '未选择歌曲'}
         </h2>
         <div className="mt-2 flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1">
-          <p className="min-w-0 truncate text-sm font-medium" style={{ color: titleColor, opacity: 0.76 }}>
+          <p className="min-w-0 truncate text-sm font-medium text-white/90">
             {currentTrack ? [getMusicProviderLabel(currentTrack.source), currentTrack.artist, audioQuality, preview ? '试听' : undefined].filter(Boolean).join(' · ') : '选择一首歌开始播放'}
           </p>
           {currentTrack?.playbackRequirement === 'vip' && <VipBadge tier={currentTrack.playbackMembership} />}

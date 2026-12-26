@@ -690,24 +690,8 @@ export async function getNeteaseLyrics(track: Track, cookie: string): Promise<Ku
   const lrc = asRecord(body.lrc)
   const lyric = typeof lrc.lyric === 'string' ? lrc.lyric : ''
 
-  if (!lyric.trim()) {
-    logNeteaseLyricFallback(neteaseId, {
-      hasYrc: Boolean(yrcLyric.trim()),
-      hasKlyric: Boolean(klyricText.trim()),
-      hasLrc: false,
-      yrcLength: yrcLyric.length,
-      klyricLength: klyricText.length,
-    })
-    return null
-  }
-
-  logNeteaseLyricFallback(neteaseId, {
-    hasYrc: Boolean(yrcLyric.trim()),
-    hasKlyric: Boolean(klyricText.trim()),
-    hasLrc: true,
-    yrcLength: yrcLyric.length,
-    klyricLength: klyricText.length,
-  })
+  console.info('[auralis:netease-lyric-fallback]')
+  if (!lyric.trim()) return null
 
   return {
     kind: 'krc',
@@ -857,9 +841,8 @@ async function withNeteaseVipState(session: AuthSession): Promise<AuthSession> {
       ...session,
       hasVip: await getNeteaseVipState(session.cookie, session.userId),
     }
-  } catch (error) {
-    console.warn(
-      '[auralis:netease-vip-state]')
+  } catch {
+    console.warn('[auralis:netease-vip-state]')
 
     return {
       ...session,
@@ -1308,19 +1291,6 @@ function pickNeteaseCoverUrl(album: Record<string, unknown>, firstArtist: Record
   }
 
   return null
-}
-
-function logNeteaseLyricFallback(
-  neteaseId: string,
-  payload: {
-    hasYrc: boolean
-    hasKlyric: boolean
-    hasLrc: boolean
-    yrcLength: number
-    klyricLength: number
-  },
-) {
-  console.info('[auralis:netease-lyric-fallback]')
 }
 
 function normalizeNeteasePlaylist(value: unknown, ownerUserId: string): RemoteList | null {

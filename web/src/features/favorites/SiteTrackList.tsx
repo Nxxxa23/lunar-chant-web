@@ -44,7 +44,8 @@ function useVisibleRows(length: number) {
   return { ref, start: Math.min(range[0], Math.max(0, length - 36)), end: range[1] }
 }
 
-export function SiteTrackList({ tracks, query, members, remove, busy }: {
+export function SiteTrackList({ tracks, query, members, remove, busy, emptyText }: {
+  emptyText?: string
   tracks: Track[]
   query: string
   members?: Playlist['members']
@@ -62,9 +63,9 @@ export function SiteTrackList({ tracks, query, members, remove, busy }: {
   const { ref, start, end } = useVisibleRows(filtered.length)
   const EmptyIcon = members ? ListMusic : Heart
   if (!filtered.length) return (
-    <div className="flex min-h-64 flex-col items-center justify-center gap-4 text-center text-sm text-app-muted">
+    <div role="status" className="flex min-h-64 flex-col items-center justify-center gap-4 text-center text-sm text-app-muted">
       <EmptyIcon className="size-8" />
-      {query.trim() ? '没有匹配的歌曲，换个关键词试试。' : members ? '这张歌单还没有歌曲。' : '还没有喜欢的歌曲。'}
+      {query.trim() ? '没有匹配的歌曲，换个关键词试试。' : members ? '这张歌单还没有歌曲。' : emptyText ?? '还没有喜欢的歌曲。'}
     </div>
   )
   return (

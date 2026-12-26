@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type WheelEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { AccountContext } from '@/shared/contracts'
 import type { TimedLyricLine, Track } from '@/shared/types'
 import { loadTrackLyricsForSession } from '../playerLyricsApi'
@@ -205,12 +205,12 @@ export function useFullscreenLyrics({
   )
   const previewLyric = displayedLyrics[previewLyricIndex]
 
-  function handleLyricWheel(event: WheelEvent<HTMLElement>) {
-    event.preventDefault()
+  function scrollLyrics(deltaY: number) {
+    if (!lyrics.length || !deltaY) return
     pauseLyricAutoScroll()
     setManualScrollOffset((offset) =>
       clamp(
-        offset - event.deltaY,
+        offset - deltaY,
         getMinManualOffset(lyricLineOffsets, safeActiveIndex),
         getMaxManualOffset(lyricLineOffsets, safeActiveIndex),
       ),
@@ -247,7 +247,7 @@ export function useFullscreenLyrics({
     currentTime: lyricRenderTime || currentTime,
     displayedLyrics,
     handleJumpToPreviewLyric,
-    handleLyricWheel,
+    scrollLyrics,
     isUserScrollingLyrics,
     lyricGuideCenterY,
     lyricLineElementsRef: lyricLineElementsRef as MutableRefObject<Array<HTMLDivElement | null>>,

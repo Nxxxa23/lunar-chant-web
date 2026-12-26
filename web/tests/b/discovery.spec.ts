@@ -111,7 +111,7 @@ test("QQ recommendations restore the bound platform and leave unavailable person
 
 test("recommendation carousels let the homepage scroll vertically", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await useSignedInFixture(page);
   const tracks: Track[] = Array.from({ length: 8 }, (_, index) => {
@@ -160,6 +160,25 @@ test("recommendation carousels let the homepage scroll vertically", async ({
     await carousel.press("ArrowLeft");
     await expect(selected).toHaveText(tracks[0].title);
   }
+  await main.evaluate((node) => {
+    node.scrollTop = 0;
+  });
+  await page.setViewportSize({ width: 320, height: 680 });
+  const first = page
+    .getByRole("group", { name: "每日推荐" })
+    .locator('button[aria-current="true"]');
+  const mini = page.getByRole("link", { name: "打开全屏播放器" });
+  await expect
+    .poll(async () => {
+      const card = await first.boundingBox();
+      const player = await mini.boundingBox();
+      return !!card && !!player && card.y + card.height < player.y;
+    })
+    .toBe(true);
+  await page.screenshot({
+    animations: "disabled",
+    path: testInfo.outputPath("recommend-mobile.png"),
+  });
 });
 
 test("recommendations show member badges, playback reasons and partial loading errors", async ({
@@ -253,6 +272,13 @@ test("the full-screen player reopens from the music page without replacing the a
   await openPlayer.click();
   await expect(page).toHaveURL(/\/player$/);
   await expect(closePlayer).toBeVisible();
+  await expect(page.locator("[data-theme]").first()).toHaveAttribute(
+    "inert",
+    "",
+  );
+  await closePlayer.focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("[data-fullscreen-player] :focus")).toHaveCount(1);
   expect(
     await audio?.evaluate(
       (element) => element === document.querySelector("audio"),
@@ -280,7 +306,7 @@ test("the full-screen player reopens from the music page without replacing the a
 
 test("QQ quality labels follow membership changes and explicit grants", async ({
   page,
-}) => {
+}, testInfo) => {
   const now = Date.now();
   await page.clock.setFixedTime(now);
   await useSignedInFixture(page, "qq");
@@ -334,6 +360,21 @@ test("QQ quality labels follow membership changes and explicit grants", async ({
   await expect(hires).toBeDisabled();
   await refresh({ tier: "qq-super", qualities: ["qq-master"] });
   await expect(master).toBeEnabled();
+  const quality = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "播放音质" }) })
+    .last();
+  const groups = quality.getByRole("group");
+  await expect(groups).toHaveCount(3);
+  const tops = await groups.evaluateAll((nodes) =>
+    nodes.map((node) => node.getBoundingClientRect().top),
+  );
+  expect(new Set(tops).size).toBe(1);
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.screenshot({
+    animations: "disabled",
+    path: testInfo.outputPath("quality-desktop.png"),
+  });
   await expect(lossless).toBeDisabled();
   await refresh({ tier: "none", checkPerTrack: false });
   await expect(master).toBeDisabled();
@@ -358,7 +399,11 @@ test("QQ playback falls back after a decoder error and keeps the saved preferenc
   };
   let cloud: Versioned<SettingsData> = {
     version: 1,
-    data: { ...defaultCloudSettings, playbackQuality: { qq: "320" } },
+    data: {
+      ...defaultCloudSettings,
+      playbackQuality: { qq: "320" },
+      player: { ...defaultCloudSettings.player, lyricMotionMode: "pop" },
+    },
   };
   await page.route("**/api/v1/me/settings", (route) => {
     if (route.request().method() === "PUT")
@@ -419,6 +464,7 @@ test("QQ playback falls back after a decoder error and keeps the saved preferenc
   await expect.poll(() => cloud.data?.playbackQuality?.qq).toBe("qq-master");
   await page.getByRole("link", { name: "打开全屏播放器" }).click();
   await expect(page.getByText(/QQ 音乐.*无损/)).toBeVisible();
+  await expect(page.getByText("音乐平台暂无这首歌的歌词。")).toBeVisible();
 });
 
 test("quality changes resume the same track and a membership downgrade replaces the saved preference", async ({
@@ -538,6 +584,91 @@ test("quality changes resume the same track and a membership downgrade replaces 
   await expect
     .poll(() => cloud.data?.playbackQuality?.netease)
     .toBe("jyeffect");
+});
+
+test("dragging pop lyrics previews a line and seeks without moving the background page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await useSignedInFixture(page);
+  const track: Track = {
+    id: "netease:MTIz",
+    provider: "netease",
+    providerTrackKey: "123",
+    title: "歌词跳转",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: 40000,
+    providerData: {},
+  };
+  await page.route("**/api/v1/me/settings", (route) =>
+    route.fulfill({
+      json: {
+        version: 1,
+        data: {
+          ...defaultCloudSettings,
+          player: { ...defaultCloudSettings.player, lyricMotionMode: "pop" },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: { sections: [{ key: "treasure", items: [track] }] },
+    }),
+  );
+  await page.route("**/api/v1/history/events/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
+    route.fulfill({
+      json: {
+        lines: [
+          { time: 0, text: "第一行" },
+          { time: 12, text: "第二行" },
+          { time: 24, text: "第三行" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/music/tracks/**/source", (route) =>
+    route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/verse",
+        expiresAt: new Date(Date.now() + 120000).toISOString(),
+        durationMs: 40000,
+      },
+    }),
+  );
+  await interceptSilentAudio(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
+  await page.getByRole("link", { name: "打开全屏播放器" }).press("Enter");
+  const lyrics = page.getByRole("region", { name: "歌词" });
+  await expect(lyrics).toBeInViewport();
+  await expect(lyrics).toContainText("第一行");
+  const devBadge = page.getByRole("button", { name: "Collapse badge" });
+  if (await devBadge.isVisible()) await devBadge.click();
+  await page.getByRole("button", { name: "暂停" }).click();
+  const background = page.locator("main.auth-entry-content");
+  const before = await background.evaluate((element) => element.scrollTop);
+  const bounds = await lyrics.boundingBox();
+  if (!bounds) throw new Error("Missing lyrics");
+  const x = bounds.x + bounds.width / 2,
+    y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 96, { steps: 6 });
+  await page.mouse.up();
+  await expect(lyrics.getByText("第二行")).toBeVisible();
+  expect(await background.evaluate((element) => element.scrollTop)).toBe(
+    before,
+  );
+  await lyrics.getByRole("button", { name: "跳转到当前预览歌词" }).click();
+  await expect(
+    page.getByRole("slider", { name: "拖动播放进度" }),
+  ).toHaveAttribute("aria-valuenow", /^1[2-5]$/);
 });
 
 test("recommendation playback persists locally and renews an expired source before seeking", async ({

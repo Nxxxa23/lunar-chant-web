@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Button } from '@/shared/ui/button'
 
 interface AppErrorBoundaryProps {
   children: ReactNode
@@ -35,17 +36,17 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
 
     return (
       <main className="flex min-h-screen items-center justify-center bg-app-bg px-6 text-app-text">
-        <section className="max-w-xl rounded-app-card border border-app-border bg-app-surface/82 p-6 shadow-app-panel backdrop-blur-app-panel">
-          <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant crashed</p>
-          <h1 className="mt-3 text-2xl font-semibold">页面渲染失败</h1>
+        <section role="alert" className="w-full max-w-xl rounded-app-xl border border-app-border bg-app-panel-strong p-6 shadow-app-panel backdrop-blur-app-panel">
+          <h1 className="text-2xl font-semibold">暂时无法显示此页面</h1>
           <p className="mt-3 text-sm leading-6 text-app-muted">
-            应用没有继续黑屏，下面是捕获到的前端错误。把终端里的
-            <span className="mx-1 font-mono text-app-text">[lunarchant:react-error]</span>
-            日志发出来就能继续精确定位。
+            请重新加载页面。如果问题仍然存在，可以返回推荐页继续听歌。
           </p>
-          <pre className="mt-5 max-h-72 overflow-auto whitespace-pre-wrap rounded-app-panel bg-black/35 p-4 text-xs leading-5 text-white/85">
-            {this.state.error.message}
-          </pre>
+          <div className="mt-5 flex flex-wrap gap-3">
+            <Button onClick={() => window.location.reload()}>重新加载</Button>
+            <form action="/" method="get">
+              <Button variant="ghost" type="submit">返回推荐页</Button>
+            </form>
+          </div>
         </section>
       </main>
     )

@@ -67,6 +67,7 @@
   --radius-xl: 28px;
   /* 容器圆角 34px：主卡片、弹窗、推荐/收藏大卡。 */
   --radius-2xl: 34px;
+  --radius-3xl: 40px;
   /* 胶囊圆角：导航、搜索框、图标按钮、进度条。 */
   --radius-pill: 999px;
 
@@ -243,6 +244,7 @@
   --radius-app-lg: var(--radius-lg);
   --radius-app-xl: var(--radius-xl);
   --radius-app-2xl: var(--radius-2xl);
+  --radius-app-3xl: var(--radius-3xl);
   --radius-app-pill: var(--radius-pill);
 
   --shadow-app-shell: var(--shadow-shell);

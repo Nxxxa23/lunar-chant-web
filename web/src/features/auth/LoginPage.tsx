@@ -4,7 +4,7 @@
 import { ArrowRight } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useEffect, useState, ViewTransition, type FormEvent } from 'react'
+import { useEffect, useId, useState, ViewTransition, type FormEvent } from 'react'
 import { loadRecommendSections, preferredProvider } from '@/features/recommend/recommendStore'
 import { ApiError, requestJson } from '@/shared/api/browser'
 import type { SessionView } from '@/shared/contracts'
@@ -15,7 +15,8 @@ import { useAccountState } from './useAccountState'
 
 export function LoginPage({ register = false }: { register?: boolean }) {
   const router = useRouter()
-  const { session, generation, acceptLogin, refreshAccount, playerData } = useAccountState()
+  const formId = useId()
+  const { session, generation, acceptLogin, refreshAccount, playerData, isHydrated } = useAccountState()
   const [username, setUsername] = useState('')
   const [pending, setPending] = useState(false)
   const [submitted, setSubmitted] = useState(false)
@@ -61,21 +62,23 @@ export function LoginPage({ register = false }: { register?: boolean }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (pending || session.user) return
+    if (!isHydrated || pending || session.user) return
     const form = new FormData(event.currentTarget)
     const password = String(form.get('password') ?? '')
+    const invalid = (field: string, message: string) => {
+      setErrorMessage(message)
+      const input = event.currentTarget.elements.namedItem(field)
+      if (input instanceof HTMLInputElement) input.focus()
+    }
     if (!/^[A-Za-z0-9][A-Za-z0-9_]{3,31}$/.test(username)) {
-      setErrorMessage('用户名须为4至32个字母、数字或下划线，首字符须为字母或数字。')
-      return
+      return invalid('username', '用户名须为4至32个字母、数字或下划线，首字符须为字母或数字。')
     }
     const length = [...password].length
     if (length < 10 || length > 128) {
-      setErrorMessage('密码须为10至128个字符。')
-      return
+      return invalid('password', '密码须为10至128个字符。')
     }
     if (register && password !== form.get('confirmation')) {
-      setErrorMessage('两次输入的密码不同。')
-      return
+      return invalid('confirmation', '两次输入的密码不同。')
     }
     setErrorMessage(null)
     setPending(true)
@@ -97,7 +100,7 @@ export function LoginPage({ register = false }: { register?: boolean }) {
   }
 
   if (session.user && !submitted && !pending) return null
-  const busy = pending || Boolean(session.user)
+  const busy = !isHydrated || pending || Boolean(session.user)
   const other = register ? '/login' : '/register'
   return (
     <ViewTransition
@@ -108,18 +111,21 @@ export function LoginPage({ register = false }: { register?: boolean }) {
     >
       <form
         aria-busy={busy}
-        aria-labelledby="auth-title"
+        aria-labelledby={`${formId}-auth-title`}
         className={styles.card}
         data-entering={session.user ? '' : undefined}
+        onInput={() => setErrorMessage(null)}
         onSubmit={submit}
       >
         <span aria-hidden="true" className={styles.reflection} />
-        <h1 id="auth-title" className={styles.title}>{register ? '注册账号' : '登录'}</h1>
+        <h1 id={`${formId}-auth-title`} className={styles.title}>{register ? '注册账号' : '登录'}</h1>
 
         <div className={styles.fields}>
-          <label className={styles.field}>
-            用户名
+          <div className={styles.field}>
+            <label htmlFor={`${formId}-auth-username`}>用户名</label>
             <input
+              id={`${formId}-auth-username`}
+              aria-describedby={register ? `${formId}-username-rule` : undefined}
               autoCapitalize="none"
               autoComplete="username"
               className={styles.input}
@@ -130,10 +136,13 @@ export function LoginPage({ register = false }: { register?: boolean }) {
               spellCheck={false}
               value={username}
             />
-          </label>
-          <label className={styles.field}>
-            密码
+            {register && <p id={`${formId}-username-rule`} className={styles.hint}>4至32位，可用字母、数字和下划线，不能以下划线开头。</p>}
+          </div>
+          <div className={styles.field}>
+            <label htmlFor={`${formId}-auth-password`}>密码</label>
             <input
+              id={`${formId}-auth-password`}
+              aria-describedby={register ? `${formId}-password-rule` : undefined}
               autoComplete={register ? 'new-password' : 'current-password'}
               className={styles.input}
               maxLength={256}
@@ -141,7 +150,8 @@ export function LoginPage({ register = false }: { register?: boolean }) {
               required
               type="password"
             />
-          </label>
+            {register && <p id={`${formId}-password-rule`} className={styles.hint}>10至128个字符</p>}
+          </div>
           {register ? (
             <label className={styles.field}>
               确认密码

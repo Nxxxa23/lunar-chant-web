@@ -6,7 +6,7 @@ import { getAccountContext, useAccountState } from '@/features/auth/useAccountSt
 import { CollectionStatus } from '@/features/favorites/CollectionStatus'
 import { SiteTrackList, TrackFilter } from '@/features/favorites/SiteTrackList'
 import type { UiStateData } from '@/shared/contracts'
-import { discoveryPlatforms } from '@/shared/lib/musicProvider'
+import { discoveryPlatforms, getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import { PlatformSegments } from '@/shared/ui/PlatformSelector'
 
 type Filter = NonNullable<UiStateData['favoriteFilter']>
@@ -41,7 +41,8 @@ function LikedTracks({ initial }: { initial?: Filter }) {
         </div>
         <TrackFilter value={filter.query} change={(query) => change({ ...filter, query })} />
       </div>
-      <SiteTrackList tracks={tracks} query={filter.query} />
+      <SiteTrackList tracks={tracks} query={filter.query}
+        emptyText={filter.provider === 'all' ? undefined : '还没有喜欢的' + getMusicProviderLabel(filter.provider) + '歌曲。'} />
     </section>
   )
 }

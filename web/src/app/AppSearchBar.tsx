@@ -130,7 +130,7 @@ function SearchBox({ account, initial, routeQuery }: {
       <div className="flex h-10 w-64 max-w-full items-center gap-2 rounded-app-pill border border-app-border bg-app-panel py-1 pr-3 pl-1.5 text-app-muted shadow-app-panel backdrop-blur-app-panel transition-all duration-300 ease-out focus-within:border-app-border-strong focus-within:bg-app-panel-strong max-[360px]:gap-1 max-[360px]:px-1 xl:focus-within:w-72">
         <PlatformSelector compact label="搜索平台" value={provider} change={change} onOpen={() => setOpen(false)} />
         <span className="h-4 w-px shrink-0 bg-app-border-strong max-[360px]:hidden" />
-        <input ref={input} type="search" aria-label="搜索音乐" maxLength={100} placeholder="搜索音乐"
+        <input ref={input} type="search" aria-label="搜索音乐" maxLength={100} placeholder="搜索" enterKeyHint="search"
           className="min-w-0 flex-1 bg-transparent text-sm text-app-text outline-none placeholder:text-app-muted"
           value={keyword} onChange={(event) => { clearPreview(); setKeyword(event.target.value); setOpen(true) }}
           onFocus={() => setOpen(true)} onClick={() => setOpen(true)}

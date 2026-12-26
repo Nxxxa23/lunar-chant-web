@@ -17,6 +17,7 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
             alt=""
             className={styles.moon}
             fetchPriority="high"
+            loading="eager"
             height={2560}
             sizes="(max-width: 486px) 125vw, (max-width: 760px) 608px, (max-width: 788px) 512px, (max-width: 1625px) 65vw, 1056px"
             src="/auth-moon.webp"

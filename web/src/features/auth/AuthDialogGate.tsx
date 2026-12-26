@@ -20,8 +20,15 @@ export function AuthDialogGate({ children }: { children: ReactNode }) {
     }
   }, [authPage, isHydrated, pathname, router, session.user])
 
-  if (isHydrated && (authPage || session.user)) return children
-  return <AccountGateScreen error={hydrationError} retry={hydrationError ? () => void refreshAccount().catch(() => {}) : undefined} />
+  if (hydrationError) return <AccountGateScreen error={hydrationError} retry={() => void refreshAccount().catch(() => {})} />
+  const ready = authPage || (isHydrated && session.user)
+  return (
+    <>
+      {!ready && <AccountGateScreen />}
+      {/* 保留两个路由槽，由各页面在会话确认后挂载账号内容。 */}
+      {children}
+    </>
+  )
 }
 
 export function AccountGateScreen({ error, retry }: { error?: string | null; retry?: () => void }) {
