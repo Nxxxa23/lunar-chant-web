@@ -30,11 +30,16 @@ export function playbackMembership(provider: MusicProvider, value: unknown): Tra
     if (value === 'kugou-svip' || value === '超级VIP') return 'kugou-svip'
     if (value === 'kugou-music' || value === '音乐包') return 'kugou-music'
   }
+  if (provider === 'qq') {
+    if (value === 'qq-music' || value === '音乐包') return 'qq-music'
+    if (value === 'qq-green' || value === '绿钻会员' || value === '豪华绿钻' || value === '豪华绿钻会员') return 'qq-green'
+    if (value === 'qq-super' || value === '超级会员') return 'qq-super'
+  }
 }
 
 export function membershipFromPlaybackMessage(provider: MusicProvider, message: unknown): TrackMembership | undefined {
   if (typeof message !== 'string' || !/完整播放|完整收听|播放完整版/.test(message)) return
-  const names = message.match(/黑胶SVIP|黑胶VIP|畅听会员|超级VIP|豪华VIP|音乐包/g)
+  const names = message.match(/黑胶SVIP|黑胶VIP|畅听会员|超级VIP|豪华VIP|音乐包|豪华绿钻|绿钻会员|超级会员/g)
   // 一条消息同时列出多个套餐时无法确定哪些是最低要求。
   if (names && new Set(names).size === 1) return playbackMembership(provider, names[0])
 }
@@ -76,7 +81,7 @@ export function toViewTrack(track: Track, audioUrl = ''): ViewTrack {
     duration: (track.durationMs ?? 0) / 1000,
     coverUrl: track.coverUrl,
     audioUrl,
-    format: 'mp3',
+    format: track.provider === 'qq' ? 'unknown' : 'mp3',
     createdAt: now,
     updatedAt: now,
     playbackRequirement: trackPlaybackRequirement(track),

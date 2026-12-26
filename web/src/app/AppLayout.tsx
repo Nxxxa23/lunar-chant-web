@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, ViewTransition, type ReactNode } from 'react'
+import { useLayoutEffect, ViewTransition, type ReactNode } from 'react'
 import { GeistSans } from 'geist/font/sans'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -32,7 +32,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const pageScrollKey = pathname === '/player' ? null : `page:${pathname}${search ? '?' + search : ''}`
   const pageScrollRef = usePageScrollMemory<HTMLElement>(pageScrollKey)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyThemeVariables(appearance)
   }, [appearance])
 
@@ -45,7 +45,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       <div className="relative z-10 grid h-full grid-rows-[124px_minmax(0,1fr)_0px] lg:grid-rows-[96px_minmax(0,1fr)_0px]">
         <header className="app-region-no-drag relative grid z-30 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 px-4 pt-3 sm:px-9 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] lg:pt-8">
 
-          <div className="app-region-no-drag relative z-10 flex items-center gap-3">
+          <div className="app-region-no-drag relative z-10 flex items-center gap-3 max-[360px]:gap-1">
             <ViewTransition
               name="entry-brand"
               default="none"
@@ -70,7 +70,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
           <TopNavigation />
 
-          <div className="auth-entry-nav app-region-no-drag relative z-40 flex min-w-0 items-start justify-end gap-2 sm:gap-5">
+          <div className="auth-entry-nav app-region-no-drag relative z-40 flex min-w-0 items-start justify-end gap-2 max-[360px]:gap-1 sm:gap-5">
             <AppSearchBar />
 
             <Link
@@ -105,72 +105,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
 }
 
 function applyThemeVariables(appearance: ReturnType<typeof useSettingsStore.getState>['appearance']) {
-  const rootStyle = document.documentElement.style
-  const commonVariables = {
-    '--color-text': appearance.textColor,
-    '--color-text-muted': appearance.mutedTextColor,
-    '--color-accent': appearance.accentColor,
-    '--color-accent-soft': hexToRgba(appearance.accentColor, 0.16),
-    '--color-accent-strong': appearance.accentColor,
-  }
-  const themeVariables =
-    appearance.themeMode === 'day'
-      ? {
-          '--color-bg': '#edf1f7',
-          '--color-bg-soft': '#f7f9fc',
-          '--color-sidebar': '#eef2f7',
-          '--color-player-bar': '#f4f7fb',
-          '--color-panel': 'rgba(255, 255, 255, 0.58)',
-          '--color-panel-strong': '#ffffff',
-          '--color-border': 'rgba(16, 24, 39, 0.1)',
-          '--color-border-strong': 'rgba(16, 24, 39, 0.18)',
-          '--color-text-subtle': '#7a8494',
-          '--heatmap-empty': '#dce2ea',
-          '--custom-background-overlay': 'rgba(255, 255, 255, 0.88)',
-          '--shadow-shell': '0 20px 60px rgba(28, 40, 64, 0.14)',
-          '--shadow-panel': '0 6px 22px rgba(28, 40, 64, 0.08)',
-          '--shadow-cover': '0 10px 25px rgba(28, 40, 64, 0.18)',
-          '--modal-backdrop': 'rgba(16, 24, 39, 0.22)',
-          '--control-solid-bg': '#101827',
-          '--control-solid-bg-hover': '#263142',
-          '--control-solid-text': '#ffffff',
-        }
-      : {
-          '--color-bg': '#070a10',
-          '--color-bg-soft': '#0d1119',
-          '--color-sidebar': '#171b22',
-          '--color-player-bar': '#1a1e28',
-          '--color-panel': 'rgba(28, 32, 41, 0.82)',
-          '--color-panel-strong': '#252a34',
-          '--color-border': 'rgba(255, 255, 255, 0.1)',
-          '--color-border-strong': 'rgba(255, 255, 255, 0.18)',
-          '--color-text-subtle': '#727987',
-          '--heatmap-empty': '#303744',
-          '--custom-background-overlay': 'rgba(7, 10, 16, 0.83)',
-          '--shadow-shell': '0 28px 80px rgba(0, 0, 0, 0.45)',
-          '--shadow-panel': '0 18px 48px rgba(0, 0, 0, 0.28)',
-          '--shadow-cover': '0 20px 40px rgba(0, 0, 0, 0.45)',
-          '--modal-backdrop': 'rgba(7, 10, 16, 0.38)',
-          '--control-solid-bg': '#f6f7fb',
-          '--control-solid-bg-hover': '#ffffff',
-          '--control-solid-text': '#070a10',
-        }
-
-  Object.entries({ ...themeVariables, ...commonVariables }).forEach(([key, value]) => {
-    rootStyle.setProperty(key, value)
-  })
-}
-
-function hexToRgba(hex: string, alpha: number) {
-  const normalized = hex.replace('#', '')
-
-  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) {
-    return `rgba(246, 247, 251, ${alpha})`
-  }
-
-  const red = Number.parseInt(normalized.slice(0, 2), 16)
-  const green = Number.parseInt(normalized.slice(2, 4), 16)
-  const blue = Number.parseInt(normalized.slice(4, 6), 16)
-
-  return `rgba(${red}, ${green}, ${blue}, ${alpha})`
+  const root = document.documentElement
+  root.dataset.appearance = appearance.themeMode
+  root.style.setProperty('--color-text', appearance.textColor)
+  root.style.setProperty('--color-text-muted', appearance.mutedTextColor)
+  root.style.setProperty('--color-accent', appearance.accentColor)
 }

@@ -2,8 +2,7 @@ import "server-only";
 
 import type {
   AuthAttempt,
-  AuthFlow,
-  MusicProvider,
+  PlatformAuthInput,
   PlatformAuthResult,
   PlatformAuthState,
 } from "@/shared/contracts";
@@ -33,6 +32,7 @@ import {
 import {
   beginAttempt,
   checkCurrent,
+  clearCurrentAttempt,
   findAttempt,
   issueBrowserCookie,
   publicAttempt,
@@ -43,12 +43,9 @@ import {
 } from "./prelogin";
 
 type AuthPlatform = {
-  startAuth(input: {
-    provider: MusicProvider;
-    flow: AuthFlow;
-    phone?: string;
-  }): Promise<PlatformAuthResult>;
+  startAuth(input: PlatformAuthInput): Promise<PlatformAuthResult>;
   pollAuth(state: PlatformAuthState): Promise<PlatformAuthResult>;
+  cancelAuth?(state: PlatformAuthState): Promise<void>;
   submitChallenge(
     state: PlatformAuthState,
     result: unknown,
@@ -77,10 +74,14 @@ async function platformCall(
   request: Request,
   operation: string,
   run: () => Promise<PlatformAuthResult>,
+  attemptSignal?: AbortSignal,
 ): Promise<PlatformAuthResult> {
   const requestId = requestIdFor(request);
   try {
-    return await withPlatformRequest(requestId, request.signal, run);
+    const signal = attemptSignal
+      ? AbortSignal.any([request.signal, attemptSignal])
+      : request.signal;
+    return await withPlatformRequest(requestId, signal, run, operation === "qq-qr-poll" ? 28_000 : undefined);
   } catch (error) {
     reportPlatformFailure(operation, error, requestId);
     if (
@@ -126,6 +127,8 @@ function savePlatformResult(
     !Number.isFinite(expires) ||
     (record.state && record.state.attempt.id !== attempt.id) ||
     context.flow !== record.flow ||
+    ((attempt.status === "pending" || attempt.status === "scanned") &&
+      context.channel !== record.channel) ||
     (attempt.status === "confirmed" && !confirmed)
   )
     throw upstreamError(record.provider + "-" + record.flow + "-result");
@@ -136,8 +139,10 @@ function savePlatformResult(
     expiresAt: new Date(record.expires).toISOString(),
   };
   if (expired) state.status = "expired";
+  if (expired && attempt.status !== "expired") record.cancelUpstream?.();
   record.confirmation = state.status === "confirmed" ? confirmed : undefined;
   const terminal = ["confirmed", "failed", "expired"].includes(state.status);
+  if (terminal) record.cancelUpstream = undefined;
   record.state = {
     provider: record.provider,
     attempt: state,
@@ -246,7 +251,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
   return {
     start(request: Request): Promise<Response> {
       return accountResponse(request, async () => {
-        const { provider, flow, phone, targetAccountId } =
+        const { provider, flow, channel, phone, targetAccountId } =
           await jsonObject(request);
         if (
           targetAccountId !== undefined &&
@@ -255,10 +260,14 @@ export function createAuthHandlers(platform: AuthPlatform) {
         ) {
           throw invalidRequest();
         }
+        const qqChannel =
+          channel === "qq" || channel === "wechat" ? channel : undefined;
         if (
-          (provider !== "netease" && provider !== "kugou") ||
+          (provider !== "netease" && provider !== "kugou" && provider !== "qq") ||
           (flow !== "qr" && flow !== "sms") ||
-          (flow === "qr" && provider !== "netease")
+          (provider === "qq"
+            ? flow !== "qr" || qqChannel === undefined
+            : channel !== undefined || (flow === "qr" && provider === "kugou"))
         ) {
           throw new AccountHttpError(
             400,
@@ -291,7 +300,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
           id,
           browser,
           attempt: record,
-        } = beginAttempt(request, provider, flow);
+        } = beginAttempt(request, provider, flow, qqChannel);
         try {
           await browser.queue;
           checkCurrent(browser, record, request);
@@ -325,9 +334,28 @@ export function createAuthHandlers(platform: AuthPlatform) {
               platform.startAuth({
                 provider,
                 flow,
+                ...(qqChannel ? { channel: qqChannel } : {}),
                 ...(flow === "sms" ? { phone: mobile } : {}),
               }),
+            record.controller?.signal,
           );
+          const { cancelAuth } = platform;
+          if (provider === "qq" && cancelAuth && result.context.qqAttemptId) {
+            const state: PlatformAuthState = {
+              provider,
+              attempt: result.attempt,
+              context: result.context,
+            };
+            const requestId = requestIdFor(request);
+            record.cancelUpstream = () => {
+              record.cancelUpstream = undefined;
+              void withPlatformRequest(requestId, AbortSignal.timeout(5000), () =>
+                cancelAuth(state),
+              ).catch((error: unknown) =>
+                reportPlatformFailure("qq-qr-cancel", error, requestId),
+              );
+            };
+          }
           checkCurrent(browser, record, request);
           const attempt = savePlatformResult(record, result);
           const response = await finishAttempt(
@@ -341,7 +369,8 @@ export function createAuthHandlers(platform: AuthPlatform) {
           issueBrowserCookie(request, response, id);
           return response;
         } catch (error) {
-          if (browser.current === record) browser.current = undefined;
+          if (browser.current === record) clearCurrentAttempt(browser);
+          else record.cancelUpstream?.();
           throw error;
         }
       });
@@ -372,6 +401,8 @@ export function createAuthHandlers(platform: AuthPlatform) {
           checkCurrent(browser, record, request);
           if (record.expires <= Date.now()) {
             record.confirmation = undefined;
+            record.cancelUpstream?.();
+            record.cancelUpstream = undefined;
             record.state = {
               ...state,
               context: { flow: record.flow },
@@ -392,6 +423,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
               request,
               `${record.provider}-qr-poll`,
               () => platform.pollAuth(state),
+              record.controller?.signal,
             );
           } else if (operation === "challenge") {
             if (attempt.status !== "challenge_required") throw wrongState();
@@ -433,7 +465,7 @@ export function createAuthHandlers(platform: AuthPlatform) {
         const { browser, attempt } = findAttempt(request, id);
         if (readCookie(request, SESSION_COOKIE) !== attempt.token)
           throw accountChanged();
-        browser.current = undefined;
+        clearCurrentAttempt(browser);
         return new Response(null, { status: 204 });
       });
     },

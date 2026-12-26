@@ -10,6 +10,7 @@ import type { AccountContext, Playlist } from '@/shared/contracts'
 import { usePlayerPreferences } from './player-settings-panel/usePlayerPreferences'
 import { cn } from '@/shared/lib/utils'
 import { BackgroundLayer } from '@/shared/ui/BackgroundLayer'
+import { defaultPlayerColors } from '@/shared/lib/settingsState'
 import { Button } from '@/shared/ui/button'
 import { AddToPlaylistPanel } from './add-to-playlist-panel/AddToPlaylistPanel'
 import { PlayerGeneratedBackground } from './background/PlayerGeneratedBackground'
@@ -242,7 +243,9 @@ export function FullScreenPlayerPage({ intercepted = false }: { intercepted?: bo
               displayedLyrics={fullscreenLyrics.displayedLyrics}
               isUserScrollingLyrics={fullscreenLyrics.isUserScrollingLyrics}
               lyricActiveColor={playerSettings.lyricActiveColor}
-              lyricColor={playerSettings.lyricColor}
+              lyricColor={playerSettings.backgroundMode === 'custom' && playerSettings.lyricColor === defaultPlayerColors.lyricColor
+                ? 'var(--player-lyric-muted)' : playerSettings.lyricColor}
+              customBackground={playerSettings.backgroundMode === 'custom'}
               lyricFontFamily={playerSettings.lyricFontFamily}
               lyricFontSize={playerSettings.lyricFontSize}
               lyricGuideCenterY={fullscreenLyrics.lyricGuideCenterY}

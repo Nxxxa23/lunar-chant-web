@@ -11,6 +11,7 @@ import { Button } from '@/shared/ui/button'
 import { useListeningHistory } from '@/features/music/useListeningHistory'
 import type { AccountContext, DiscoveryProvider, HistorySummary, Track } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
+import { discoveryPlatforms } from '@/shared/lib/musicProvider'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { matchTrackKeyword } from '@/shared/lib/trackUtils'
 import { ListeningHeatmap, ProfileIdentityCard, ProfileMetric, ProfileTrackList } from './ProfileComponents'
@@ -33,7 +34,7 @@ function SiteProfile({ account, initial }: { account: AccountContext; initial: D
     void saveUiStatePatch(account, (current) => ({ ...current, rankingProvider: next })).catch(() => {})
   }
   return (
-    <section className="mx-auto flex w-full max-w-7xl flex-col gap-6 pb-40 pt-10">
+    <section className="mx-auto flex w-full max-w-7xl flex-col gap-6 pb-40 pt-4 sm:pt-10">
       <h2 className="text-4xl font-semibold tracking-[-0.04em]">个人主页</h2>
       <ProfileOverview account={account} summary={history.data?.summary} />
       <MusicAccountsSection />
@@ -95,7 +96,7 @@ function ProfileListening({ provider, change, history }: {
     <div className="grid min-w-0 gap-6 xl:grid-cols-2">
       <ProfileTrackList
         title="听歌次数排行"
-        controls={<PlatformSelector value={provider} label="排行平台" change={change} />}
+        controls={<PlatformSelector value={provider} label="排行平台" change={change} providers={discoveryPlatforms} />}
         currentTrackId={currentTrackId}
         emptyText="还没有形成播放排行，先去听几首歌吧。"
         query={rankQuery}

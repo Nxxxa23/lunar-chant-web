@@ -6,9 +6,11 @@ import { getAccountContext, useAccountState } from '@/features/auth/useAccountSt
 import { CollectionStatus } from '@/features/favorites/CollectionStatus'
 import { SiteTrackList, TrackFilter } from '@/features/favorites/SiteTrackList'
 import type { UiStateData } from '@/shared/contracts'
+import { discoveryPlatforms } from '@/shared/lib/musicProvider'
 import { PlatformSegments } from '@/shared/ui/PlatformSelector'
 
 type Filter = NonNullable<UiStateData['favoriteFilter']>
+const providers = ['all', ...discoveryPlatforms] as const
 
 export function LocalMusicPage() {
   const { session, playerData } = useAccountState()
@@ -27,10 +29,8 @@ function LikedTracks({ initial }: { initial?: Filter }) {
     const account = getAccountContext()
     if (account) void saveUiStatePatch(account, (state) => ({ ...state, favoriteFilter: next })).catch(() => {})
   }
-  const providers: Filter['provider'][] = ['all', 'netease', 'kugou']
-  if (filter.provider === 'qq' || favoriteTracks.some(({ provider }) => provider === 'qq')) providers.push('qq')
   return (
-    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col pb-40 pt-10">
+    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col pb-40 pt-4 sm:pt-10">
       <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Favorites</p>
       <h2 className="mt-3 text-4xl font-semibold tracking-[-0.04em]">喜欢</h2>
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">

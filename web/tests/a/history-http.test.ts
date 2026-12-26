@@ -350,7 +350,11 @@ test("unbound history reads and existing progress updates do not copy a claimed 
     ),
     200,
   );
-  for (const value of ["qq", "", "kugou&provider=netease"]) {
+  await expectPrivate(
+    await getSummary(request("/history/summary?tz=UTC&provider=qq")),
+    200,
+  );
+  for (const value of ["unknown", "", "kugou&provider=netease"]) {
     await expectPrivate(
       await getSummary(request("/history/summary?tz=UTC&provider=" + value)),
       400,
@@ -359,5 +363,6 @@ test("unbound history reads and existing progress updates do not copy a claimed 
   assert.deepEqual(calls, [
     "PUT /internal/v1" + eventPath,
     "GET /internal/v1/history/summary?tz=Asia%2FShanghai&provider=kugou",
+    "GET /internal/v1/history/summary?tz=UTC&provider=qq",
   ]);
 });

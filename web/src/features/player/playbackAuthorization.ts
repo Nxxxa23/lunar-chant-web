@@ -15,6 +15,19 @@ export function canPlay(provider?: MusicProvider) {
 export function playbackUnavailable(provider?: MusicProvider, all = false, bound = !!bindingFor(provider)) {
   const target = getPlaybackScope()
   if (!target) return
+  if (provider === 'qq' && !all) {
+    if (!target.qqAuthorizationAvailable) {
+      notify({ tone: 'warning', message: 'QQ音乐暂未开放授权，当前无法播放' })
+      return
+    }
+    notify({
+      tone: 'warning', message: '播放QQ音乐需要有效授权',
+      action: { label: '查看授权', run: () => {
+        if (getPlaybackScope() === target) target.manageAccounts()
+      } },
+    })
+    return
+  }
   const name = provider ? labels[provider] : '音乐平台'
   notify({
     tone: 'warning',

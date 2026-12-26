@@ -25,6 +25,7 @@ const mediaDomains: Record<MusicProvider, string[]> = {
   kugou: ['kugou.com', 'kgimg.com', 'kugou.net', 'kgimg.net', 'kugoucdn.com'],
   qq: ['qqmusic.qq.com', 'music.tc.qq.com', 'music.qq.com', 'gtimg.cn'],
 }
+const qqAvatarDomains = [...mediaDomains.qq, 'qlogo.cn', 'qpic.cn']
 
 export function mediaTarget(value: string, provider: MusicProvider, base?: URL, kind: 'avatar' | 'audio' = 'audio') {
   let url: URL
@@ -33,8 +34,9 @@ export function mediaTarget(value: string, provider: MusicProvider, base?: URL, 
   } catch {
     throw new PlatformError(502, 'INVALID_MEDIA_SOURCE', '平台音源地址无效')
   }
+  const domains = kind === 'avatar' && provider === 'qq' ? qqAvatarDomains : mediaDomains[provider]
   if (!['http:', 'https:'].includes(url.protocol) || url.port || url.username || url.password ||
-      !mediaDomains[provider].some((domain) => url.hostname === domain || url.hostname.endsWith('.' + domain))) {
+      !domains.some((domain) => url.hostname === domain || url.hostname.endsWith('.' + domain))) {
     throw new PlatformError(502, 'INVALID_MEDIA_SOURCE', '平台音源地址无效')
   }
   // 酷狗部分音频节点只支持 HTTP，保留原协议，但不允许 HTTPS 重定向降级。
@@ -95,7 +97,10 @@ export function createMediaTicket(account: TicketAccount, trackId: string, provi
   const body = Buffer.concat([cipher.update(JSON.stringify(ticket), 'utf8'), cipher.final()])
   const id = Buffer.concat([nonce, cipher.getAuthTag(), body]).toString('base64url')
   if (id.length > MAX_TICKET_LENGTH) throw new PlatformError(502, 'INVALID_MEDIA_SOURCE', '平台音源地址无效')
-  return { mediaUrl: '/api/v1/media/audio/' + id, expiresAt: new Date(expiresAt).toISOString(), durationMs: source.durationMs, ...(source.quality ? { quality: source.quality } : {}) }
+  return {
+    mediaUrl: '/api/v1/media/audio/' + id, expiresAt: new Date(expiresAt).toISOString(), durationMs: source.durationMs,
+    ...(source.quality ? { quality: source.quality } : {}), ...(source.preview ? { preview: true } : {}),
+  }
 }
 
 export function getMediaTicket(id: string, account: TicketAccount) {

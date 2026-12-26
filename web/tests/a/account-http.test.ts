@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import type {
   AccountSummary,
   AuthAttempt,
+  PlatformAuthInput,
   PlatformAuthResult,
   PlatformAuthState,
   SessionView,
@@ -38,6 +39,8 @@ const {
 
 const { authenticate }: typeof import("@/server/account/site-auth") =
   testRequire("../../src/server/account/site-auth");
+const { GET: searchMusic }: typeof import("@/app/api/v1/music/search/route") =
+  testRequire("../../src/app/api/v1/music/search/route");
 const { verifyAuth }: typeof import("@/server/platform/auth") = testRequire(
   "../../src/server/platform/auth",
 );
@@ -151,12 +154,15 @@ type Call = { path: string; method: string; headers: Headers; body: unknown };
 function fakeBackend(
   t: TestContext,
   beforeConfirm?: (call: Call) => Promise<void>,
+  externalFetch?: typeof fetch,
 ) {
   const calls: Call[] = [];
   const sessions = new Map<string, SessionView>();
   const receipts = new Map<string, { token: string; session: SessionView }>();
   t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
     const url = new URL(input);
+    if (url.origin !== BACKEND && externalFetch)
+      return externalFetch(url, init);
     assert.equal(url.origin, BACKEND);
     const path = url.pathname;
     assert.ok(path.startsWith("/internal/v1/"));
@@ -345,11 +351,12 @@ test("registration issues a session only after Java accepts and errors leave the
   const signedUp = await run("moonlistener");
   assert.equal(signedUp.status, 201);
   const site = cookie(signedUp, "lunarchant_session");
-  assert.deepEqual(await signedUp.json(), signedIn);
+  const publicSession = { ...signedIn, qqAuthorizationAvailable: true };
+  assert.deepEqual(await signedUp.json(), publicSession);
   const current = await getSession(
     request("/session", "GET", { cookies: site }),
   );
-  assert.deepEqual(await current.json(), signedIn);
+  assert.deepEqual(await current.json(), publicSession);
   await expectError(
     await authenticate(
       request("/auth/login", "POST", {
@@ -755,6 +762,7 @@ test("unlink rejects foreign origins and stale revisions, and keeps the other pl
   const removed = await unlink("1", "0");
   assert.deepEqual(await removed.json(), {
     ...signedIn,
+    qqAuthorizationAvailable: true,
     bindingRevision: 1,
     accounts: [otherAccount],
   });
@@ -925,4 +933,130 @@ test("a response is discarded if its own binding changes during the request", as
     }),
     { code: "ACCOUNT_CHANGED" },
   );
+});
+
+test("QQ public search needs only a signed-in site account", async (t) => {
+  const queries: string[] = [];
+  const { sessions, calls } = fakeBackend(t, undefined, async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, "https://c.y.qq.com");
+    assert.equal(url.pathname, "/soso/fcgi-bin/client_search_cp");
+    assert.equal(new Headers(init?.headers).get("Cookie"), null);
+    queries.push(url.searchParams.get("w") ?? "");
+    return Response.json({
+      code: 0,
+      data: { song: { list: [], totalnum: 0 } },
+    });
+  });
+  const token = "public-qq-search";
+  const cookies = await signedBrowser(sessions, token, signedIn);
+  const searchPath = "/music/search?provider=qq&q=";
+  const options = { cookies, accountId: user.id, revision: "1" };
+  calls.length = 0;
+
+  const unbound = await searchMusic(
+    request(searchPath + "晴天", "GET", options),
+  );
+  assert.equal(unbound.status, 200);
+  assert.deepEqual(await unbound.json(), { items: [], nextCursor: null });
+
+  sessions.set(token, {
+    ...signedIn,
+    bindingRevision: 1,
+    accounts: [
+      { ...account, provider: "qq", authorizationStatus: "REAUTH_REQUIRED" },
+    ],
+  });
+  const expired = await searchMusic(
+    request(searchPath + "夜曲", "GET", options),
+  );
+  assert.equal(expired.status, 200);
+  assert.deepEqual(await expired.json(), { items: [], nextCursor: null });
+
+  await expectError(
+    await searchMusic(request(searchPath + "晴天")),
+    401,
+    "SESSION_EXPIRED",
+  );
+  assert.deepEqual(queries, ["晴天", "夜曲"]);
+  assert.deepEqual(
+    calls.map(({ path }) => path),
+    ["/internal/v1/session", "/internal/v1/session"],
+  );
+});
+
+test("QQ binding starts only with an explicit QR channel", async (t) => {
+  const { sessions, calls } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "qq-channels");
+  const starts: PlatformAuthInput[] = [];
+  const cancellations: string[] = [];
+  const polling = deferred();
+  const reply = deferred();
+  let oldPoll: Promise<Response> | undefined;
+  const platform = fixture();
+  const api = createAuthHandlers({
+    ...platform,
+    async startAuth(input: PlatformAuthInput) {
+      starts.push(input);
+      const result = await platform.startAuth(input);
+      return {
+        ...result,
+        context: {
+          ...result.context,
+          channel: input.channel,
+          qqAttemptId: "private-gateway-attempt-" + input.channel,
+        },
+      };
+    },
+    async pollAuth(state) {
+      polling.release();
+      await reply.promise;
+      return confirmed(state);
+    },
+    async cancelAuth(state) {
+      cancellations.push(state.context.qqAttemptId ?? "");
+    },
+  });
+
+  for (const json of [
+    { provider: "qq", flow: "sms", channel: "qq" },
+    { provider: "qq", flow: "qr" },
+    { provider: "qq", flow: "qr", channel: "unknown" },
+    { provider: "netease", flow: "qr", channel: "wechat" },
+  ]) {
+    const response = await api.start(
+      request(ATTEMPT, "POST", { cookies, json }),
+    );
+    assert.equal(response.status, 400);
+  }
+  assert.deepEqual(starts, []);
+
+  for (const channel of ["qq", "wechat"] as const) {
+    const json = { provider: "qq", flow: "qr", channel };
+    const response = await api.start(
+      request(ATTEMPT, "POST", { cookies, json }),
+    );
+    assert.equal(response.status, 201);
+    const body = await response.json();
+    assert.equal(body.status, "pending");
+    assert.equal(body.qqAttemptId, undefined);
+    assert.equal(body.qrKey, undefined);
+    if (channel === "qq") {
+      oldPoll = api.action(
+        request(ATTEMPT + "/" + body.id + "/poll", "POST", { cookies }),
+        body.id,
+        "poll",
+      );
+      await polling.promise;
+    }
+  }
+  reply.release();
+  assert.ok(oldPoll);
+  await expectError(await oldPoll, 409, "INVALID_AUTH_STATE");
+  assert.deepEqual(cancellations, ["private-gateway-attempt-qq"]);
+  assert.ok(!calls.some(({ path }) => path.endsWith("/confirm")));
+  assert.deepEqual(starts, [
+    { provider: "qq", flow: "qr", channel: "qq" },
+    { provider: "qq", flow: "qr", channel: "wechat" },
+  ]);
 });

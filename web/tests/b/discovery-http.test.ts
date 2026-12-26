@@ -127,7 +127,7 @@ test("search rejects malformed, duplicate and ambiguous query parameters", async
   );
   for (const path of [
     "/music/search?q=晴天",
-    "/music/search?provider=qq&q=晴天",
+    "/music/search?provider=unknown&q=晴天",
     "/music/search?provider=netease&q= ",
     "/music/search?provider=netease&q=" + "a".repeat(101),
     ...[

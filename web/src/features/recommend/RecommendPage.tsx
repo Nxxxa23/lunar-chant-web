@@ -9,7 +9,7 @@ import { useAccountState } from '@/features/auth/useAccountState'
 import { saveUiStatePatch } from '@/features/auth/accountPreferenceActions'
 import { usePlayerActions } from '@/features/player/usePlayerActions'
 import { usePlayerStore } from '@/features/player/playerStore'
-import { getMusicProviderLabel, getRecommendSectionTitle } from '@/shared/lib/musicProvider'
+import { discoveryPlatforms, getMusicProviderLabel, getRecommendSectionTitle } from '@/shared/lib/musicProvider'
 import type { AccountContext, AccountSummary, DiscoveryProvider, Track } from '@/shared/contracts'
 import type { RecommendActiveIndexes, RecommendSectionKey } from '@/shared/types'
 import { Button } from '@/shared/ui/button'
@@ -27,25 +27,34 @@ export function RecommendPage() {
 
 function Recommendations({ account, initial }: { account: AccountContext; initial: DiscoveryProvider }) {
   const { session, playerData } = useAccountState()
-  const [{ provider, switched }, setSelection] = useState({ provider: initial, switched: false })
+  const [{ provider, direction }, setSelection] = useState<{
+    provider: DiscoveryProvider
+    direction?: 'forward' | 'backward'
+  }>({ provider: initial })
   const binding = session.accounts.find((entry) => entry.provider === provider)
   function change(next: DiscoveryProvider) {
     if (next === provider) return
-    setSelection({ provider: next, switched: true })
+    const direction = discoveryPlatforms.indexOf(next) > discoveryPlatforms.indexOf(provider) ? 'forward' : 'backward'
+    setSelection({ provider: next, direction })
     void saveUiStatePatch(account, (current) => ({ ...current, recommendProvider: next })).catch(() => {})
   }
   return (
-    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-start pb-40 pt-10">
+    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-start pb-40 pt-4 sm:pt-10">
       <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Recommendations</p>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-4xl font-semibold tracking-[-0.04em]">{getMusicProviderLabel(provider)}推荐</h2>
-        <PlatformSelector label="推荐平台" value={provider} change={change} />
+        <PlatformSelector label="推荐平台" value={provider} change={change} providers={discoveryPlatforms} />
       </div>
-      <div key={provider} data-recommend-slide={switched ? provider : undefined} className="flex flex-col">
+      <div key={provider} data-recommend-slide={direction} className="flex flex-col">
         {binding?.authorizationStatus === 'AUTHORIZED' ? (
           <AccountRecommendations key={binding.id + ':' + binding.credentialVersion}
             account={account} currentSession={binding} provider={provider}
             initial={playerData?.uiState.data?.recommendIndexesByProvider?.[provider] ?? defaultRecommendActiveIndexes} />
+        ) : provider === 'qq' ? (
+          <div className="flex min-h-72 flex-col items-center justify-center gap-4">
+            <p className="text-sm text-app-muted">{session.qqAuthorizationAvailable ? '查看QQ音乐推荐需要有效授权。' : 'QQ音乐推荐暂未开放授权。'}</p>
+            {session.qqAuthorizationAvailable && <Button asChild variant="subtle" className="rounded-app-pill"><Link href={MUSIC_ACCOUNTS_PATH}>查看授权</Link></Button>}
+          </div>
         ) : (
           <div className="flex min-h-72 flex-col items-center justify-center gap-4">
             <p className="text-sm text-app-muted">{binding ? '重新授权' : '绑定'}{getMusicProviderLabel(provider)}音乐后即可查看推荐。</p>

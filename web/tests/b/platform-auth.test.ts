@@ -1,21 +1,32 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
+import Module, { createRequire } from "node:module";
 import { test } from "node:test";
-import {
-  pollAuth,
-  startAuth,
-  submitChallenge,
-  verifyAuth,
-} from "../../src/server/platform/auth";
 import {
   PlatformError,
   withPlatformRequest,
 } from "../../src/server/platform/request";
 
-const netease = createRequire(import.meta.url)(
-  "@neteasecloudmusicapienhanced/api",
+const routeRequire = createRequire(import.meta.url);
+const serverMarker = routeRequire.resolve("server-only");
+routeRequire.cache[serverMarker] ??= Object.assign(new Module(serverMarker), {
+  loaded: true,
+});
+const {
+  cancelAuth,
+  pollAuth,
+  startAuth,
+  submitChallenge,
+  verifyAuth,
+}: typeof import("../../src/server/platform/auth") = routeRequire(
+  "../../src/server/platform/auth",
+);
+const netease = routeRequire("@neteasecloudmusicapienhanced/api");
+const {
+  getQqMembership,
+}: typeof import("../../src/server/platform/qqMembership") = routeRequire(
+  "../../src/server/platform/qqMembership",
 );
 
 const expired = {
@@ -23,6 +34,112 @@ const expired = {
   status: "sms_sent",
   expiresAt: "2000-01-01T00:00:00.000Z",
 } as const;
+
+test("QQ QR channels use only the configured gateway and keep its state server-side", async (t) => {
+  const keys = ["QQ_MUSIC_GATEWAY_URL", "QQ_MUSIC_GATEWAY_TOKEN"] as const;
+  const saved = keys.map((key) => process.env[key]);
+  process.env.QQ_MUSIC_GATEWAY_URL = "https://gateway.example.test/qq";
+  process.env.QQ_MUSIC_GATEWAY_TOKEN = "gateway-fixture";
+  t.after(() =>
+    keys.forEach((key, index) => {
+      const value = saved[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }),
+  );
+  const requests: { path: string; channel: string; attemptId?: string }[] = [];
+  let providerUserId = "verified-music-id";
+  t.mock.method(globalThis, "fetch", async (input: URL, init: RequestInit) => {
+    assert.equal(input.origin, "https://gateway.example.test");
+    assert.equal(init.redirect, "error");
+    assert.equal(
+      new Headers(init.headers).get("Authorization"),
+      "Bearer gateway-fixture",
+    );
+    const body = JSON.parse(String(init.body));
+    requests.push({ path: input.pathname, ...body });
+    if (input.pathname.endsWith("/poll")) {
+      return Response.json({
+        status: "confirmed",
+        confirmed: {
+          providerUserId,
+          nickname: "测试",
+          avatarUrl: null,
+          vip: false,
+          credential: "private-fixture",
+        },
+      });
+    }
+    if (input.pathname.endsWith("/cancel"))
+      return new Response(null, { status: 204 });
+    if (input.pathname.endsWith("/membership"))
+      return Response.json({
+        tier: "qq-super",
+        qualities: ["qq-master", "qq-master", "hires", "128"],
+      });
+    return Response.json({
+      attemptId: "gateway-private-" + body.channel,
+      qrUrl: "data:image/png;base64,cXI=",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      pollAfterMs: 1500,
+    });
+  });
+  const qq = await startAuth({ provider: "qq", flow: "qr", channel: "qq" });
+  const wx = await startAuth({ provider: "qq", flow: "qr", channel: "wechat" });
+  assert.notEqual(qq.attempt.id, qq.context.qqAttemptId);
+  assert.notEqual(qq.attempt.id, wx.attempt.id);
+  assert.equal(qq.attempt.pollAfterMs, 1500);
+  assert.equal(qq.context.channel, "qq");
+  assert.equal(wx.context.channel, "wechat");
+  const confirmed = await pollAuth({ provider: "qq", ...wx });
+  assert.equal(confirmed.attempt.status, "confirmed");
+  assert.equal(confirmed.confirmed?.providerUserId, providerUserId);
+  assert.equal(
+    confirmed.confirmed?.credential,
+    "qq-gateway:v1:private-fixture",
+  );
+  assert.equal(confirmed.context.qqAttemptId, undefined);
+  providerUserId = "0";
+  await assert.rejects(pollAuth({ provider: "qq", ...wx }), {
+    code: "PLATFORM_INVALID_RESPONSE",
+  });
+  await cancelAuth({ provider: "qq", ...qq });
+  assert.deepEqual(
+    await getQqMembership("legacy=credential", "verified-music-id"),
+    { tier: "unknown" },
+  );
+  assert.deepEqual(
+    await getQqMembership("qq-gateway:v1:private-fixture", "verified-music-id"),
+    {
+      tier: "qq-super",
+      qualities: ["qq-master", "128"],
+    },
+  );
+  assert.deepEqual(requests, [
+    { path: "/qq/auth/attempts", channel: "qq" },
+    { path: "/qq/auth/attempts", channel: "wechat" },
+    {
+      path: "/qq/auth/attempts/poll",
+      channel: "wechat",
+      attemptId: "gateway-private-wechat",
+    },
+    {
+      path: "/qq/auth/attempts/poll",
+      channel: "wechat",
+      attemptId: "gateway-private-wechat",
+    },
+    {
+      path: "/qq/auth/attempts/cancel",
+      channel: "qq",
+      attemptId: "gateway-private-qq",
+    },
+    {
+      path: "/qq/membership",
+      credential: "private-fixture",
+      providerUserId: "verified-music-id",
+    },
+  ]);
+});
 
 test(
   "cancelling a QR operation aborts the SDK's underlying HTTP request",

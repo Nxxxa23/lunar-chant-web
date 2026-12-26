@@ -12,7 +12,13 @@ import {
   readRemoteLists,
 } from "@/features/favorites/remotePlaylistApi";
 import { normalizeUiState } from "@/shared/lib/uiState";
-import type { PlaylistImport, SessionView } from "@/shared/contracts";
+import { apiErrorMessage } from "@/shared/lib/error";
+import {
+  fromProviderTrack,
+  toViewTrack,
+  trackId,
+} from "@/shared/lib/trackContract";
+import type { PlaylistImport, SessionView, Track } from "@/shared/contracts";
 import sample from "./http.json";
 
 const account = { accountId: "1", revision: 4 };
@@ -92,21 +98,68 @@ test("a stale playlist selection cannot follow a binding to another identity", a
 test("device view choices and section positions are independent", () => {
   const ui = normalizeUiState({
     recommendProvider: "netease",
-    searchProvider: "kugou",
-    rankingProvider: "netease",
+    searchProvider: "qq",
+    rankingProvider: "qq",
     recommendIndexesByProvider: {
       netease: { vip: 3 },
       kugou: { vip: 7, trend: -5 },
+      qq: { private: 4 },
       other: { vip: 9 },
     },
   });
-  assert.equal(ui.searchProvider, "kugou");
+  assert.equal(ui.searchProvider, "qq");
   assert.equal(ui.recommendProvider, "netease");
-  assert.equal(ui.rankingProvider, "netease");
+  assert.equal(ui.rankingProvider, "qq");
   assert.deepEqual(ui.recommendIndexesByProvider, {
     netease: { vip: 3, private: 0, treasure: 0, trend: 0 },
     kugou: { vip: 7, private: 0, treasure: 0, trend: 0 },
+    qq: { vip: 0, private: 4, treasure: 0, trend: 0 },
   });
+});
+
+test("QQ song identity survives conversion independently of the media and numeric IDs", () => {
+  const view = {
+    ...toViewTrack(sample.track as Track),
+    source: "qq" as const,
+    qqSongMid: "0aAb",
+    qqSongId: "9876",
+    qqMediaMid: "0mMedia",
+    artist: "甲 / 乙",
+    duration: 212.345,
+    playbackRequirement: "vip" as const,
+  };
+  const track = fromProviderTrack("qq", view);
+  assert.ok(track);
+  assert.equal(track.id, trackId("qq", "0aAb"));
+  assert.notEqual(track.id, trackId("qq", "0aab"));
+  assert.equal(track.providerTrackKey, "0aAb");
+  assert.equal(track.durationMs, 212345);
+  assert.deepEqual(track.artists, ["甲", "乙"]);
+  assert.deepEqual(track.providerData, {
+    playbackRequirement: "vip",
+    songId: "9876",
+    mediaMid: "0mMedia",
+  });
+  assert.deepEqual(fromProviderTrack("qq", toViewTrack(track)), track);
+  assert.equal(
+    fromProviderTrack("qq", { ...view, qqSongMid: undefined }),
+    null,
+  );
+});
+
+test("QQ business subcodes remain visible when the primary code is zero", () => {
+  const message = apiErrorMessage({
+    code: "UPSTREAM_UNAVAILABLE",
+    message: "音乐平台未能完成这次请求。",
+    requestId: "qq-request",
+    platform: {
+      operation: "qq-search",
+      provider: "qq",
+      upstreamCode: 0,
+      upstreamSubcode: 4000,
+    },
+  });
+  assert.match(message, /平台码 0，平台子码 4000，请求编号 qq-request/);
 });
 
 test("uses committed import membership without requiring an extra favorites read", async (t) => {

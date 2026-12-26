@@ -12,6 +12,92 @@ const netease = createRequire(import.meta.url)(
   "@neteasecloudmusicapienhanced/api",
 );
 
+test("QQ playlist imports preserve all member occurrences and reject incomplete or changing pages", async (t) => {
+  const provider = "qq" as const;
+  const account = { provider, credential: "uin=o123; qqmusic_key=fixture" };
+  const list = {
+    provider,
+    providerPlaylistId: "7594432774",
+    providerOwnerUserId: "other-owner",
+    globalCollectionId: null,
+    title: "QQ fixture",
+    description: "",
+    coverUrl: null,
+    trackCount: 1002,
+    isFavorite: false,
+  };
+  const rows = Array.from({ length: 1002 }, (_, index) => ({
+    id: index + 1,
+    mid: "Mid" + (index === 1001 ? 0 : index),
+    name: "Track " + index,
+  }));
+  const offsets: number[] = [];
+  let mode: "complete" | "repeat" | "changed" | "missing" | "denied" | "empty" =
+    "complete";
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(String(url), "https://u.y.qq.com/cgi-bin/musicu.fcg");
+    assert.equal(new Headers(init.headers).get("cookie"), account.credential);
+    const { req_0: request } = JSON.parse(String(init.body));
+    assert.equal(request.method, "CgiGetDiss");
+    assert.equal(request.param.disstid, 7594432774);
+    const { song_begin: offset, song_num: limit } = request.param;
+    offsets.push(offset);
+    const total = mode === "empty" ? 0 : rows.length;
+    if (mode === "denied")
+      return Response.json({
+        code: 0,
+        req_0: { code: 0, data: { code: 0, subcode: 4000 } },
+      });
+    const songs =
+      mode === "empty" || (mode === "missing" && offset > 0)
+        ? []
+        : mode === "repeat" && offset > 0
+          ? rows.slice(0, limit)
+          : rows.slice(offset, offset + limit);
+    return Response.json({
+      code: 0,
+      req_0: {
+        code: 0,
+        data: {
+          code: 0,
+          subcode: 0,
+          total_song_num: total,
+          songlist_size: songs.length,
+          songlist: songs,
+          hasmore: Number(offset + songs.length < total),
+          dirinfo: {
+            song_update_time: mode === "changed" && offset > 0 ? 2 : 1,
+          },
+        },
+      },
+    });
+  });
+  const result = await readRemotePlaylist(account, list);
+  assert.deepEqual(offsets, [0, 500, 1000]);
+  assert.equal(result.providerOwnerUserId, "other-owner");
+  assert.deepEqual(
+    result.members.map(({ track }) => track.providerTrackKey),
+    rows.map(({ mid }) => mid),
+  );
+  for (const invalid of ["repeat", "changed", "missing"] as const) {
+    mode = invalid;
+    await assert.rejects(readRemotePlaylist(account, list), {
+      code: "UPSTREAM_UNAVAILABLE",
+    });
+  }
+  mode = "denied";
+  await assert.rejects(
+    readRemotePlaylist(account, list),
+    (error) =>
+      error instanceof PlatformError && error.details?.upstreamSubcode === 4000,
+  );
+  mode = "empty";
+  assert.deepEqual(
+    (await readRemotePlaylist(account, { ...list, trackCount: 0 })).members,
+    [],
+  );
+});
+
 async function readFirst() {
   const [list] = await readRemoteLists(auth, "123");
   return readRemotePlaylist(auth, list);

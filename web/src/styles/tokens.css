@@ -1,7 +1,7 @@
 /* LunarChant design tokens.
    这里是全局视觉系统的唯一入口：颜色、圆角、阴影、模糊和播放器覆盖层都从这里映射到 Tailwind class。 */
 :root {
-  /* 应用底色：页面最底层背景，白天/夜间主题会在 AppLayout 里覆盖。 */
+  /* 应用底色：页面最底层背景，日间主题在下方覆盖。 */
   --color-bg: #070a10;
   /* 柔和底色：默认背景渐变和弱层级区域使用，比底色略亮。 */
   --color-bg-soft: #0d1119;
@@ -29,9 +29,10 @@
   /* 用户强调色：收藏、选中、range 控件和轻量高亮；不是品牌色，默认跟主文字一致。 */
   --color-accent: #f6f7fb;
   /* 用户强调色透明层：hover、选中背景、默认背景的柔光。 */
-  --color-accent-soft: rgba(246, 247, 251, 0.16);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  --background-glow: var(--color-accent-soft);
   /* 用户强调强色：需要更清晰的图标或文字高亮时使用。 */
-  --color-accent-strong: #ffffff;
+  --color-accent-strong: var(--color-accent);
 
   /* 成功文字：登录状态绿点、成功提示文字。 */
   --color-success: #d7f7e8;
@@ -47,6 +48,8 @@
   --color-warning-border: rgba(245, 231, 184, 0.24);
   /* 危险文字：错误、删除、失败状态。 */
   --color-danger: #ffd6d6;
+  --danger-solid: #b42331;
+  --danger-solid-hover: #941d2a;
   /* 危险玻璃底：错误提示、删除 hover 的弱背景。 */
   --color-danger-soft: rgba(255, 214, 214, 0.12);
   /* 危险边框：错误提示卡片的细边。 */
@@ -73,6 +76,11 @@
   --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.28);
   /* 封面/播放器阴影：专辑封面、全屏面板等更重的层级。 */
   --shadow-cover: 0 20px 40px rgba(0, 0, 0, 0.45);
+  --carousel-brightness-1: 0.64;
+  --carousel-brightness-2: 0.52;
+  --carousel-brightness-3: 0.4;
+  --caption-fade: 76px;
+  --caption-shade: linear-gradient(to bottom, transparent, rgba(7, 14, 24, 0.13) 26px, rgba(7, 14, 24, 0.61) var(--caption-fade), rgba(7, 14, 24, 0.81));
 
   /* 玻璃模糊强度：所有 backdrop-blur-app-panel 和播放器玻璃按钮使用。 */
   --blur-panel: 18px;
@@ -132,8 +140,56 @@
   --control-solid-text: #070a10;
 }
 
+/* 浏览页面、全局弹窗和通知共享日间配色。 */
+:root[data-appearance="day"] {
+  --color-bg: #f5f8fc;
+  --color-bg-soft: #fafbfd;
+  --color-sidebar: #eef2f7;
+  --color-player-bar: #f4f7fb;
+  --color-panel: rgba(255, 255, 255, 0.78);
+  --color-panel-strong: #ffffff;
+  --color-border: rgba(30, 51, 79, 0.12);
+  --color-border-strong: rgba(30, 51, 79, 0.28);
+  --color-text-subtle: #606e80;
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 9%, transparent);
+  --color-success: #126044;
+  --color-success-soft: rgba(18, 96, 68, 0.07);
+  --color-success-border: rgba(18, 96, 68, 0.22);
+  --color-warning: #805000;
+  --color-warning-soft: rgba(188, 123, 0, 0.08);
+  --color-warning-border: rgba(150, 96, 0, 0.22);
+  --color-danger: #ab2231;
+  --color-danger-soft: rgba(180, 35, 49, 0.06);
+  --color-danger-border: rgba(180, 35, 49, 0.22);
+  --background-glow: color-mix(in srgb, var(--color-accent) 5%, transparent);
+  --heatmap-empty: #dce2ea;
+  --custom-background-overlay: rgba(255, 255, 255, 0.88);
+  --shadow-shell: 0 20px 60px rgba(28, 40, 64, 0.14);
+  --shadow-panel: 0 5px 18px rgba(28, 48, 76, 0.065);
+  --shadow-cover: 0 8px 22px rgba(28, 48, 76, 0.14);
+  --carousel-brightness-1: 0.94;
+  --carousel-brightness-2: 0.88;
+  --carousel-brightness-3: 0.82;
+  --modal-backdrop: rgba(16, 24, 39, 0.22);
+  --control-solid-bg: #18283e;
+  --control-solid-bg-hover: #2b415e;
+  --control-solid-text: #ffffff;
+}
+
+/* 播放背景和歌词有独立的设置，图片加载失败时也保留深色底。 */
+[data-fullscreen-player] {
+  --color-bg: #070a10;
+  --color-bg-soft: #0d1119;
+  --custom-background-overlay: rgba(7, 10, 16, 0.73);
+  --background-end: #252a34;
+  --player-lyric-muted: rgba(255, 255, 255, 0.68);
+  --color-danger: #ffd6d6;
+}
+
 /* Tailwind v4 映射层：生成 bg-app-bg、text-app-muted、rounded-app-lg 等语义 class。 */
 @theme inline {
+  --color-theme-day: #f5f8fc;
+  --color-theme-night: #171e29;
   --color-app-bg: var(--color-bg);
   --color-app-bg-soft: var(--color-bg-soft);
   --color-app-sidebar: var(--color-sidebar);
@@ -155,6 +211,8 @@
   --color-app-warning-soft: var(--color-warning-soft);
   --color-app-warning-border: var(--color-warning-border);
   --color-app-danger: var(--color-danger);
+  --color-app-danger-solid: var(--danger-solid);
+  --color-app-danger-solid-hover: var(--danger-solid-hover);
   --color-app-danger-soft: var(--color-danger-soft);
   --color-app-danger-border: var(--color-danger-border);
   --color-player-control-bg: var(--player-control-bg);

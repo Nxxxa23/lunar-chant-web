@@ -12,10 +12,13 @@ import {
   interceptSilentAudio,
 } from "../a/account-data-fixtures";
 
-async function useSignedInFixture(page: Page) {
+async function useSignedInFixture(
+  page: Page,
+  provider: Track["provider"] = "netease",
+) {
   const account: SessionView["accounts"][number] = {
     id: "discovery-account",
-    provider: "netease",
+    provider,
     providerUserId: "123",
     nickname: "Discovery",
     avatarUrl: null,
@@ -33,6 +36,7 @@ async function useSignedInFixture(page: Page) {
         },
         bindingRevision: 1,
         accounts: [account],
+        qqAuthorizationAvailable: true,
         revision: 1,
       },
     }),
@@ -51,6 +55,59 @@ async function useSignedInFixture(page: Page) {
     route.fulfill({ json: { tier: "none" } }),
   );
 }
+
+test("QQ recommendations restore the bound platform and leave unavailable personal sections explicit", async ({
+  page,
+}) => {
+  await useSignedInFixture(page, "qq");
+  await page.route("**/api/v1/music/recommendations?provider=qq", (route) => {
+    const track: Track = {
+      id: "qq:UmVjb21tZW5k",
+      provider: "qq",
+      providerTrackKey: "Recommend",
+      title: "QQ榜单歌曲",
+      artists: [],
+      album: null,
+      coverUrl: null,
+      durationMs: 120_000,
+      providerData: {},
+    };
+    return route.fulfill({
+      json: {
+        sections: [
+          {
+            key: "vip",
+            items: [],
+            error: {
+              code: "QQ_PERSONAL_RECOMMENDATION_UNAVAILABLE",
+              message: "QQ音乐个性化推荐暂未开放授权。",
+              requestId: "fixture",
+            },
+          },
+          { key: "private", items: [] },
+          { key: "treasure", items: [] },
+          { key: "trend", items: [track] },
+        ],
+      },
+    });
+  });
+  await page.goto("/");
+  const selector = page.getByRole("group", { name: "推荐平台" });
+  await expect(
+    selector.getByRole("button", { name: "QQ 音乐" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByText("QQ音乐个性化推荐暂未开放授权。", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "飙升榜" })).toBeVisible();
+  await expect(page.getByText("QQ榜单歌曲", { exact: true })).toBeVisible();
+  await selector.getByRole("button", { name: "酷狗" }).click();
+  await expect(page.locator('[data-recommend-slide="backward"]')).toBeVisible();
+  await expect(page.getByText("QQ榜单歌曲", { exact: true })).toHaveCount(0);
+  await selector.getByRole("button", { name: "QQ 音乐" }).click();
+  await expect(page.locator('[data-recommend-slide="forward"]')).toBeVisible();
+  await expect(page.getByText("QQ榜单歌曲", { exact: true })).toBeVisible();
+});
 
 test("recommendation carousels let the homepage scroll vertically", async ({
   page,
@@ -219,6 +276,149 @@ test("the full-screen player reopens from the music page without replacing the a
   ).toBe(true);
   await closePlayer.click();
   await expect(page).toHaveURL(/\/local$/);
+});
+
+test("QQ quality labels follow membership changes and explicit grants", async ({
+  page,
+}) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await useSignedInFixture(page, "qq");
+  let membership: {
+    tier: string;
+    checkPerTrack?: boolean;
+    qualities?: string[];
+  } = { tier: "qq-green", checkPerTrack: true };
+  let cloud: Versioned<SettingsData> = {
+    version: 1,
+    data: { ...defaultCloudSettings, playbackQuality: { qq: "qq-master" } },
+  };
+  await page.route("**/api/v1/me/settings", (route) => {
+    if (route.request().method() === "PUT")
+      cloud = {
+        version: cloud.version + 1,
+        data: route.request().postDataJSON().data,
+      };
+    return route.fulfill({ json: cloud });
+  });
+  await page.route("**/api/v1/music/membership?provider=qq", (route) =>
+    route.fulfill({ json: membership }),
+  );
+  await page.goto("/settings");
+  const group = page.getByRole("group", { name: "QQ音乐", exact: true });
+  const lossless = group.getByRole("radio", {
+    name: /无损.*音乐包、豪华绿钻、超级会员/,
+  });
+  const hires = group.getByRole("radio", {
+    name: /Hi-Res.*豪华绿钻、超级会员/,
+  });
+  const master = group.getByRole("radio", { name: /臻品母带/ });
+  await expect(lossless).toBeEnabled();
+  await expect(hires).toBeChecked();
+  await expect(
+    group.getByRole("radio", { name: /需超级会员/, disabled: true }),
+  ).toHaveCount(6);
+  await expect.poll(() => cloud.data?.playbackQuality?.qq).toBe("qq-hires");
+  let elapsed = 0;
+  async function refresh(next: typeof membership) {
+    membership = next;
+    elapsed += 65000;
+    await page.clock.setFixedTime(now + elapsed);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  }
+  await refresh({ tier: "unknown" });
+  await expect(hires).toBeDisabled();
+  expect(cloud.data?.playbackQuality?.qq).toBe("qq-hires");
+  await refresh({ tier: "qq-music", qualities: ["qq-lossless"] });
+  await expect(lossless).toBeEnabled();
+  await expect(hires).toBeDisabled();
+  await refresh({ tier: "qq-super", qualities: ["qq-master"] });
+  await expect(master).toBeEnabled();
+  await expect(lossless).toBeDisabled();
+  await refresh({ tier: "none", checkPerTrack: false });
+  await expect(master).toBeDisabled();
+  await expect(group.getByRole("radio", { name: "高品质" })).toBeChecked();
+  await expect.poll(() => cloud.data?.playbackQuality?.qq).toBe("320");
+});
+
+test("QQ playback falls back after a decoder error and keeps the saved preference", async ({
+  page,
+}) => {
+  await useSignedInFixture(page, "qq");
+  const track: Track = {
+    id: "qq:UmVjb21tZW5k",
+    provider: "qq",
+    providerTrackKey: "Recommend",
+    title: "音质测试",
+    artists: ["歌手"],
+    album: null,
+    coverUrl: null,
+    durationMs: 40000,
+    providerData: {},
+  };
+  let cloud: Versioned<SettingsData> = {
+    version: 1,
+    data: { ...defaultCloudSettings, playbackQuality: { qq: "320" } },
+  };
+  await page.route("**/api/v1/me/settings", (route) => {
+    if (route.request().method() === "PUT")
+      cloud = {
+        version: cloud.version + 1,
+        data: route.request().postDataJSON().data,
+      };
+    return route.fulfill({ json: cloud });
+  });
+  await page.route("**/api/v1/music/membership?provider=qq", (route) =>
+    route.fulfill({ json: { tier: "qq-super", checkPerTrack: true } }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: { sections: [{ key: "treasure", items: [track] }] },
+    }),
+  );
+  await page.route("**/api/v1/history/events/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
+    route.fulfill({ json: { lines: [] } }),
+  );
+  const requests: string[] = [];
+  await page.route("**/api/v1/music/tracks/**/source", (route) => {
+    const { quality } = route.request().postDataJSON();
+    requests.push(quality);
+    return route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/" + quality,
+        expiresAt: new Date(Date.now() + 120000).toISOString(),
+        durationMs: 40000,
+        quality,
+      },
+    });
+  });
+  await interceptSilentAudio(page);
+  await page.route("**/api/v1/media/audio/qq-master", (route) =>
+    route.fulfill({ contentType: "audio/flac", body: "invalid sample" }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
+  const audio = page.locator("audio");
+  const position = () =>
+    audio.evaluate((node) => (node as HTMLAudioElement).currentTime);
+  await expect.poll(position).toBeGreaterThan(0);
+  await audio.evaluate((node) => {
+    (node as HTMLAudioElement).currentTime = 12;
+  });
+  await page.getByRole("link", { name: "打开设置" }).click();
+  const group = page.getByRole("group", { name: "QQ音乐", exact: true });
+  await group.getByRole("radio", { name: "臻品母带" }).check();
+  await expect
+    .poll(() => requests)
+    .toEqual(["320", "qq-master", "qq-lossless"]);
+  await expect(audio).toHaveAttribute("src", /qq-lossless$/);
+  await expect.poll(position).toBeGreaterThan(11);
+  await expect.poll(() => cloud.data?.playbackQuality?.qq).toBe("qq-master");
+  await page.getByRole("link", { name: "打开全屏播放器" }).click();
+  await expect(page.getByText(/QQ 音乐.*无损/)).toBeVisible();
 });
 
 test("quality changes resume the same track and a membership downgrade replaces the saved preference", async ({
@@ -509,10 +709,22 @@ test("signed-in account can search and close and reopen the result panel", async
     const banner = page.getByRole("banner");
     const search = banner.getByRole("searchbox", { name: "搜索音乐" });
     const playResult = banner.getByRole("button", { name: "播放歌曲" }).first();
-    const response = page.waitForResponse((result) =>
-      result.url().includes("/api/v1/music/search?"),
-    );
-    await search.fill(process.env.PLAYWRIGHT_SEARCH_QUERY ?? "音乐");
+    const provider =
+      process.env.PLAYWRIGHT_SEARCH_PROVIDER === "qq" ? "qq" : "netease";
+    const keyword = process.env.PLAYWRIGHT_SEARCH_QUERY ?? "音乐";
+    if (provider === "qq") {
+      await banner.getByRole("combobox", { name: "搜索平台" }).click();
+      await banner.getByRole("option", { name: "QQ 音乐" }).click();
+    }
+    const response = page.waitForResponse((result) => {
+      const url = new URL(result.url());
+      return (
+        url.pathname === "/api/v1/music/search" &&
+        url.searchParams.get("provider") === provider &&
+        url.searchParams.get("q") === keyword
+      );
+    });
+    await search.fill(keyword);
     expect((await response).ok()).toBe(true);
     await expect(playResult).toBeVisible();
     await page.getByRole("heading", { name: "LunarChant" }).click();

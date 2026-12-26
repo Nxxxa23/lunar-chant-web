@@ -18,7 +18,9 @@ export function apiErrorMessage(body: ApiErrorBody, operation?: string, retryAft
   if (!unspecific || !body.requestId) return context + message
 
   const code = body.platform?.upstreamCode
-  return context + message + '（' + (code === undefined ? '' : '平台码 ' + code + '，') + '请求编号 ' + body.requestId + '）'
+  const subcode = body.platform?.upstreamSubcode
+  const platformCodes = [code === undefined ? '' : '平台码 ' + code, subcode === undefined ? '' : '平台子码 ' + subcode].filter(Boolean)
+  return context + message + '（' + [...platformCodes, '请求编号 ' + body.requestId].join('，') + '）'
 }
 
 export function getErrorMessage(error: unknown, fallback: string, operation?: string) {

@@ -6,7 +6,7 @@ import { requestJson } from '@/shared/api/browser'
 import { getErrorMessage } from '@/shared/lib/error'
 import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import type { AccountContext, AccountSummary } from '@/shared/contracts'
-import { isQualityProvider, type MusicMembership, type QualityProvider } from '@/shared/lib/playbackQuality'
+import type { MusicMembership, QualityProvider } from '@/shared/lib/playbackQuality'
 import { useAccountState } from './useAccountState'
 
 type MembershipCheck = MusicMembership & { error?: string }
@@ -49,10 +49,12 @@ export function useMusicMemberships() {
     function refresh() {
       for (const binding of session.accounts) {
         const provider = binding.provider
-        if (!isQualityProvider(provider) || binding.authorizationStatus !== 'AUTHORIZED') continue
+        if (binding.authorizationStatus !== 'AUTHORIZED') continue
         void readMembership(account, binding, generation).then((membership) => {
           if (!current || generation.aborted) return
-          if (settingsReady) useSettingsStore.getState().reconcilePlaybackQuality(provider, membership.tier)
+          if (settingsReady && (provider !== 'qq' || membership.checkPerTrack !== undefined)) {
+            useSettingsStore.getState().reconcilePlaybackQuality(provider, membership.tier)
+          }
           setResult((previous) => ({ session, memberships: {
             ...(previous?.session === session ? previous.memberships : {}), [provider]: membership,
           } }))

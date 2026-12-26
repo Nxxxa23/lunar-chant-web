@@ -28,7 +28,7 @@ export const themePresets: Record<AppThemeMode, Pick<AppearanceSettings, 'textCo
   day: {
     textColor: '#101827',
     mutedTextColor: '#526070',
-    accentColor: '#8b95a5',
+    accentColor: '#25639a',
   },
 }
 
@@ -80,6 +80,7 @@ export function normalizeSettingsState(value: unknown): PersistedSettingsState {
 
   const appearance = normalizeAppearanceSettings({
     ...defaultSettingsState.appearance,
+    ...(isRecord(value.appearance) && value.appearance.themeMode === 'day' ? themePresets.day : {}),
     ...(isRecord(value.appearance) ? value.appearance : {}),
     background: {
       ...defaultSettingsState.appearance.background,
@@ -99,17 +100,21 @@ export function normalizeSettingsState(value: unknown): PersistedSettingsState {
   const quality = isRecord(value.playbackQuality) ? value.playbackQuality : {}
   const netease = getQualityOption('netease', quality.netease)?.id
   const kugou = getQualityOption('kugou', quality.kugou)?.id
-  return { appearance, player, ...(netease || kugou ? { playbackQuality: { netease, kugou } } : {}) }
+  const qq = getQualityOption('qq', quality.qq)?.id
+  return { appearance, player, ...(netease || kugou || qq ? { playbackQuality: { netease, kugou, qq } } : {}) }
 }
 
 export function normalizeAppearanceSettings(appearance: AppearanceSettings): AppearanceSettings {
   const preset = themePresets[appearance.themeMode] ?? themePresets.night
-  const oldOrangeAccentValues = new Set(['#ff7a1a', '#ff8f3d'])
+  const legacyAccents = new Set(['#ff7a1a', '#ff8f3d'])
+  if (appearance.themeMode === 'day' && appearance.textColor === preset.textColor && appearance.mutedTextColor === preset.mutedTextColor) {
+    legacyAccents.add('#8b95a5')
+  }
 
   return {
     ...appearance,
     background: normalizeBackgroundSettings(appearance.background),
-    accentColor: typeof appearance.accentColor !== 'string' || oldOrangeAccentValues.has(appearance.accentColor.toLowerCase()) ? preset.accentColor : appearance.accentColor,
+    accentColor: typeof appearance.accentColor !== 'string' || legacyAccents.has(appearance.accentColor.toLowerCase()) ? preset.accentColor : appearance.accentColor,
   }
 }
 

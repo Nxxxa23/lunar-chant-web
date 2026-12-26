@@ -138,6 +138,68 @@ async function setup(
   return state;
 }
 
+test("day mode keeps empty playlists light and floats the player above the page", async ({
+  page,
+}) => {
+  await setup(page, [playlist("1", "空歌单")]);
+  const assetId = "4076db32-210f-4631-9e3e-55fd89b10ca6";
+  await page.route("**/api/v1/me/assets/" + assetId, (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="white"/></svg>',
+    }),
+  );
+  await page.route("**/api/v1/me/settings", (route) =>
+    route.fulfill({
+      json: {
+        version: 1,
+        data: {
+          ...defaultCloudSettings,
+          appearance: {
+            ...defaultCloudSettings.appearance,
+            ...themePresets.day,
+            themeMode: "day",
+          },
+          player: {
+            ...defaultCloudSettings.player,
+            backgroundMode: "custom",
+            background: {
+              ...defaultCloudSettings.player.background,
+              mode: "image",
+              assetId,
+              opacity: 1,
+            },
+          },
+        },
+      },
+    }),
+  );
+  await page.goto("/favorites");
+  await expect(page.getByText("空歌单")).toHaveCSS("color", "rgb(16, 24, 39)");
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1440, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport);
+    const main = await page.getByRole("main").boundingBox();
+    const disc = await page.getByLabel("打开全屏播放器").boundingBox();
+    expect(main!.y + main!.height).toBe(viewport.height);
+    expect(disc!.x + disc!.width / 2).toBe(viewport.width / 2);
+    expect(disc!.y + disc!.height).toBeLessThan(viewport.height);
+    await expect(page.locator(".auth-entry-player")).toHaveCSS(
+      "position",
+      "absolute",
+    );
+  }
+  await page.getByLabel("打开全屏播放器").press("Enter");
+  const player = page.locator("[data-fullscreen-player]");
+  await expect(player).toHaveCSS("--color-bg", "#070a10");
+  await expect(player.locator('img[src$="' + assetId + '"] + div')).toHaveCSS(
+    "background-color",
+    "rgba(7, 10, 16, 0.73)",
+  );
+});
+
 test("unbound users can create, rename, append duplicate entries, remove one member and confirm deletion", async ({
   page,
 }, testInfo) => {

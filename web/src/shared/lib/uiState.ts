@@ -1,4 +1,5 @@
 import type { PersistedUiState, RecommendActiveIndexes } from '../types/persistence'
+import { isDiscoveryProvider } from './musicProvider'
 
 export const defaultRecommendActiveIndexes: RecommendActiveIndexes = {
   vip: 0,
@@ -19,13 +20,13 @@ export function normalizeUiState(value: unknown): PersistedUiState {
   const filter = value.favoriteFilter
   const provider = isRecord(filter) ? filter.provider : null
   return {
-    ...(isProvider(value.searchProvider) && { searchProvider: value.searchProvider }),
-    ...(isProvider(value.recommendProvider) && { recommendProvider: value.recommendProvider }),
-    ...(isProvider(value.rankingProvider) && { rankingProvider: value.rankingProvider }),
+    ...(isDiscoveryProvider(value.searchProvider) && { searchProvider: value.searchProvider }),
+    ...(isDiscoveryProvider(value.recommendProvider) && { recommendProvider: value.recommendProvider }),
+    ...(isDiscoveryProvider(value.rankingProvider) && { rankingProvider: value.rankingProvider }),
     ...(isRecord(value.recommendIndexesByProvider) && {
       recommendIndexesByProvider: Object.fromEntries(
         Object.entries(value.recommendIndexesByProvider)
-          .filter(([key]) => isProvider(key))
+          .filter(([key]) => isDiscoveryProvider(key))
           .map(([key, indexes]) => [key, normalizeRecommendActiveIndexes(indexes)]),
       ),
     }),
@@ -57,10 +58,6 @@ export function normalizeRecommendActiveIndexes(value: unknown): RecommendActive
     treasure: toSafeIndex(record.treasure),
     trend: toSafeIndex(record.trend),
   }
-}
-
-function isProvider(value: unknown) {
-  return value === 'netease' || value === 'kugou'
 }
 
 function toSafeIndex(value: unknown) {

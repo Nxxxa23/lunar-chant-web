@@ -7,7 +7,7 @@ import { useAccountState } from '@/features/auth/useAccountState'
 import { SiteTrackList } from '@/features/favorites/SiteTrackList'
 import type { AccountContext, DiscoveryProvider, SearchResult, Track } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
-import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
+import { getMusicProviderLabel, isDiscoveryProvider } from '@/shared/lib/musicProvider'
 import { Button } from '@/shared/ui/button'
 import { searchTracks } from './searchApi'
 
@@ -44,7 +44,7 @@ export function SearchResults() {
   const provider = params.get('provider')
   const q = params.get('q')?.trim() ?? ''
   if (!session.user) return null
-  if (!q || q.length > 100 || (provider !== 'netease' && provider !== 'kugou')) {
+  if (!q || q.length > 100 || !isDiscoveryProvider(provider)) {
     return <p role="alert" className="mx-auto max-w-6xl pt-10 text-app-muted">请在顶栏选择平台并输入搜索词。</p>
   }
   const url = searchUrl(provider, q)
@@ -104,10 +104,10 @@ function Results({ account, generation, provider, q, initial }: {
     setRequest({ cursor: data?.nextCursor ?? null })
   }
   return (
-    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col pb-40 pt-10">
+    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col pb-40 pt-4 sm:pt-10">
       <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Search</p>
       <h2 className="mt-3 break-all text-4xl font-semibold tracking-[-0.04em]">{q}</h2>
-      <p className="mt-6 text-sm text-app-muted">{getMusicProviderLabel(provider)}音乐 · 搜索结果</p>
+      <p className="mt-6 text-sm text-app-muted">{getMusicProviderLabel(provider)}{provider !== 'qq' && '音乐'} · 搜索结果</p>
       {!!data?.items.length && <SiteTrackList tracks={data.items} query="" />}
       <div ref={marker} className="mt-6 flex flex-wrap items-center justify-center gap-3 py-4 text-sm text-app-muted">
         {error ? <><p role="alert" className="min-w-0 break-words">{error}</p><Button size="sm" variant="subtle" onClick={retry}>重试</Button></> :

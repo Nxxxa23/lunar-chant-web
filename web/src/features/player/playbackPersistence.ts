@@ -8,6 +8,7 @@ type Scope = {
   account: AccountContext
   user: User
   bindings: AccountSummary[]
+  qqAuthorizationAvailable: boolean
   manageAccounts: () => void
   version: number | null
   tail: Promise<void>
@@ -21,7 +22,7 @@ export function setPlaybackAccount(user: User | null, revision: number, bindings
   clearTimeout(timer)
   timer = undefined
   scope = user ? {
-    user, account: { accountId: user.id, revision }, bindings, manageAccounts,
+    user, account: { accountId: user.id, revision }, bindings, manageAccounts, qqAuthorizationAvailable: false,
     version: null, tail: Promise.resolve(), failed: false, dirty: false,
   } : null
 }

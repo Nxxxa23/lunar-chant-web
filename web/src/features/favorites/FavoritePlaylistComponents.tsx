@@ -31,9 +31,9 @@ export function PlaylistCards({ items, create, open }: {
         <MediaCard key={item.id} className={card} coverUrl={item.coverUrl || item.members[0]?.track.coverUrl}
           fallback={<Disc3 className="absolute -top-6 -right-5 size-40 text-app-muted/20" strokeWidth={1} />}>
           <button type="button" className="absolute inset-0 text-left" onClick={() => open(item.id)}>
-            <div className="absolute inset-x-4 bottom-4 sm:inset-x-5 sm:bottom-5">
-              <h3 className="line-clamp-2 break-all text-xl font-semibold text-white sm:text-2xl">{item.title}</h3>
-              <p className="mt-1 text-sm text-white/80">{item.members.length} 首歌曲</p>
+            <div className="media-caption absolute inset-x-0 bottom-0 px-4 pb-4 sm:px-5 sm:pb-5">
+              <h3 className="line-clamp-2 break-all text-xl font-semibold sm:text-2xl">{item.title}</h3>
+              <p className="media-subtitle mt-1 text-sm">{item.members.length} 首歌曲</p>
             </div>
           </button>
         </MediaCard>
@@ -106,7 +106,7 @@ export function EditPlaylistDialog({ mode, playlist, favorites, playlists, close
         {error && <p role="alert" className="w-full text-sm text-app-danger">{error}</p>}
         {picker && <span role="status" className="mr-auto whitespace-nowrap text-sm text-app-muted">已选 <strong className="font-semibold tabular-nums text-app-text">{selected.size}</strong> 首</span>}
         <Button variant="ghost" disabled={busy} onClick={close}>取消</Button>
-        <Button className={mode === 'delete' ? 'bg-app-danger text-white' : undefined}
+        <Button variant={mode === 'delete' ? 'destructive' : 'default'}
           disabled={busy || (editName && !title.trim()) || (mode === 'add' && !selected.size)}
           onClick={() => void submit()}>
           {busy ? '保存中…' : mode === 'delete' ? '确认删除' : mode === 'create' ? '创建歌单' : mode === 'add' ? '添加到歌单' : '保存'}

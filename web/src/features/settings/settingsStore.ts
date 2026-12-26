@@ -62,6 +62,7 @@ const actions = {
     })
   },
   setThemeMode(themeMode: AppThemeMode) {
+    if (useSettingsStore.getState().appearance.themeMode === themeMode) return
     changeSettings((current) => ({ ...current, appearance: { ...current.appearance, themeMode, ...themePresets[themeMode] } }))
   },
   setTextColor: (color: string) => setAppearance('textColor', color),

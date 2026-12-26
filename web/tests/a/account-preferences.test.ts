@@ -14,6 +14,7 @@ import {
   defaultCloudSettings,
   normalizeCloudSettings,
   settingsForDisplay,
+  themePresets,
 } from "@/shared/lib/settingsState";
 import { defaultRecommendActiveIndexes } from "@/shared/lib/uiState";
 
@@ -30,6 +31,23 @@ const binding: AccountSummary = {
 const account = { accountId: "1", revision: 1 };
 const globalBackground = "4076db32-210f-4631-9e3e-55fd89b10ca6";
 const playerBackground = "4dd26cc8-a58c-484d-ba43-dda12d4e2960";
+
+test("day mode restores the current preset without replacing custom colors", () => {
+  const day = { themeMode: "day", accentColor: "#8b95a5" };
+  const restored = normalizeCloudSettings({ appearance: day }).appearance;
+  assert.equal(restored.accentColor, themePresets.day.accentColor);
+  assert.equal(restored.textColor, themePresets.day.textColor);
+  const custom = { ...day, accentColor: "#1166aa" };
+  assert.equal(
+    normalizeCloudSettings({ appearance: custom }).appearance.accentColor,
+    custom.accentColor,
+  );
+  assert.equal(
+    normalizeCloudSettings({ appearance: { ...day, textColor: "#212336" } })
+      .appearance.accentColor,
+    day.accentColor,
+  );
+});
 
 function initialize() {
   accountStore.setState({

@@ -16,6 +16,7 @@ import {
 import { checkedTrack } from "./library";
 import { getMediaTicket } from "@/server/music/media";
 import { PlatformError } from "@/server/platform/request";
+import { isDiscoveryProvider } from "@/shared/lib/musicProvider";
 
 type SavedEvent = {
   eventId: string;
@@ -81,7 +82,7 @@ export function getHistorySummary(request: Request) {
     const tz = queryParameter(request, "tz");
     if (!tz || tz.length > 255) throw invalidRequest();
     const provider = queryParameter(request, "provider") ?? "netease";
-    if (provider !== "netease" && provider !== "kugou") throw invalidRequest();
+    if (!isDiscoveryProvider(provider)) throw invalidRequest();
     const query = new URLSearchParams({ tz, provider });
     return historyRequest<HistorySummary>(request, `/history/summary?${query}`);
   });
@@ -102,6 +103,8 @@ function initialBinding(
       !trackId.startsWith(ticket.provider + ":")
     )
       throw invalidRequest();
+    if (ticket.source.preview)
+      throw new AccountHttpError(409, "PREVIEW_NO_HISTORY", "试听片段不计入听歌记录");
     return {
       accountId: ticket.bindingId,
       credentialVersion: ticket.credentialVersion,

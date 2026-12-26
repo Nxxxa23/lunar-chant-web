@@ -17,6 +17,7 @@ interface PlayerStore {
   isPlaying: boolean
   playbackError: PlaybackFailure | null
   mediaQuality: MediaSource['quality']
+  mediaPreview: boolean
   currentTime: number
   duration: number
   volume: number
@@ -42,7 +43,7 @@ interface PlayerStore {
   setAudioElement: (audioElement: HTMLAudioElement | null) => void
   setAudioAnalyser: (audioAnalyser: AnalyserNode | null) => void
   setPlaybackError: (playbackError: PlaybackFailure | null) => void
-  setMediaQuality: (mediaQuality: MediaSource['quality']) => void
+  setMediaQuality: (mediaQuality: MediaSource['quality'], mediaPreview?: boolean) => void
   resetAccount: () => void
   flushPlaybackState: (keepalive?: boolean) => Promise<PlaybackSaveResult>
 }
@@ -127,6 +128,7 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   isPlaying: false,
   playbackError: null,
   mediaQuality: undefined,
+  mediaPreview: false,
   currentTime: 0,
   duration: 0,
   volume: 0.85,
@@ -145,13 +147,14 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
       playMode: mode, volume, duration: track?.duration ?? 0,
       isPlaying: false, playInstance: get().playInstance + 1,
       mediaQuality: undefined,
+      mediaPreview: false,
     })
   },
 
   playTrack(track, queue = get().queue, index) {
     if (!canPlay(track.source)) return playbackUnavailable(track.source)
     set({ currentTrack: track, queue, queueIndex: locate(queue, track, index),
-      isPlaying: true, playbackError: null, mediaQuality: undefined, playInstance: get().playInstance + 1,
+      isPlaying: true, playbackError: null, mediaQuality: undefined, mediaPreview: false, playInstance: get().playInstance + 1,
       currentTime: 0, duration: track.duration })
     void persistPlaybackStateNow(get)
   },
@@ -210,9 +213,9 @@ export const usePlayerStore = create<PlayerStore>((set, get) => ({
   setAudioAnalyser: (audioAnalyser) => set({ audioAnalyser }),
 
   setPlaybackError: (playbackError) => set({ playbackError }),
-  setMediaQuality: (mediaQuality) => set({ mediaQuality }),
+  setMediaQuality: (mediaQuality, mediaPreview = false) => set({ mediaQuality, mediaPreview }),
   resetAccount: () => set((state) => ({ currentTrack: null, queue: [], queueIndex: -1, muted: false, isPlaying: false,
-    playbackError: null, mediaQuality: undefined, duration: 0, currentTime: 0, volume: 0.85, playMode: 'sequence', playInstance: state.playInstance + 1 })),
+    playbackError: null, mediaQuality: undefined, mediaPreview: false, duration: 0, currentTime: 0, volume: 0.85, playMode: 'sequence', playInstance: state.playInstance + 1 })),
 
   flushPlaybackState: () => persistPlaybackStateNow(get, true),
 }))

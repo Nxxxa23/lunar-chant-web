@@ -19,7 +19,7 @@ export function CollectionStatus({ title }: { title: '歌单' | '喜欢' }) {
   }
 
   return (
-    <section className="mx-auto w-full max-w-6xl pb-40 pt-10">
+    <section className="mx-auto w-full max-w-6xl pb-40 pt-4 sm:pt-10">
       <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant {title === '歌单' ? 'Playlists' : 'Favorites'}</p>
       <h2 className="mt-3 text-4xl font-semibold tracking-[-0.04em]">{title}</h2>
       <div className="flex min-h-64 flex-col items-center justify-center gap-4 text-sm text-app-muted">

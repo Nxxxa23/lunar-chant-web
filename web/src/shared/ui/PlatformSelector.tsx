@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import type { DiscoveryProvider, MusicProvider } from '@/shared/contracts'
-import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
+import { discoveryPlatforms, getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import { cn } from '@/shared/lib/utils'
 
 const options = ['netease', 'kugou'] as const
@@ -10,14 +10,15 @@ type PlatformSelectorProps = {
   label: string
   value: DiscoveryProvider
   change: (next: DiscoveryProvider) => void
+  providers?: readonly DiscoveryProvider[]
   compact?: boolean
   onOpen?: () => void
 }
 
-export function PlatformSelector({ label, value, change, compact, onOpen }: PlatformSelectorProps) {
+export function PlatformSelector({ label, value, change, compact, onOpen, providers = options }: PlatformSelectorProps) {
   if (compact) return <PlatformDropdown label={label} value={value} change={change} onOpen={onOpen} />
 
-  return <PlatformSegments label={label} value={value} providers={options} change={change} />
+  return <PlatformSegments label={label} value={value} providers={providers} change={change} />
 }
 
 export function PlatformSegments<T extends MusicProvider | 'all'>({ label, value, providers, change }: {
@@ -103,8 +104,8 @@ function PlatformDropdown({ label, value, change, onOpen }: PlatformSelectorProp
           show()
         } else {
           const step = event.key === 'ArrowDown' ? 1 : -1
-          const index = options.indexOf(active)
-          setActive(options[Math.max(0, Math.min(options.length - 1, index + step))])
+          const index = discoveryPlatforms.indexOf(active)
+          setActive(discoveryPlatforms[Math.max(0, Math.min(discoveryPlatforms.length - 1, index + step))])
         }
         break
       }
@@ -112,7 +113,7 @@ function PlatformDropdown({ label, value, change, onOpen }: PlatformSelectorProp
       case 'End':
         if (open) {
           event.preventDefault()
-          setActive(event.key === 'Home' ? options[0] : options[options.length - 1])
+          setActive(event.key === 'Home' ? discoveryPlatforms[0] : discoveryPlatforms[discoveryPlatforms.length - 1])
         }
         break
       case 'Enter':
@@ -148,7 +149,7 @@ function PlatformDropdown({ label, value, change, onOpen }: PlatformSelectorProp
       </button>
       <div id={id} role="listbox" aria-label={label} hidden={!open} onMouseDown={(event) => event.preventDefault()}
         className="absolute left-0 top-full z-50 mt-3 w-32 rounded-app-md border border-app-border bg-app-panel-strong p-1 shadow-app-panel">
-        {options.map((provider) => (
+        {discoveryPlatforms.map((provider) => (
           <div key={provider} id={id + '-' + provider} role="option" aria-selected={provider === value}
             className={cn('flex h-9 cursor-pointer items-center justify-between gap-2 rounded-app-xs px-2 text-sm text-app-text',
               provider === active && 'bg-app-accent-soft')}

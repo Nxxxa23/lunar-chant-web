@@ -188,6 +188,7 @@ export function sessionView(value: unknown): SessionView {
       : null,
     bindingRevision: session.bindingRevision,
     accounts,
+    ...(user ? { qqAuthorizationAvailable: true } : {}),
     revision: session.revision,
   };
 }

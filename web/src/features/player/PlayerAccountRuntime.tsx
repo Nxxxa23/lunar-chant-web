@@ -24,6 +24,7 @@ export function PlayerAccountRuntime() {
     const scope = getPlaybackScope()
     if (!scope || !key || isSwitching) return
     scope.bindings = accounts
+    scope.qqAuthorizationAvailable = session.qqAuthorizationAvailable === true
     if (store.isPlaying && !accounts.some((item) => item.provider === store.currentTrack?.source && item.authorizationStatus === 'AUTHORIZED')) {
       store.skipUnavailable()
     }

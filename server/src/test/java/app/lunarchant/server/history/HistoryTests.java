@@ -303,6 +303,45 @@ class HistoryTests {
   }
 
   @Test
+  void ranksCaseSensitiveQqTracksWhileKeepingAggregateListeningAcrossProviders() throws Exception {
+    Scope netease = login();
+    var client = new AccountTestClient(mvc, json, TOKEN);
+    var session =
+        client.fixture(netease.token(), "qq", UUID.randomUUID().toString(), UUID.randomUUID());
+    String qqBinding =
+        session.accounts().stream()
+            .filter(account -> account.provider().equals("qq"))
+            .findFirst()
+            .orElseThrow()
+            .id();
+    Scope qq = new Scope(netease.token(), session.user().id(), session.revision(), qqBinding);
+    Track first = track("qq", "QqMid", 120_000L);
+    Track second = track("qq", "qqMid", 120_000L);
+    Track other = track("990", 120_000L);
+    for (Track played : List.of(first, second, other)) {
+      Scope scope = played.provider().equals("qq") ? qq : netease;
+      UUID event = UUID.randomUUID();
+      write(scope, event, played, 0, 0);
+      assertThat(write(scope, event, played, 30_000, 1).counted()).isTrue();
+    }
+
+    Summary summary =
+        read(
+            mvc.perform(
+                scoped(get(BASE + "/summary").param("tz", "UTC").param("provider", "qq"), qq)),
+            Summary.class);
+    assertThat(summary.topTracks())
+        .containsExactlyInAnyOrder(
+            new TrackStats(first, 1, 30_000), new TrackStats(second, 1, 30_000));
+    assertThat(summary.playCount()).isEqualTo(3);
+    assertThat(summary.listenedMs()).isEqualTo(90_000);
+    assertThat(summary(qq, "UTC").topTracks()).containsExactly(new TrackStats(other, 1, 30_000));
+    assertThat(page(qq).items())
+        .extracting(Item::track)
+        .containsExactlyInAnyOrder(first, second, other);
+  }
+
+  @Test
   void rejectsInvalidProviderAndStartsWithoutValidTickets() throws Exception {
     Scope scope = login();
     mvc.perform(scoped(get(BASE + "/summary").param("tz", "UTC").param("provider", "other"), scope))
@@ -396,13 +435,18 @@ class HistoryTests {
   }
 
   private static Track track(String key, Long durationMs) {
+    return track("netease", key, durationMs);
+  }
+
+  private static Track track(String provider, String key, Long durationMs) {
     String id =
-        "netease:"
+        provider
+            + ":"
             + Base64.getUrlEncoder()
                 .withoutPadding()
                 .encodeToString(key.getBytes(StandardCharsets.UTF_8));
     return new Track(
-        id, "netease", key, "曲目 " + key, List.of("测试歌手"), null, null, durationMs, Map.of());
+        id, provider, key, "曲目 " + key, List.of("测试歌手"), null, null, durationMs, Map.of());
   }
 
   private record Scope(String token, String accountId, long revision, String binding) {}

@@ -157,7 +157,7 @@ function carouselCardStyle(offset: number) {
     transform: `translate(calc(-50% + ${translateX}px), calc(-50% + ${translateY}px))`,
     zIndex: 30 - distance,
     opacity: distance > 3 ? 0 : 1,
-    filter: distance === 0 ? 'brightness(1)' : `brightness(${Math.max(0.38, 0.76 - distance * 0.12)})`,
+    filter: distance === 0 ? 'brightness(1)' : `brightness(var(--carousel-brightness-${Math.min(distance, 3)}))`,
   }
 }
 
@@ -186,7 +186,7 @@ function RecommendFocusCard({
     <MediaCard
       active={active}
       coverUrl={track.coverUrl}
-      overlayClassName="bg-gradient-to-t from-black/84 via-black/20 to-white/8"
+      overlayClassName="media-shade media-shade-recommend"
       className={cn(
         'absolute left-1/2 top-1/2 transition-all duration-500',
         Math.abs(offset) > 3 && 'pointer-events-none',
@@ -194,12 +194,12 @@ function RecommendFocusCard({
       style={carouselCardStyle(offset)}
     >
       <button type="button" className="absolute inset-0 z-0 text-left" aria-current={offset === 0 ? true : undefined} tabIndex={Math.abs(offset) > 3 ? -1 : 0} onClick={onSelect}>
-        <div className="absolute bottom-5 left-5 right-5 z-10">
+        <div className="media-caption absolute inset-x-0 bottom-0 z-10 px-5 pb-5">
           <div className="flex min-w-0 items-start gap-2">
-            <p className="line-clamp-2 bg-transparent text-xl font-semibold text-white">{track.title}</p>
+            <p className="line-clamp-2 bg-transparent text-xl font-semibold">{track.title}</p>
             {trackPlaybackRequirement(track) === 'vip' && <VipBadge tier={playbackMembership(track.provider, track.providerData.playbackMembership)} />}
           </div>
-          <p className="mt-1 truncate bg-transparent text-sm text-white/70">{track.artists.join(' / ')}</p>
+          <p className="media-subtitle mt-1 truncate bg-transparent text-sm">{track.artists.join(' / ')}</p>
         </div>
       </button>
 

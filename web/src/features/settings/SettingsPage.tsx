@@ -1,6 +1,6 @@
 'use client'
 
-import { Headphones, ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
+import { Check, Headphones, ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { normalizeColorInput } from '@/shared/lib/color'
 import { Button } from '@/shared/ui/button'
@@ -20,7 +20,7 @@ const colorFields: Array<{
 }> = [
   { key: 'text', title: '主文字', description: '页面标题、歌曲名、主要内容文字。' },
   { key: 'muted', title: '次级文字', description: '说明文字、辅助信息、弱提示文字。' },
-  { key: 'accent', title: '强调色', description: '选中态、歌词高亮、少量品牌强调。' },
+  { key: 'accent', title: '强调色', description: '喜欢标记、选中项和键盘焦点。' },
 ]
 
 export function SettingsPage() {
@@ -98,7 +98,7 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
   }
 
   return (
-    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-start pb-40 pt-10">
+    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-start pb-40 pt-4 sm:pt-10">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Settings</p>
@@ -168,10 +168,10 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
 
         <GlassPanel title="主题模式" icon={appearance.themeMode === 'night' ? <Moon className="size-5" /> : <Sun className="size-5" />}>
           <div className="grid grid-cols-2 gap-3">
-            <ThemeButton active={appearance.themeMode === 'night'} icon={<Moon />} label="夜间" onClick={() => setThemeMode('night')} />
-            <ThemeButton active={appearance.themeMode === 'day'} icon={<Sun />} label="白天" onClick={() => setThemeMode('day')} />
+            <ThemeButton mode="night" active={appearance.themeMode === 'night'} icon={<Moon />} label="夜间" onClick={() => setThemeMode('night')} />
+            <ThemeButton mode="day" active={appearance.themeMode === 'day'} icon={<Sun />} label="白天" onClick={() => setThemeMode('day')} />
           </div>
-          <p className="mt-4 text-sm leading-6 text-app-muted">白天模式会切换到浅色背景和深色文字；夜间模式使用深色背景和浅色文字。</p>
+          <p className="mt-4 text-sm leading-6 text-app-muted">主题适用于浏览页面。全屏播放保留深色背景，歌词颜色可在播放页单独设置。</p>
         </GlassPanel>
 
         <GlassPanel title="全局调色板" icon={<Palette className="size-5" />}>
@@ -226,19 +226,19 @@ function GlassPanel({ title, icon, children }: { title: string; icon: ReactNode;
   )
 }
 
-function ThemeButton({ active, icon, label, onClick }: { active: boolean; icon: ReactNode; label: string; onClick: () => void }) {
+function ThemeButton({ mode, active, icon, label, onClick }: { mode: 'day' | 'night'; active: boolean; icon: ReactNode; label: string; onClick: () => void }) {
   return (
     <Button
       type="button"
-      variant={active ? 'default' : 'ghost'} aria-pressed={active}
+      variant="subtle" aria-pressed={active}
       className={[
-        'h-20 flex-col rounded-app-2xl border shadow-app-panel [&_svg]:stroke-current [&_svg]:text-current',
-        active
-          ? 'border-control-solid-bg'
-          : 'border-app-border bg-app-panel-strong text-app-text hover:bg-app-panel hover:text-app-text',
+        'relative h-20 flex-col rounded-app-2xl border-app-border',
+        mode === 'night' ? 'bg-theme-night text-theme-day' : 'bg-theme-day text-theme-night',
+        active ? 'ring-2 ring-app-accent ring-offset-2 ring-offset-app-panel-strong' : '',
       ].join(' ')}
       onClick={onClick}
     >
+      {active && <Check aria-hidden="true" className="absolute right-3 top-3" />}
       {icon}
       {label}
     </Button>
@@ -261,7 +261,7 @@ function UnifiedColorPalette({
   const activeField = colorFields.find((field) => field.key === activeKey) ?? colorFields[0]
 
   return (
-    <div className="rounded-app-3xl border border-app-border bg-app-panel-strong p-4">
+    <div className="rounded-app-xl border border-app-border bg-app-panel-strong p-4">
       <div className="grid gap-2 sm:grid-cols-3">
         {colorFields.map((field) => {
           const isActive = field.key === activeKey
@@ -277,7 +277,7 @@ function UnifiedColorPalette({
               onClick={() => onActiveKeyChange(field.key)}
             >
               <span className="block text-sm font-semibold">{field.title}</span>
-              <span className="mt-1 block truncate text-xs opacity-75">{colorValues[field.key].toUpperCase()}</span>
+              <span className="mt-1 block truncate text-xs">{colorValues[field.key].toUpperCase()}</span>
             </button>
           )
         })}

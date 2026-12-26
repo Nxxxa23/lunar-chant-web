@@ -25,8 +25,8 @@ export function withPlatformRequest<T>(requestId: string, signal: AbortSignal, r
   return platformContext.run({ requestId, signal: AbortSignal.any([deadline, signal]) }, run)
 }
 
-function operationSignal(signal?: AbortSignal) {
-  const signals = [AbortSignal.timeout(PLATFORM_TIMEOUT_MS)]
+function operationSignal(signal?: AbortSignal, timeoutMs = PLATFORM_TIMEOUT_MS) {
+  const signals = [AbortSignal.timeout(timeoutMs)]
   const context = platformContext.getStore()
   if (context) signals.push(context.signal)
   if (signal) signals.push(signal)
@@ -96,8 +96,8 @@ export async function platformFetch(input: RequestInfo | URL, init: RequestInit 
   }
 }
 
-export async function withPlatformTimeout<T>(run: (signal: AbortSignal) => Promise<T>, deadline?: AbortSignal): Promise<T> {
-  const signal = operationSignal(deadline)
+export async function withPlatformTimeout<T>(run: (signal: AbortSignal) => Promise<T>, deadline?: AbortSignal, timeoutMs = PLATFORM_TIMEOUT_MS): Promise<T> {
+  const signal = operationSignal(deadline, timeoutMs)
   if (signal.aborted) throw platformAbort(signal)
   let onAbort: (() => void) | undefined
   try {

@@ -1,5 +1,11 @@
 import type { MusicProvider, RecommendSectionKey } from '@/shared/types'
 
+export const discoveryPlatforms = ['netease', 'kugou', 'qq'] as const satisfies readonly MusicProvider[]
+
+export function isDiscoveryProvider(value: unknown): value is MusicProvider {
+  return discoveryPlatforms.some((provider) => provider === value)
+}
+
 export const musicProviderLabels: Record<MusicProvider, string> = {
   kugou: '酷狗',
   netease: '网易云',
@@ -21,10 +27,10 @@ const neteaseRecommendTitles: Record<RecommendSectionKey, string> = {
 }
 
 const qqRecommendTitles: Record<RecommendSectionKey, string> = {
-  vip: 'QQ 推荐',
+  vip: '每日推荐',
   private: '猜你喜欢',
-  treasure: '新歌发现',
-  trend: '热门好歌',
+  treasure: '新歌速递',
+  trend: '飙升榜',
 }
 
 export function getMusicProviderLabel(provider: MusicProvider | null | undefined) {

@@ -1,9 +1,9 @@
 import { requestJson } from '@/shared/api/browser'
-import type { AuthAttempt, AuthFlow, SessionView } from '@/shared/contracts'
+import type { AuthAttempt, PlatformAuthInput, SessionView } from '@/shared/contracts'
 
 const attempts = '/auth/attempts'
 
-export function startAuth(input: { provider: 'netease' | 'kugou'; flow: AuthFlow; phone?: string; targetAccountId?: string }, session: SessionView) {
+export function startAuth(input: PlatformAuthInput & { targetAccountId?: string }, session: SessionView) {
   return requestJson<AuthAttempt>(attempts, { ...sessionOptions(session), method: 'POST', json: input })
 }
 

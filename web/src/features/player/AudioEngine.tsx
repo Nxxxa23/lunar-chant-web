@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useAccountState } from '@/features/auth/useAccountState'
 import { useSettingsStore } from '@/features/settings/settingsStore'
-import { isQualityProvider, type PlaybackQuality } from '@/shared/lib/playbackQuality'
+import { isQualityProvider, qqQualityCandidates, type PlaybackQuality } from '@/shared/lib/playbackQuality'
 import { notify } from '@/shared/api/notice'
 import { fromProviderTrack } from '@/shared/lib/trackContract'
 import { ApiError } from '@/shared/api/browser'
@@ -36,6 +36,7 @@ export function AudioEngine() {
   const refreshed = useRef(false)
   const loadedSource = useRef<MediaSource | null>(null)
   const loadedPreference = useRef<PlaybackQuality | undefined>(undefined)
+  const qqFallback = useRef<{ preference: PlaybackQuality | undefined; tried: Set<PlaybackQuality> } | null>(null)
   const requested = useRef<AbortController | null>(null)
   const scope = getPlaybackScope()
   const { session, isSwitching, playerData, accountDataError } = useAccountState()
@@ -77,6 +78,7 @@ export function AudioEngine() {
     refreshed.current = false
     loadedSource.current = null
     loadedPreference.current = undefined
+    qqFallback.current = null
     usePlayerStore.getState().setMediaQuality(undefined)
     pendingTime.current = usePlayerStore.getState().currentTime || null
     audio.pause()
@@ -127,12 +129,19 @@ export function AudioEngine() {
 
     async function prepare(element: HTMLAudioElement) {
       if ((switching || !element.getAttribute('src') || sourceExpired(loadedSource.current, element, element.currentTime)) && scope && current) {
-        const source = await resolveMedia(current, scope.account, controller.signal, false, preferredQuality)
+        const confirmedQuality = current.provider === 'qq' && !switching && qqFallback.current?.preference === preferredQuality
+          ? loadedSource.current?.quality : undefined
+        const source = await resolveMedia(current, scope.account, controller.signal, false, confirmedQuality ?? preferredQuality)
         if (controller.signal.aborted || getPlaybackScope() !== scope) return
         const previous = loadedSource.current
         loadedPreference.current = preferredQuality
-        if (!switching || !source.quality || source.quality !== previous?.quality || sourceExpired(previous, element, element.currentTime)) {
+        if (!switching || !source.quality || source.quality !== previous?.quality || !!source.preview !== !!previous?.preview ||
+            sourceExpired(previous, element, element.currentTime)) {
           if (switching) history.current?.suspend(element.seeking ? null : element.currentTime)
+          if (source.preview && history.current) {
+            void history.current.finish()
+            history.current = null
+          }
           pendingTime.current ??= switching ? element.currentTime : usePlayerStore.getState().currentTime
           loadedSource.current = source
           element.src = source.mediaUrl
@@ -152,10 +161,24 @@ export function AudioEngine() {
     return () => controller.abort()
   }, [track, instance, playing, scope, canPlay, authorization, diagnoseMediaFailure, preferredQuality])
 
-  const renewSource = useCallback((audio: HTMLAudioElement, time: number) => {
-    if (!scope || !track?.source || getPlaybackScope() !== scope || !canPlay) return
+  const renewSource = useCallback((audio: HTMLAudioElement, time: number, decodeFailure = false) => {
+    if (!scope || !track?.source || getPlaybackScope() !== scope || !canPlay) return false
     const current = fromProviderTrack(track.source, track)
-    if (!current) return
+    if (!current) return false
+    const quality = isQualityProvider(current.provider) ? useSettingsStore.getState().playbackQuality?.[current.provider] : undefined
+    const previousQuality = loadedSource.current?.quality
+    let candidates: (PlaybackQuality | undefined)[] = [quality]
+    if (current.provider === 'qq') {
+      if (decodeFailure) {
+        if (!previousQuality) return false
+        if (!qqFallback.current || qqFallback.current.preference !== quality) qqFallback.current = { preference: quality, tried: new Set() }
+        qqFallback.current.tried.add(previousQuality)
+        candidates = qqQualityCandidates(previousQuality).filter((candidate) => !qqFallback.current?.tried.has(candidate))
+        if (!candidates.length) return false
+      } else if (qqFallback.current?.preference === quality && previousQuality) {
+        candidates = [previousQuality]
+      }
+    }
     const controller = new AbortController()
     requested.current?.abort()
     requested.current = controller
@@ -165,19 +188,39 @@ export function AudioEngine() {
     audio.pause()
     audio.removeAttribute('src')
     audio.load()
-    const quality = isQualityProvider(current.provider) ? useSettingsStore.getState().playbackQuality?.[current.provider] : undefined
-    void resolveMedia(current, scope.account, controller.signal, true, quality).then(async (source) => {
+    async function replaceSource() {
+      if (!current || !scope) return
+      let source: MediaSource | undefined
+      for (const candidate of candidates) {
+        if (decodeFailure && candidate) qqFallback.current?.tried.add(candidate)
+        try {
+          const resolved = await resolveMedia(current, scope.account, controller.signal, true, candidate)
+          if (controller.signal.aborted || getPlaybackScope() !== scope) return
+          if (decodeFailure && resolved.quality && resolved.quality !== candidate && qqFallback.current?.tried.has(resolved.quality)) continue
+          source = resolved
+          break
+        } catch (error) {
+          if (!decodeFailure || !(error instanceof ApiError) || !['SOURCE_NOT_FOUND', 'QQ_QUALITY_UNAVAILABLE'].includes(error.code)) throw error
+        }
+      }
+      if (!source) throw new DOMException('浏览器无法解码这首歌的可用音源。', 'NotSupportedError')
       if (controller.signal.aborted || getPlaybackScope() !== scope) return
       pendingTime.current = time
+      if (source.preview && history.current) {
+        void history.current.finish()
+        history.current = null
+      }
       loadedSource.current = source
       loadedPreference.current = quality
       audio.src = source.mediaUrl
       if (usePlayerStore.getState().isPlaying) await audio.play()
-    }).catch((error: unknown) => {
+    }
+    void replaceSource().catch((error: unknown) => {
       if (controller.signal.aborted || getPlaybackScope() !== scope || audio.error) return
       if (error instanceof DOMException && error.name === 'NotSupportedError') diagnoseMediaFailure(audio, error)
       else failPlayback(audio, error)
     })
+    return true
   }, [scope, track, canPlay, diagnoseMediaFailure])
 
   useEffect(() => {
@@ -196,7 +239,7 @@ export function AudioEngine() {
     if (!audio.getAttribute('src') || getPlaybackScope() !== scope) return
     const duration = getSafeAudioDuration(audio.duration, track?.duration)
     const time = applyPendingSeekTime(audio, pendingTime, duration)
-    usePlayerStore.getState().setMediaQuality(loadedSource.current?.quality)
+    usePlayerStore.getState().setMediaQuality(loadedSource.current?.quality, loadedSource.current?.preview)
     usePlayerStore.getState().setPlaybackTime(time ?? audio.currentTime, duration)
   }
 
@@ -213,7 +256,7 @@ export function AudioEngine() {
       refreshed.current = false
       usePlayerStore.getState().setPlaybackError(null)
       const current = fromProviderTrack(track.source, track)
-      if (!history.current && current) {
+      if (!history.current && current && !loadedSource.current?.preview) {
         history.current = createListeningHistory(current, mediaUrl, () => audio.seeking ? null : audio.currentTime)
       }
       const refs: RequiredAudioAnalyserRefs = { audioContextRef, mediaSourceRef, analyserRef, silentGainRef, analyserRetryRef }
@@ -247,11 +290,13 @@ export function AudioEngine() {
     onError={(event) => {
       const audio = event.currentTarget
       if (!scope || !track?.source || !audio.getAttribute('src') || getPlaybackScope() !== scope) return
+      const time = pendingTime.current ?? usePlayerStore.getState().currentTime
+      if (track.source === 'qq' && (audio.error?.code === 3 || audio.error?.code === 4) && renewSource(audio, time, true)) return
       if (refreshed.current) {
         diagnoseMediaFailure(audio)
         return
       }
-      renewSource(audio, pendingTime.current ?? usePlayerStore.getState().currentTime)
+      renewSource(audio, time)
     }}
   />
 }

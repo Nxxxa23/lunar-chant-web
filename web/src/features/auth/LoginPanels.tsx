@@ -1,8 +1,9 @@
 import { Loader2 } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import type { QqAuthChannel } from '@/shared/contracts'
 import { cn } from '@/shared/lib/utils'
 import { Button } from '@/shared/ui/button'
-import type { useNeteaseLoginFlow } from './useNeteaseLoginFlow'
+import { qqQrApp, qqQrChannels, type useQrLoginFlow } from './useQrLoginFlow'
 import type { useSmsLoginFlow } from './useSmsLoginFlow'
 
 type NeteaseLoginMode = 'captcha' | 'qr'
@@ -12,7 +13,7 @@ interface NeteaseLoginPanelProps {
   glassButtonClass: string
   glassInputClass: string
   isSwitching: boolean
-  qrLogin: ReturnType<typeof useNeteaseLoginFlow>
+  qrLogin: ReturnType<typeof useQrLoginFlow>
 }
 
 export function NeteaseLoginPanel({ captchaLogin, glassButtonClass, glassInputClass, isSwitching, qrLogin }: NeteaseLoginPanelProps) {
@@ -78,36 +79,86 @@ export function NeteaseLoginPanel({ captchaLogin, glassButtonClass, glassInputCl
           onSendCode={() => void captchaLogin.handleSendCode()}
         />
       ) : (
-        <NeteaseQrLoginPanel disabled={isSwitching} glassButtonClass={glassButtonClass} qrLogin={qrLogin} />
+        <QrLoginPanel disabled={isSwitching} glassButtonClass={glassButtonClass} qrLogin={qrLogin}
+          providerName="网易云音乐" title="网易云扫码授权" imageLabel="网易云授权二维码"
+          instructions="生成二维码后，用网易云音乐 App 扫码确认授权。"
+          onStart={() => void qrLogin.startQrLogin({ provider: 'netease' })} />
       )}
     </div>
   )
 }
 
-function NeteaseQrLoginPanel({
+export function QqLoginPanel({ isSwitching, glassButtonClass, qrLogin }: {
+  isSwitching: boolean
+  glassButtonClass: string
+  qrLogin: ReturnType<typeof useQrLoginFlow>
+}) {
+  const [channel, setChannel] = useState<QqAuthChannel>('qq')
+  const app = qqQrApp(channel)
+
+  function selectChannel(next: QqAuthChannel) {
+    if (next === channel || isSwitching) return
+    const hasStarted = qrLogin.isLoading || Boolean(qrLogin.qrImage)
+    qrLogin.cancelLogin()
+    setChannel(next)
+    if (hasStarted) void qrLogin.startQrLogin({ provider: 'qq', channel: next })
+  }
+
+  return (
+    <div>
+      <div className="grid grid-cols-2 gap-2 rounded-app-xl border border-app-border bg-app-panel p-1"
+        role="group" aria-label="QQ音乐扫码方式">
+        {qqQrChannels.map((option) => (
+          <button key={option.key} type="button" aria-pressed={channel === option.key} disabled={isSwitching}
+            className={cn('rounded-app-lg px-3 py-2 text-sm font-medium transition',
+              channel === option.key ? 'bg-app-panel-strong text-app-text' : 'text-app-muted hover:bg-app-panel hover:text-app-text')}
+            onClick={() => selectChannel(option.key)}>
+            {option.app}扫码
+          </button>
+        ))}
+      </div>
+      <QrLoginPanel disabled={isSwitching} glassButtonClass={glassButtonClass} qrLogin={qrLogin}
+        providerName="QQ音乐" title={app + '扫码授权'} imageLabel={app + '授权二维码'}
+        instructions={'用' + app + '扫码登录QQ音乐。确认后，本站会保存授权，用于读取资料、会员权益、推荐、歌单和播放歌曲。'}
+        onStart={() => void qrLogin.startQrLogin({ provider: 'qq', channel })} />
+    </div>
+  )
+}
+
+function QrLoginPanel({
   disabled,
   glassButtonClass,
   qrLogin,
+  providerName,
+  title,
+  imageLabel,
+  instructions,
+  onStart,
 }: {
   disabled: boolean
   glassButtonClass: string
-  qrLogin: ReturnType<typeof useNeteaseLoginFlow>
+  qrLogin: ReturnType<typeof useQrLoginFlow>
+  providerName: string
+  title: string
+  imageLabel: string
+  instructions: string
+  onStart: () => void
 }) {
   return (
     <div className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-3 sm:p-5 shadow-app-panel backdrop-blur-app-panel">
       <div>
-        <p className="text-xs text-app-muted">网易云音乐</p>
-        <h4 className="mt-2 text-lg font-semibold text-app-text">网易云扫码授权</h4>
+        <p className="text-xs text-app-muted">{providerName}</p>
+        <h4 className="mt-2 text-lg font-semibold text-app-text">{title}</h4>
       </div>
 
       <div className="mt-5 flex min-h-48 items-center justify-center rounded-app-2xl border border-app-border bg-app-panel-strong p-4">
         {qrLogin.qrImage ? (
           // The image is the current short-lived QR payload, already sized by the upstream renderer.
           // eslint-disable-next-line @next/next/no-img-element
-          <img alt="网易云授权二维码" className="size-40 rounded-app-xl bg-white p-2" src={qrLogin.qrImage} />
+          <img alt={imageLabel} className="size-40 rounded-app-xl bg-white p-2" src={qrLogin.qrImage} />
         ) : (
           <div className="text-center text-sm text-app-muted">
-            <p>生成二维码后，用网易云音乐 App 扫码确认授权。</p>
+            <p>{instructions}</p>
           </div>
         )}
       </div>
@@ -120,7 +171,7 @@ function NeteaseQrLoginPanel({
           size="lg"
           className={`${glassButtonClass} flex-1`}
           disabled={disabled || qrLogin.isLoading}
-          onClick={() => void qrLogin.startNeteaseQrLogin()}
+          onClick={onStart}
         >
           {qrLogin.isLoading ? <Loader2 className="animate-spin" /> : null}
           <span className="inline-block w-24 text-center">{qrLogin.qrImage ? '刷新二维码' : '生成二维码'}</span>

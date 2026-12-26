@@ -30,9 +30,9 @@ export const useRecommendStore = create<{
 }))
 
 export function preferredProvider(accounts: AccountSummary[], saved?: DiscoveryProvider): DiscoveryProvider {
-  const available = accounts.filter((binding) => binding.provider !== 'qq')
-  const initial = available.find((binding) => binding.authorizationStatus === 'AUTHORIZED') ?? available[0]
-  return saved ?? (initial?.provider === 'kugou' ? 'kugou' : 'netease')
+  const initial = accounts.find((binding) => binding.authorizationStatus === 'AUTHORIZED') ??
+    accounts.find((binding) => binding.provider !== 'qq')
+  return saved ?? initial?.provider ?? 'netease'
 }
 
 export function recommendKey(binding?: AccountSummary | null) {

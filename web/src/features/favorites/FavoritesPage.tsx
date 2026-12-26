@@ -57,7 +57,7 @@ function SitePlaylists({ id }: { id: string | null }) {
   }
 
   return (
-    <section ref={ref} className="mx-auto flex min-h-full w-full max-w-6xl flex-col pb-40 pt-10">
+    <section ref={ref} className="mx-auto flex min-h-full w-full max-w-6xl flex-col pb-40 pt-4 sm:pt-10">
       {id ? (
         <div><Button variant="ghost" size="sm" className="-ml-3" onClick={() => navigate()}><ArrowLeft />返回歌单</Button></div>
       ) : <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Playlists</p>}

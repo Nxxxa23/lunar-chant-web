@@ -6,7 +6,7 @@ import { accountStore, getAccountContext, useAccountState } from '@/features/aut
 import { notify } from '@/shared/api/notice'
 import type { MusicProvider, PlaylistImport, RemoteList } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
-import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
+import { discoveryPlatforms, getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import { AppDialog } from '@/shared/ui/AppDialog'
 import { Button } from '@/shared/ui/button'
 import { CachedImage } from '@/shared/ui/CachedImage'
@@ -40,8 +40,10 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
   reopen: () => void
 }) {
   const { session, generation } = useAccountState()
+  const providers = session.qqAuthorizationAvailable || session.accounts.some((item) => item.provider === 'qq')
+    ? discoveryPlatforms : discoveryPlatforms.filter((item) => item !== 'qq')
   const [provider, setProvider] = useState<MusicProvider>(() => initial[0]?.input.provider ??
-    session.accounts.find((item) => item.provider !== 'qq' && item.authorizationStatus === 'AUTHORIZED')?.provider ?? 'netease')
+    session.accounts.find((item) => item.authorizationStatus === 'AUTHORIZED')?.provider ?? 'netease')
   const [attempt, setAttempt] = useState(0)
   const [preview, setPreview] = useState<{ bindingId: string; lists: RemoteList[] }>()
   const [error, setError] = useState('')
@@ -149,7 +151,7 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
       </>}>
       {!progress && <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex rounded-app-pill border border-app-border bg-app-panel p-1">
-          {(['netease', 'kugou'] as const).map((value) => (
+          {providers.map((value) => (
             <Button key={value} variant={provider === value ? 'default' : 'ghost'} aria-pressed={provider === value}
               className="rounded-app-pill" size="sm" onClick={() => {
                 if (provider === value) return
@@ -167,8 +169,8 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
       </div>}
       {authorized && replaced && <p role="alert" className="text-sm">平台账号已更改，请重新选择歌单。</p>}
       {!authorized && <div className="flex flex-wrap items-center justify-between gap-2 rounded-app-xl bg-app-panel p-4 text-sm">
-        {binding ? name + '需要重新授权' : '绑定' + name + '后即可导入歌单'}
-        <Button asChild size="sm"><Link href={MUSIC_ACCOUNTS_PATH}>{binding ? '重新授权' : '去绑定'}</Link></Button>
+        {provider === 'qq' ? '导入QQ音乐歌单需要有效授权' : binding ? name + '需要重新授权' : '绑定' + name + '后即可导入歌单'}
+        <Button asChild size="sm"><Link href={MUSIC_ACCOUNTS_PATH}>{provider === 'qq' ? '查看授权' : binding ? '重新授权' : '去绑定'}</Link></Button>
       </div>}
       {authorized && !progress && (error ? <div role="alert" className="break-words text-sm">{error}
         <Button variant="ghost" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重试</Button></div> :

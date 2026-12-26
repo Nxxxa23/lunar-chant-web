@@ -10,18 +10,24 @@ import type {
   Versioned,
 } from "@/shared/contracts";
 
+const fixtureProviderLabels: Record<DiscoveryProvider, string> = {
+  netease: "网易",
+  kugou: "酷狗",
+  qq: "QQ",
+};
+
 function song(provider: DiscoveryProvider, id: number): Track {
-  const key = String(id);
+  const key = provider === "qq" ? "QqSong" + id : String(id);
   return {
     provider,
     id: provider + ":" + Buffer.from(key).toString("base64url"),
     providerTrackKey: key,
-    title: (provider === "netease" ? "网易" : "酷狗") + "曲目" + key,
+    title: fixtureProviderLabels[provider] + "曲目" + id,
     artists: ["演唱者"],
     album: null,
     durationMs: 120000,
     coverUrl: null,
-    providerData: {},
+    providerData: provider === "qq" ? { qqSongMid: key } : {},
   };
 }
 async function setup(page: Page, bound = false) {
@@ -186,7 +192,7 @@ test("VIP badges and playback reasons stay distinct on search and in the queue",
     ["白天", "day"],
   ]) {
     await page.goto("/settings");
-    await page.getByRole("button", { name: label, exact: true }).click();
+    await page.getByRole("button", { name: label, exact: true }).press("Enter");
     await expect(theme).toHaveAttribute("data-theme", mode);
     if (mode === "day") {
       await expect.poll(() => settings.data?.appearance.themeMode).toBe("day");
@@ -255,7 +261,7 @@ test("VIP badges and playback reasons stay distinct on search and in the queue",
   ).toBeVisible();
 });
 
-test("public search paginates, retries, deduplicates and restores URL and shared history", async ({
+test("unbound QQ search paginates, retries, deduplicates and restores URL and shared history", async ({
   page,
 }, info) => {
   const state = await setup(page);
@@ -278,7 +284,7 @@ test("public search paginates, retries, deduplicates and restores URL and shared
         items: cursor
           ? [song(provider, 20), song(provider, 21)]
           : Array.from({ length: 20 }, (_, i) => song(provider, i + 1)),
-        nextCursor: provider === "netease" ? "page-2" : null,
+        nextCursor: provider === "qq" ? "page-2" : null,
       },
     });
   });
@@ -290,12 +296,17 @@ test("public search paginates, retries, deduplicates and restores URL and shared
   await search.focus();
   await page.getByRole("button", { name: "删除历史记录 晴天" }).click();
   await expect.poll(() => state.history).toEqual(["夜曲"]);
+  await source.press("ArrowDown");
+  await source.press("End");
+  await source.press("Enter");
+  await expect(source).toHaveText("QQ 音乐");
   await search.fill("周杰伦");
-  await expect(page.getByText("网易曲目1", { exact: true })).toBeVisible();
+  await expect(page.getByText("QQ曲目1", { exact: true })).toBeVisible();
   expect(state.history).toEqual(["夜曲"]);
   await search.press("Enter");
-  await expect(page).toHaveURL(/search\?provider=netease&q=/);
-  await expect(main.getByText("网易曲目1", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/search\?provider=qq&q=/);
+  await expect(main.getByText("QQ曲目1", { exact: true })).toBeVisible();
+  await expect(main.getByText("QQ 音乐 · 搜索结果")).toBeVisible();
   await expect.poll(() => state.history).toEqual(["周杰伦", "夜曲"]);
   await main
     .getByRole("button", { name: "喜欢歌曲", exact: true })
@@ -306,36 +317,39 @@ test("public search paginates, retries, deduplicates and restores URL and shared
     .first()
     .click();
   await page.getByRole("dialog").getByRole("button", { name: /通勤/ }).click();
-  await expect.poll(() => state.saved).toEqual([song("netease", 1)]);
-  await expect.poll(() => state.favorite).toEqual([song("netease", 1)]);
+  await expect.poll(() => state.saved).toEqual([song("qq", 1)]);
+  await expect.poll(() => state.favorite).toEqual([song("qq", 1)]);
+  await main
+    .getByRole("button", { name: "播放歌曲", exact: true })
+    .first()
+    .click();
+  const notice = page.getByRole("region", { name: "操作提示" });
+  await expect(notice).toContainText("QQ音乐暂未开放授权，当前无法播放");
+  await expect(notice.getByRole("button", { name: "去绑定" })).toHaveCount(0);
   await main.evaluate((el) => (el.scrollTop = el.scrollHeight));
   await expect(main.getByText("平台繁忙")).toBeVisible();
   await main.getByRole("button", { name: "重试" }).click();
   await expect(main.getByText("已到末页")).toBeVisible();
-  await expect(main.getByText("网易曲目20", { exact: true })).toHaveCount(1);
-  await expect(main.getByText("网易曲目21", { exact: true })).toBeVisible();
-  expect(requests).toEqual([
-    "netease:null",
-    "netease:page-2",
-    "netease:page-2",
-  ]);
+  await expect(main.getByText("QQ曲目20", { exact: true })).toHaveCount(1);
+  await expect(main.getByText("QQ曲目21", { exact: true })).toBeVisible();
+  expect(requests).toEqual(["qq:null", "qq:page-2", "qq:page-2"]);
   await source.press("ArrowDown");
   await expect(platforms.getByRole("option", { selected: true })).toHaveText(
-    "网易云",
+    "QQ 音乐",
   );
-  await source.press("ArrowDown");
+  await source.press("ArrowUp");
   await source.press("Escape");
   await expect(platforms).toBeHidden();
   await expect(source).toBeFocused();
-  await expect(source).toHaveText("网易云");
+  await expect(source).toHaveText("QQ 音乐");
   await source.press("ArrowDown");
-  await source.press("End");
+  await source.press("ArrowUp");
   await source.press("Enter");
   await expect(main.getByText("酷狗曲目1", { exact: true })).toBeInViewport();
-  await expect(main.getByText("网易曲目1", { exact: true })).toHaveCount(0);
+  await expect(main.getByText("QQ曲目1", { exact: true })).toHaveCount(0);
   await page.goBack();
-  await expect(source).toHaveText("网易云");
-  await expect(main.getByText("网易曲目21", { exact: true })).toBeInViewport();
+  await expect(source).toHaveText("QQ 音乐");
+  await expect(main.getByText("QQ曲目21", { exact: true })).toBeInViewport();
   await page.goForward();
   await expect(source).toHaveText("酷狗");
   await expect(search).toHaveValue("周杰伦");
@@ -376,6 +390,29 @@ test("recommendation and search providers stay separate, carousel position survi
     "true",
   );
   await group.getByRole("button", { name: "网易云" }).click();
+  await expect(carousel.locator("[aria-current]")).toContainText("网易曲目2");
+  const qqSource = group.getByRole("button", { name: "QQ 音乐", exact: true });
+  const main = page.getByRole("main");
+  await qqSource.press("Enter");
+  await expect(main.getByText("QQ音乐推荐暂未开放授权。")).toBeVisible();
+  await expect(main.getByRole("link", { name: "绑定音乐账号" })).toHaveCount(0);
+  await expect(main.locator("[data-recommend-slide]")).toHaveAttribute(
+    "data-recommend-slide",
+    "forward",
+  );
+  await group.getByRole("button", { name: "酷狗" }).press("Enter");
+  await expect(page.getByText("酷狗曲目1")).toBeVisible();
+  await expect(main.locator("[data-recommend-slide]")).toHaveAttribute(
+    "data-recommend-slide",
+    "backward",
+  );
+  await qqSource.press("Enter");
+  await expect(main.getByText("QQ音乐推荐暂未开放授权。")).toBeVisible();
+  await page.reload();
+  await expect(qqSource).toHaveAttribute("aria-pressed", "true");
+  await expect(source).toHaveText("网易云");
+  await expect(main.getByText("QQ音乐推荐暂未开放授权。")).toBeVisible();
+  await group.getByRole("button", { name: "网易云" }).press("Enter");
   await expect(carousel.locator("[aria-current]")).toContainText("网易曲目2");
   await page.screenshot({
     animations: "disabled",

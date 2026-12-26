@@ -1,7 +1,7 @@
 import type { MembershipTier, PlaybackQuality } from '../lib/playbackQuality'
 
-// 远程歌曲最终交给 <audio> 播放时使用的展示格式。
-export type AudioFormat = 'mp3'
+// 音源解析前，曲目元数据无法确定浏览器最终收到的格式。
+export type AudioFormat = 'unknown' | 'mp3' | 'm4a' | 'flac' | 'ogg' | 'mp4'
 
 export type TrackSource = 'kugou' | 'netease' | 'qq'
 export type PlaybackRequirement = 'vip' | 'purchase'
@@ -10,7 +10,7 @@ export type TrackMembership = Exclude<MembershipTier, 'none' | 'unknown' | 'othe
 export interface Track {
   // id 是歌曲的稳定标识；酷狗歌曲优先使用 hash 生成。
   id: string
-  // source 表示歌曲来自哪个远程音乐源；当前阶段只接酷狗概念版。
+  // source 表示歌曲来自哪个远程音乐源。
   source?: TrackSource
   // title 是歌曲名。
   title: string

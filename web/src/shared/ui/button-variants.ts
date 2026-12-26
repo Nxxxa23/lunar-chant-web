@@ -11,6 +11,7 @@ export const buttonVariants = cva(
         subtle: 'bg-app-panel-strong text-app-text hover:brightness-105',
         ghost: 'border-transparent bg-transparent text-app-muted shadow-none backdrop-blur-0 hover:bg-app-panel hover:text-app-text',
         danger: 'bg-app-panel-strong text-app-muted hover:bg-app-danger-soft hover:text-app-text',
+        destructive: 'border-transparent bg-app-danger-solid text-white hover:bg-app-danger-solid-hover',
       },
       size: {
         default: 'h-10 px-4 py-2',

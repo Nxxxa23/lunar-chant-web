@@ -7,6 +7,7 @@ import type {
   MusicProvider,
   PlatformAuthResult,
   PlatformAuthState,
+  QqAuthChannel,
   SessionView,
 } from "@/shared/contracts";
 import {
@@ -24,6 +25,9 @@ const SMS_INTERVAL_MS = 10_000;
 export type LoginAttempt = {
   provider: MusicProvider;
   flow: AuthFlow;
+  channel?: QqAuthChannel;
+  controller?: AbortController;
+  cancelUpstream?: () => void;
   expires: number;
   queue: Promise<void>;
   state?: PlatformAuthState;
@@ -97,18 +101,29 @@ export function beginAttempt(
   request: Request,
   provider: MusicProvider,
   flow: AuthFlow,
+  channel?: QqAuthChannel,
 ) {
   const id = browserId(request) ?? newToken();
   const browser = loadBrowser(id);
   const attempt: LoginAttempt = {
     provider,
     flow,
+    channel,
+    controller: channel ? new AbortController() : undefined,
     queue: Promise.resolve(),
     expires: Date.now() + REPLAY_WINDOW_MS,
     nextPollAt: 0,
   };
+  clearCurrentAttempt(browser);
   browser.current = attempt;
   return { id, browser, attempt };
+}
+
+export function clearCurrentAttempt(browser: BrowserState): void {
+  const current = browser.current;
+  browser.current = undefined;
+  current?.controller?.abort();
+  current?.cancelUpstream?.();
 }
 
 function loadBrowser(id: string): BrowserState {
@@ -207,7 +222,7 @@ export function changeBrowserSession<T>(
 
   const task = serializeMutation(browser, async () => {
     const result = await run(browser);
-    browser.current = undefined;
+    clearCurrentAttempt(browser);
     return result;
   });
   if (create) void task.finally(() => {

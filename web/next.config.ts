@@ -11,7 +11,7 @@ export default function config(phase: string): NextConfig {
         ? new Date().toISOString()
         : "1970-01-01T00:00:00.000Z",
     },
-    serverExternalPackages: ["@neteasecloudmusicapienhanced/api"],
+    serverExternalPackages: ["@neteasecloudmusicapienhanced/api", "qqmusic-api-enhanced"],
     cacheComponents: true,
     partialPrefetching: true,
     turbopack: {

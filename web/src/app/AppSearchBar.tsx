@@ -11,7 +11,7 @@ import { rememberPreview, searchUrl, uniqueSongs } from '@/features/search/Searc
 import { notify } from '@/shared/api/notice'
 import type { AccountContext, DiscoveryProvider, SearchResult } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
-import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
+import { getMusicProviderLabel, isDiscoveryProvider } from '@/shared/lib/musicProvider'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { Button } from '@/shared/ui/button'
 import { PlatformSelector } from '@/shared/ui/PlatformSelector'
@@ -27,7 +27,7 @@ export function AppSearchBar() {
   const resultsPage = usePathname() === '/search'
   const q = resultsPage ? params.get('q')?.trim() ?? '' : ''
   const source = resultsPage ? params.get('provider') : null
-  const routeProvider = source === 'kugou' || source === 'netease' ? source : undefined
+  const routeProvider = isDiscoveryProvider(source) ? source : undefined
   useEffect(() => {
     const account = getAccountContext()
     if (routeProvider && account) saveProvider(account, routeProvider)
@@ -49,6 +49,7 @@ function SearchBox({ account, initial, routeQuery }: {
   const router = useRouter()
   const container = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const previewRequest = useRef<AbortController | null>(null)
   const [keyword, setKeyword] = useState(routeQuery ?? '')
   const [provider, setProvider] = useState(initial)
   const [open, setOpen] = useState(false)
@@ -74,6 +75,7 @@ function SearchBox({ account, initial, routeQuery }: {
   useEffect(() => {
     if (!open || !query) return
     const controller = new AbortController()
+    previewRequest.current = controller
     const timer = window.setTimeout(async () => {
       try {
         const result = await searchTracks({ accountId, revision }, { provider, q: query, limit: 20 }, controller.signal)
@@ -82,7 +84,11 @@ function SearchBox({ account, initial, routeQuery }: {
         if (!controller.signal.aborted) setOutcome({ error: getErrorMessage(error, '搜索失败，请重试。', '搜索' + getMusicProviderLabel(provider) + '歌曲') })
       }
     }, 280)
-    return () => { clearTimeout(timer); controller.abort() }
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+      if (previewRequest.current === controller) previewRequest.current = null
+    }
   }, [query, provider, keyword, open, accountId, revision, attempt])
 
   function record(q: string) {
@@ -99,9 +105,13 @@ function SearchBox({ account, initial, routeQuery }: {
     input.current?.blur()
     router.push(searchUrl(provider, q))
   }
+  function clearPreview() {
+    previewRequest.current?.abort()
+    setOutcome(undefined)
+  }
   function change(next: DiscoveryProvider) {
     if (next === provider) return
-    setOutcome(undefined)
+    clearPreview()
     setProvider(next)
     saveProvider(account, next)
     if (routeQuery !== null && query) {
@@ -122,7 +132,7 @@ function SearchBox({ account, initial, routeQuery }: {
         <span className="h-4 w-px shrink-0 bg-app-border-strong max-[360px]:hidden" />
         <input ref={input} type="search" aria-label="搜索音乐" maxLength={100} placeholder="搜索音乐"
           className="min-w-0 flex-1 bg-transparent text-sm text-app-text outline-none placeholder:text-app-muted"
-          value={keyword} onChange={(event) => { setKeyword(event.target.value); setOpen(true); setOutcome(undefined) }}
+          value={keyword} onChange={(event) => { clearPreview(); setKeyword(event.target.value); setOpen(true) }}
           onFocus={() => setOpen(true)} onClick={() => setOpen(true)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); submit(query) }

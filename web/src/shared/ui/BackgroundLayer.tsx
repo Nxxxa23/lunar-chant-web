@@ -84,6 +84,6 @@ function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; sh
 
 function DefaultBackground() {
   return (
-    <div className="h-full w-full bg-[radial-gradient(circle_at_18%_16%,var(--color-accent-soft),transparent_30%),radial-gradient(circle_at_78%_30%,rgba(255,255,255,0.08),transparent_34%),linear-gradient(135deg,var(--color-bg),var(--color-bg-soft)_54%,var(--color-panel-strong))]" />
+    <div className="h-full w-full bg-[radial-gradient(circle_at_18%_16%,var(--background-glow),transparent_30%),radial-gradient(circle_at_78%_30%,rgba(255,255,255,0.08),transparent_34%),linear-gradient(135deg,var(--color-bg),var(--color-bg-soft)_54%,var(--background-end,var(--color-panel-strong)))]" />
   )
 }

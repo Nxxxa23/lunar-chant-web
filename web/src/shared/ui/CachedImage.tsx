@@ -22,6 +22,7 @@ function CachedImageElement({ alt = '', className, decoding = 'async', loading =
       decoding={decoding}
       loading={loading}
       alt={alt}
+      data-loaded={isLoaded || undefined}
       src={src}
       onLoad={(event) => {
         markImageLoaded(src)

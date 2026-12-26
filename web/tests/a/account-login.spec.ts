@@ -107,6 +107,13 @@ test("a visitor can register and return to the original path without platform re
   await expect(
     page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeInViewport();
+  const qqAccount = page.getByRole("article", { name: "QQ 音乐", exact: true });
+  await expect(qqAccount).toContainText("扫码绑定暂未开放");
+  await qqAccount.getByRole("button", { name: "授权说明" }).click();
+  const qqAuthorization = page.getByRole("dialog", { name: "QQ音乐授权" });
+  await expect(qqAuthorization).toContainText("手机QQ和微信扫码绑定暂不可用");
+  await page.keyboard.press("Escape");
+  await expect(qqAuthorization).toHaveCount(0);
   expect(platformCalls).toEqual([]);
 });
 
@@ -205,6 +212,98 @@ function attempt(
     ...extra,
   };
 }
+
+test("QQ switches scan channels, discards the old confirmation and renews the selected channel", async ({
+  page,
+}) => {
+  const availableSession = { ...signedIn, qqAuthorizationAvailable: true };
+  const confirmed = { ...availableSession, accounts: [qq], bindingRevision: 1 };
+  const stale = {
+    ...confirmed,
+    accounts: [{ ...qq, nickname: "旧二维码结果" }],
+  };
+  const starts: unknown[] = [];
+  const canceled: string[] = [];
+  let releaseQq!: () => void;
+  let qqPolling = false;
+  let finishWechat = false;
+  const holdQq = new Promise<void>((resolve) => {
+    releaseQq = resolve;
+  });
+
+  await page.route(accountRoutes, async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/session")
+      return route.fulfill({ json: availableSession });
+    if (pathname === "/api/v1/auth/attempts") {
+      starts.push(route.request().postDataJSON());
+      return route.fulfill({
+        json: attempt("scan-" + starts.length, "pending", {
+          qrUrl,
+          pollAfterMs: 100,
+        }),
+      });
+    }
+    if (route.request().method() === "DELETE") {
+      canceled.push(pathname);
+      return route.fulfill({ status: 204 });
+    }
+    if (pathname.endsWith("/scan-1/poll")) {
+      qqPolling = true;
+      await holdQq;
+      return route.fulfill({
+        json: attempt("scan-1", "confirmed", { session: stale }),
+      });
+    }
+    if (pathname.endsWith("/scan-2/poll")) {
+      return route.fulfill({
+        status: 404,
+        json: {
+          code: "RESOURCE_NOT_FOUND",
+          message: "扫码尝试已失效",
+          requestId: "fixture",
+        },
+      });
+    }
+    return route.fulfill({
+      json: finishWechat
+        ? attempt("scan-3", "confirmed", { session: confirmed })
+        : attempt("scan-3", "scanned", { pollAfterMs: 100 }),
+    });
+  });
+
+  await page.goto("/profile#music-accounts");
+  await page.getByRole("button", { name: "绑定QQ 音乐", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "绑定QQ 音乐" });
+  await expect(
+    dialog.getByRole("button", { name: "手机QQ扫码", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("button", { name: "生成二维码", exact: true }).click();
+  await expect(dialog.getByAltText("手机QQ授权二维码")).toBeVisible();
+  await expect.poll(() => qqPolling).toBe(true);
+  try {
+    await dialog.getByRole("button", { name: "微信扫码", exact: true }).click();
+    await expect(dialog.getByAltText("手机QQ授权二维码")).toHaveCount(0);
+    await expect(dialog.getByAltText("微信授权二维码")).toBeVisible();
+    await expect.poll(() => canceled).toContain("/api/v1/auth/attempts/scan-1");
+    await expect
+      .poll(() => starts)
+      .toEqual([
+        { provider: "qq", flow: "qr", channel: "qq" },
+        { provider: "qq", flow: "qr", channel: "wechat" },
+        { provider: "qq", flow: "qr", channel: "wechat" },
+      ]);
+  } finally {
+    releaseQq();
+  }
+  await expect(dialog.getByText("已扫码，请在手机上确认授权。")).toBeVisible();
+  await expect(page.getByText("旧二维码结果", { exact: false })).toHaveCount(0);
+  finishWechat = true;
+  await expect(
+    page.getByRole("article", { name: "QQ 音乐 · 测试QQ" }),
+  ).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+});
 
 test("QR polls immediately, shows confirmation and expiry, then returns to the current page", async ({
   page,
@@ -683,7 +782,9 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
     page.getByRole("heading", { name: "QQ 音乐 · 测试QQ" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "QQ 音乐", exact: true }),
+    page
+      .getByRole("region", { name: "账号与音乐平台" })
+      .getByRole("button", { name: "QQ 音乐", exact: true }),
   ).toHaveCount(0);
 });
 

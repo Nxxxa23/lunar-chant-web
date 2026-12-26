@@ -150,7 +150,7 @@ body {
     animation: recommend-platform-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  [data-recommend-slide="netease"] {
+  [data-recommend-slide="backward"] {
     --recommend-slide-x: -14px;
   }
 }
@@ -471,6 +471,32 @@ select {
 .player-skip-control-motion:active[data-skip-direction="next"] {
   animation: lunarchant-player-skip-right 280ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
+
+.media-shade { @apply bg-gradient-to-t from-black/84 via-black/32 to-black/10; }
+.media-shade-recommend { @apply via-black/20 to-white/8; }
+.media-caption { color: white; }
+.media-subtitle { color: rgb(255 255 255 / 85%); }
+
+/* 日间只在已载入的封面上给文字垫底。遮罩随标题换行增高。 */
+[data-theme="day"] .media-shade { display: none; }
+[data-theme="day"] .media-caption {
+  color: var(--color-text);
+  --subtitle: var(--color-text-muted);
+  background: linear-gradient(transparent, var(--color-panel-strong) 45%);
+}
+[data-theme="day"] .media-subtitle { color: var(--subtitle); }
+[data-theme="day"] .media-card:has(> img[data-loaded]) .media-caption {
+  color: white;
+  --subtitle: rgb(255 255 255 / 90%);
+  background: var(--caption-shade);
+  padding-top: var(--caption-fade);
+}
+
+@media (max-height: 530px) {
+  .auth-entry-content > section { padding-top: 8px; }
+}
+
+[data-fullscreen-player] :focus-visible { outline-color: var(--player-control-text); }
 
 .player-control-button {
   @apply border-player-control-border bg-player-control-bg text-player-control-text shadow-player-control;

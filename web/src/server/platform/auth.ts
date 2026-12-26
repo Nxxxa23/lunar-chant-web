@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { AuthAttempt, AuthFlow, AuthStatus, MusicProvider, PlatformAuthContext, PlatformAuthResult, PlatformAuthState } from '@/shared/contracts'
+import type { AuthAttempt, AuthStatus, PlatformAuthContext, PlatformAuthInput, PlatformAuthResult, PlatformAuthState } from '@/shared/contracts'
 import type { AuthSession } from '@/shared/types'
 import { getKugouVerifyInfo, loginKugouByCode, sendKugouCaptcha, verifyKugouUserInfo } from './kugouService'
 import { checkNeteaseQrLogin, createNeteaseQrImage, getNeteaseQrKey, loginNeteaseByCaptcha, sendNeteaseCaptcha } from './neteaseService'
+import { cancelQqAuth, pollQqAuth, startQqAuth } from './qqAuth'
 import { PlatformError } from './request'
 
 const QR_POLL_INTERVAL_MS = 1_800
@@ -49,12 +50,18 @@ async function sendKugouSms(attempt: AuthAttempt, context: PlatformAuthContext, 
   }
 }
 
-export async function startAuth({ provider, flow, phone }: { provider: MusicProvider; flow: AuthFlow; phone?: string }): Promise<PlatformAuthResult> {
+export async function startAuth({ provider, flow, channel, phone }: PlatformAuthInput): Promise<PlatformAuthResult> {
   const attempt: AuthAttempt = {
     id: randomUUID(),
     status: 'pending',
     expiresAt: new Date(Date.now() + (flow === 'qr' ? QR_LIFETIME_MS : SMS_LIFETIME_MS)).toISOString(),
   }
+
+  if (provider === 'qq') {
+    if (flow === 'qr' && (channel === 'qq' || channel === 'wechat')) return startQqAuth(attempt, channel)
+    throw new PlatformError(400, 'AUTH_FLOW_UNSUPPORTED', '请选择QQ音乐扫码方式')
+  }
+  if (channel !== undefined) throw new PlatformError(400, 'AUTH_FLOW_UNSUPPORTED', '该平台不支持此登录方式')
 
   if (flow === 'qr' && provider === 'netease') {
     const { key } = await getNeteaseQrKey()
@@ -65,7 +72,7 @@ export async function startAuth({ provider, flow, phone }: { provider: MusicProv
     }
   }
 
-  if (flow !== 'sms' || provider === 'qq') {
+  if (flow !== 'sms') {
     throw new PlatformError(400, 'AUTH_FLOW_UNSUPPORTED', '该平台不支持此登录方式')
   }
 
@@ -86,6 +93,9 @@ function isExpired(attempt: AuthAttempt) {
 
 export async function pollAuth({ provider, attempt, context }: PlatformAuthState): Promise<PlatformAuthResult> {
   if (isExpired(attempt)) return publicState(attempt, { flow: context.flow }, 'expired')
+  if (provider === 'qq' && context.flow === 'qr' && ['pending', 'scanned'].includes(attempt.status)) {
+    return pollQqAuth(attempt, context)
+  }
   if (provider !== 'netease' || context.flow !== 'qr' || !context.qrKey || !['pending', 'scanned'].includes(attempt.status)) {
     throw new PlatformError(409, 'INVALID_AUTH_STATE', '当前登录尝试无法轮询')
   }
@@ -98,6 +108,12 @@ export async function pollAuth({ provider, attempt, context }: PlatformAuthState
   return {
     attempt: { ...attempt, status: result.status === 'scanned' ? 'scanned' : 'pending' },
     context,
+  }
+}
+
+export async function cancelAuth({ provider, attempt, context }: PlatformAuthState) {
+  if (provider === 'qq' && context.flow === 'qr' && context.qqAttemptId && ['pending', 'scanned'].includes(attempt.status)) {
+    await cancelQqAuth(context)
   }
 }
 

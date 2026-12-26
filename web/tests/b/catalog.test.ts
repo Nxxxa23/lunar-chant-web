@@ -7,6 +7,7 @@ import {
   resolveSource,
   search,
 } from "../../src/server/platform/catalog";
+import { PlatformError } from "../../src/server/platform/request";
 import {
   fromProviderTrack,
   toViewTrack,
@@ -173,6 +174,475 @@ test("search preserves confirmed playback requirements and ignores paid sound qu
       requirements,
     );
   }
+});
+
+function qqSong(songmid: string, songid: number) {
+  return {
+    songmid,
+    songid,
+    strMediaMid: "Media" + songid,
+    songname: "Song " + songid,
+    singer: [{ name: "First singer" }, { name: "Second singer" }],
+    albumname: "Album " + songid,
+    albummid: "Album" + songid,
+    interval: 269,
+  };
+}
+
+function qqSearchResponse(list: unknown[], totalnum: number) {
+  return Response.json({
+    code: 0,
+    data: { qc: [], song: { list, totalnum, curnum: list.length + 8 } },
+  });
+}
+
+test("QQ search retains all 62 case-sensitive MIDs across oversize upstream pages", async (t) => {
+  const rows = Array.from({ length: 62 }, (_, i) =>
+    qqSong(i === 0 ? "TrackA" : i === 1 ? "trackA" : "Track" + i, i + 1),
+  );
+  const pages = [rows.slice(0, 20), rows.slice(20, 42), rows.slice(42)];
+  const requests: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(url.pathname, "/soso/fcgi-bin/client_search_cp");
+    assert.equal(url.searchParams.get("w"), "晴天");
+    assert.equal(url.searchParams.get("n"), "20");
+    assert.equal(new Headers(init.headers).has("Cookie"), false);
+    const page = Number(url.searchParams.get("p"));
+    requests.push(page);
+    return qqSearchResponse(pages[page - 1], 60);
+  });
+
+  const query = { provider: "qq", q: "晴天", limit: 20 } as const;
+  const first = await search(query);
+  assert.ok(first.nextCursor);
+  for (const change of [
+    { provider: "kugou" as const },
+    { q: "夜曲" },
+    { limit: 19 },
+  ]) {
+    await assert.rejects(
+      search({ ...query, cursor: first.nextCursor, ...change }),
+      {
+        code: "INVALID_CURSOR",
+      },
+    );
+  }
+
+  const second = await search({ ...query, cursor: first.nextCursor });
+  assert.ok(second.nextCursor);
+  const third = await search({ ...query, cursor: second.nextCursor });
+  assert.ok(third.nextCursor);
+  const last = await search({ ...query, cursor: third.nextCursor });
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual(requests, [1, 2, 3]);
+  assert.deepEqual(
+    [
+      first.items.length,
+      second.items.length,
+      third.items.length,
+      last.items.length,
+    ],
+    [20, 20, 20, 2],
+  );
+  assert.deepEqual(
+    [...first.items, ...second.items, ...third.items, ...last.items].map(
+      (track) => track.id,
+    ),
+    rows.map((row) => trackId("qq", row.songmid)),
+  );
+  const track = first.items[0];
+  assert.deepEqual(track.artists, ["First singer", "Second singer"]);
+  assert.deepEqual(track.providerData, { songId: "1", mediaMid: "Media1" });
+  assert.equal(track.album, "Album 1");
+  assert.match(track.coverUrl ?? "", /Album1[.]jpg$/);
+  assert.equal(track.durationMs, 269_000);
+  assert.deepEqual(fromProviderTrack("qq", toViewTrack(track)), track);
+});
+
+test("QQ search skips duplicate pages, retries the same cursor and detects a changed partial page", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const [a, b, c, d, e, f] = ["a", "b", "c", "d", "e", "f"].map((mid, i) =>
+    qqSong(mid, i + 1),
+  );
+  let changed = false;
+  let fail = false;
+  const called: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    const page = Number(url.searchParams.get("p"));
+    called.push(page);
+    if (fail) return Response.json({ code: 500 }, { status: 503 });
+    return qqSearchResponse(
+      [[a, b], [a, b], changed ? [e, d, c] : [c, d, e], [a, f]][page - 1],
+      8,
+    );
+  });
+  const query = { provider: "qq", q: "repeat", limit: 2 } as const;
+  const first = await search(query);
+  const second = await search({ ...query, cursor: first.nextCursor });
+  assert.ok(second.nextCursor);
+  assert.deepEqual(
+    second.items.map((track) => track.providerTrackKey),
+    ["c", "d"],
+  );
+  assert.deepEqual(called, [1, 2, 3]);
+
+  fail = true;
+  await assert.rejects(search({ ...query, cursor: second.nextCursor }), {
+    code: "UPSTREAM_UNAVAILABLE",
+  });
+  fail = false;
+  changed = true;
+  const cached = await search({ ...query, cursor: second.nextCursor });
+  assert.deepEqual(
+    cached.items.map((track) => track.providerTrackKey),
+    ["e", "f"],
+  );
+  t.mock.timers.tick(46_000);
+  await assert.rejects(search({ ...query, cursor: second.nextCursor }), {
+    code: "SEARCH_RESULTS_CHANGED",
+    status: 409,
+  });
+  changed = false;
+  const third = await search({ ...query, cursor: second.nextCursor });
+  assert.deepEqual(
+    third.items.map((track) => track.providerTrackKey),
+    ["e", "f"],
+  );
+  assert.equal(third.nextCursor, null);
+});
+
+test("QQ search bounds the number of repeated pages", async (t) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+    qqSearchResponse([qqSong("mid", 1)], 600),
+  );
+  const query = { provider: "qq", q: "repeat", limit: 1 } as const;
+  const first = await search(query);
+  assert.ok(first.nextCursor);
+  assert.deepEqual(await search({ ...query, cursor: first.nextCursor }), {
+    items: [],
+    nextCursor: null,
+  });
+  assert.equal(fetchMock.mock.callCount(), 5);
+});
+
+test("QQ search can continue past the upstream reported cap of 600", async (t) => {
+  const pages: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    const page = Number(url.searchParams.get("p"));
+    pages.push(page);
+    const start = (page - 1) * 50;
+    const length = Math.min(Math.max(601 - start, 0), 50);
+    return qqSearchResponse(
+      Array.from({ length }, (_, offset) =>
+        qqSong("mid" + (start + offset), start + offset + 1),
+      ),
+      600,
+    );
+  });
+  const query = { provider: "qq", q: "晴天", limit: 50 } as const;
+  let cursor: string | null = null;
+  for (let page = 1; page <= 12; page++) {
+    const result = await search({ ...query, cursor });
+    assert.equal(result.items.length, 50);
+    assert.ok(result.nextCursor);
+    cursor = result.nextCursor;
+  }
+  const last = await search({ ...query, cursor });
+  assert.deepEqual(
+    last.items.map((track) => track.providerTrackKey),
+    ["mid600"],
+  );
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual(
+    pages,
+    Array.from({ length: 14 }, (_, i) => i + 1),
+  );
+});
+
+test("QQ search distinguishes missing rows and failures from a real empty search", async (t) => {
+  let body: object = { code: 0, data: { qc: [], song: { totalnum: 0 } } };
+  t.mock.method(globalThis, "fetch", async () => Response.json(body));
+  const query = { provider: "qq", q: "empty" } as const;
+  await assert.rejects(search(query), { code: "UPSTREAM_UNAVAILABLE" });
+  body = { code: 0, subcode: 4000, data: { song: { list: [], totalnum: 0 } } };
+  await assert.rejects(search(query), {
+    code: "UPSTREAM_UNAVAILABLE",
+    details: {
+      provider: "qq",
+      operation: "qq-search",
+      upstreamStatus: 200,
+      upstreamCode: 0,
+      upstreamSubcode: 4000,
+    },
+  });
+  body = { code: 0, data: { qc: [], song: { list: [], totalnum: 0 } } };
+  assert.deepEqual(await search(query), { items: [], nextCursor: null });
+});
+
+test("QQ playback requests the chosen quality and reports only the returned profile", async (t) => {
+  const provider = "qq" as const;
+  const track = {
+    id: trackId(provider, "SongMid"),
+    provider,
+    providerTrackKey: "SongMid",
+    title: "QQ track",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: 240_000,
+    providerData: { mediaMid: "MediaMid" },
+  };
+  const requested: string[] = [];
+  let standardAvailable = true;
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    const input = JSON.parse(url.searchParams.get("data") ?? "null");
+    const [filename] = input.req_0.param.filename;
+    requested.push(filename);
+    const available =
+      filename.startsWith("C400") ||
+      (standardAvailable && filename.startsWith("M500"));
+    return Response.json({
+      code: 0,
+      req_0: {
+        code: 0,
+        data: {
+          sip: ["https://music.qq.com/"],
+          midurlinfo: [{ songmid: "SongMid", purl: available ? filename : "" }],
+        },
+      },
+    });
+  });
+  const input = { provider, credential: "fixture", track };
+  assert.equal(
+    (await resolveSource({ ...input, quality: "128" })).quality,
+    "128",
+  );
+  assert.deepEqual(requested.splice(0), ["M500SongMidMediaMid.mp3"]);
+  assert.equal(
+    (await resolveSource({ ...input, quality: "320" })).quality,
+    "128",
+  );
+  assert.deepEqual(requested.splice(0), [
+    "M800SongMidMediaMid.mp3",
+    "M500SongMidMediaMid.mp3",
+  ]);
+  standardAvailable = false;
+  const fallback = await resolveSource({ ...input, quality: "128" });
+  assert.match(fallback.url, /C400SongMidMediaMid[.]m4a$/);
+  assert.equal(fallback.quality, "qq-smooth");
+  assert.deepEqual(requested.splice(0), [
+    "M500SongMidMediaMid.mp3",
+    "C400SongMidMediaMid.m4a",
+  ]);
+  assert.equal(
+    (await resolveSource({ ...input, quality: "qq-smooth" })).quality,
+    "qq-smooth",
+  );
+  assert.deepEqual(requested, ["C400SongMidMediaMid.m4a"]);
+});
+
+test("QQ playback refuses preview-only streams and retains platform failure codes", async (t) => {
+  const provider = "qq" as const;
+  const track = {
+    id: trackId(provider, "SongMid"),
+    provider,
+    providerTrackKey: "SongMid",
+    title: "QQ track",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: 180_000,
+    providerData: {},
+  };
+  let body: object = {
+    code: 0,
+    req_0: {
+      code: 0,
+      data: {
+        sip: ["https://music.qq.com/"],
+        midurlinfo: [{ songmid: "SongMid", purl: "RS02Synthetic.mp3" }],
+      },
+    },
+  };
+  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+    Response.json(body),
+  );
+  const input = {
+    provider,
+    credential: "fixture",
+    track,
+    quality: "128" as const,
+  };
+  await assert.rejects(resolveSource(input), {
+    status: 403,
+    code: "TRACK_ACCESS_RESTRICTED",
+    message: "QQ音乐本次只返回试听音源，无法完整播放。",
+  });
+  assert.equal(fetchMock.mock.callCount(), 2);
+
+  for (const upstream of [
+    { code: 500001 },
+    { code: 0, req_0: { code: 500001 } },
+  ]) {
+    body = upstream;
+    await assert.rejects(
+      resolveSource(input),
+      (error) =>
+        error instanceof PlatformError &&
+        error.code === "UPSTREAM_UNAVAILABLE" &&
+        error.details?.operation === "qq-source" &&
+        error.details?.upstreamStatus === 200 &&
+        error.details?.upstreamCode === 500001,
+    );
+  }
+  assert.equal(fetchMock.mock.callCount(), 4);
+});
+
+test("QQ public recommendation sections have separate sources and independent errors", async (t) => {
+  let risingFails = false;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(String(url), "https://u.y.qq.com/cgi-bin/musicu.fcg");
+    assert.equal(new Headers(init.headers).has("cookie"), false);
+    const { req_0: request } = JSON.parse(String(init.body));
+    if (request.method === "get_new_song_info") {
+      assert.deepEqual(request.param, { type: 5 });
+      const fresh = qqSong("Fresh", 1);
+      return Response.json({
+        code: 0,
+        req_0: { code: 0, data: { songlist: [fresh, fresh] } },
+      });
+    }
+    assert.equal(request.method, "GetDetail");
+    assert.deepEqual(request.param, {
+      topid: 62,
+      offset: 0,
+      num: 18,
+      period: "",
+    });
+    return risingFails
+      ? Response.json({ code: 503 }, { status: 503 })
+      : Response.json({
+          code: 0,
+          req_0: {
+            code: 0,
+            data: {
+              data: { title: "飙升榜" },
+              songInfoList: [qqSong("Rising", 2)],
+            },
+          },
+        });
+  });
+  const input = { provider: "qq", credential: "fixture" } as const;
+  const { sections } = await recommendations(input);
+  assert.deepEqual(
+    sections.map((section) => section.key),
+    ["vip", "private", "treasure", "trend"],
+  );
+  assert.deepEqual(
+    sections.map((section) =>
+      section.items.map((track) => track.providerTrackKey),
+    ),
+    [[], [], ["Fresh"], ["Rising"]],
+  );
+  assert.ok(
+    sections
+      .slice(0, 2)
+      .every(
+        ({ error }) => error?.code === "QQ_PERSONAL_RECOMMENDATION_UNAVAILABLE",
+      ),
+  );
+  risingFails = true;
+  const partial = await recommendations(input);
+  assert.deepEqual(partial.sections[2], sections[2]);
+  assert.equal(partial.sections[3].error?.code, "UPSTREAM_UNAVAILABLE");
+});
+
+test("QQ lyrics align available plain text, distinguish confirmed empty responses and retain business errors", async (t) => {
+  const provider = "qq" as const;
+  const track = {
+    provider,
+    id: trackId(provider, "SongMid"),
+    providerTrackKey: "SongMid",
+    title: "Lyrics",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: null,
+    providerData: {},
+  };
+  let body: Record<string, unknown> = {
+    code: 0,
+    lyric: Buffer.from("[00:01.20]甲\n[00:02.00]乙\n[00:03.40]丙").toString(
+      "base64",
+    ),
+    trans: "[00:03.400]three\n[00:01.2]one",
+    roma: "[00:02.000]yi",
+  };
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.pathname, "/lyric/fcgi-bin/fcg_query_lyric_new.fcg");
+    assert.equal(url.searchParams.get("songmid"), "SongMid");
+    return Response.json(body);
+  });
+  const input = { provider, track, credential: "" };
+  assert.deepEqual(await lyrics(input), {
+    lines: [
+      { time: 1.2, text: "甲", translation: "one" },
+      { time: 2, text: "乙", romanization: "yi" },
+      { time: 3.4, text: "丙", translation: "three" },
+    ],
+  });
+  body = { code: 0, lyric: "" };
+  assert.deepEqual(await lyrics(input), { lines: [] });
+  body = { code: 0, subcode: 4000, lyric: "" };
+  await assert.rejects(lyrics(input), {
+    code: "UPSTREAM_UNAVAILABLE",
+    details: {
+      provider: "qq",
+      operation: "qq-lyrics",
+      upstreamStatus: 200,
+      upstreamCode: 0,
+      upstreamSubcode: 4000,
+    },
+  });
+  body = { code: 0, lyric: "AAAA" };
+  await assert.rejects(lyrics(input), { code: "PLATFORM_INVALID_RESPONSE" });
+});
+
+test("QQ search fills missing Song MID by numeric ID and never substitutes a media MID", async (t) => {
+  let detailsAvailable = true;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: RequestInfo | URL, init: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "c.y.qq.com")
+        return qqSearchResponse([{ songid: 97773, media_mid: "OtherMID" }], 1);
+      assert.equal(url.hostname, "u.y.qq.com");
+      const request = JSON.parse(String(init.body));
+      assert.equal(request.req_0.method, "CgiGetTrackInfo");
+      assert.deepEqual(request.req_0.param.ids, [97773]);
+      return Response.json({
+        code: 0,
+        req_0: {
+          code: 0,
+          data: {
+            tracks: detailsAvailable
+              ? [{ id: 97773, mid: "RealMID", file: { media_mid: "OtherMID" } }]
+              : [],
+          },
+        },
+      });
+    },
+  );
+  const query = { provider: "qq", q: "晴天" } as const;
+  const result = await search(query);
+  assert.equal(result.items[0].id, trackId("qq", "RealMID"));
+  assert.deepEqual(result.items[0].providerData, {
+    songId: "97773",
+    mediaMid: "OtherMID",
+  });
+  detailsAvailable = false;
+  await assert.rejects(search(query), { code: "UPSTREAM_UNAVAILABLE" });
 });
 
 test("NetEase falls back to the highest complete stream below the requested quality", async (t) => {

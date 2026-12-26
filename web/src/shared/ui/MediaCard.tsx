@@ -16,7 +16,7 @@ export function MediaCard({ active = false, children, className, coverUrl, overl
   return (
     <article
       className={cn(
-        'relative overflow-hidden rounded-[32px] border border-app-border bg-app-panel-strong shadow-app-panel transition',
+        'media-card relative overflow-hidden rounded-[32px] border border-app-border bg-app-panel-strong shadow-app-panel transition',
         active && 'ring-2 ring-app-border-strong',
         className,
       )}
@@ -24,7 +24,7 @@ export function MediaCard({ active = false, children, className, coverUrl, overl
     >
       {fallback}
       {coverUrl ? <CachedImage src={coverUrl} alt="" imageSize={320} className="absolute inset-0 size-full object-cover" /> : null}
-      <div className={cn('absolute inset-0 bg-gradient-to-t from-black/84 via-black/32 to-black/10', overlayClassName)} />
+      <div className={cn('absolute inset-0', overlayClassName ?? 'media-shade')} />
       {children}
     </article>
   )

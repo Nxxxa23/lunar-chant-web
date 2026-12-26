@@ -65,7 +65,7 @@ class HistoryService {
 
   Summary summary(SessionHeaders headers, String tz, String provider) {
     if (!ZoneId.getAvailableZoneIds().contains(tz)
-        || !List.of("netease", "kugou").contains(provider)) {
+        || !List.of("netease", "kugou", "qq").contains(provider)) {
       throw ApiFailure.invalidRequest();
     }
     ZoneId zone = ZoneId.of(tz);

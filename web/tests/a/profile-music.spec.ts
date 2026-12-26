@@ -160,6 +160,17 @@ test("likes filter the complete list, persist locally and support undo", async (
   const main = page.getByRole("main");
   await expect(main.getByText("104 首歌曲")).toBeVisible();
   await expect(main.getByText("曲目 999", { exact: true })).toHaveCount(0);
+  const sources = main.getByRole("group", { name: "喜欢平台" });
+  await expect(sources.getByRole("button")).toHaveCount(4);
+  const qqSource = sources.getByRole("button", {
+    name: "QQ 音乐",
+    exact: true,
+  });
+  await qqSource.press("Enter");
+  await expect(main.getByText("0 首歌曲")).toBeVisible();
+  await page.reload();
+  await expect(qqSource).toHaveAttribute("aria-pressed", "true");
+  await expect(main.getByText("0 首歌曲")).toBeVisible();
   await main.getByRole("button", { name: "网易云", exact: true }).click();
   const filter = main.getByPlaceholder("筛选歌曲");
   for (const keyword of [target.title, target.artists[0], target.album!]) {
@@ -456,12 +467,27 @@ test("history preserves two events of one song and the old source after rebindin
   const original = song(1);
   const other: Track = { ...song(2), provider: "kugou", id: "kugou:Mg" };
   const fourth = song(3);
-  const events = [original, original, other, fourth].map((track, i) => ({
-    eventId: "event-" + i,
-    track,
-    sourceName: track.provider === "netease" ? oldName : "之前的酷狗昵称",
-    playedAt: "2026-11-07T01:05:00Z",
-  }));
+  const qqMid = "QQMid4";
+  const qqSong: Track = {
+    ...song(4),
+    provider: "qq",
+    providerTrackKey: qqMid,
+    id: "qq:" + Buffer.from(qqMid).toString("base64url"),
+    providerData: { qqSongMid: qqMid },
+  };
+  const sourceNames = {
+    netease: oldName,
+    kugou: "之前的酷狗昵称",
+    qq: "之前的QQ昵称",
+  };
+  const events = [original, original, other, fourth, qqSong].map(
+    (track, i) => ({
+      eventId: "event-" + i,
+      track,
+      sourceName: sourceNames[track.provider],
+      playedAt: "2026-11-07T01:05:00Z",
+    }),
+  );
   await interceptAccount(
     page,
     { ...netease, id: "16", nickname: "换绑后的网易云" },
@@ -479,10 +505,18 @@ test("history preserves two events of one song and the old source after rebindin
         : { items: events.slice(0, 2), nextCursor: "next" },
     });
   });
+  const summaryPlatforms: string[] = [];
   await page.route("**/api/v1/history/summary?*", (route) => {
     const params = new URL(route.request().url()).searchParams;
     expect(params.get("tz")).toBe("America/Los_Angeles");
-    const isCloud = params.get("provider") === "netease";
+    const provider = params.get("provider");
+    expect(provider).toMatch(/^(netease|kugou|qq)$/);
+    summaryPlatforms.push(provider!);
+    const topTracks = {
+      netease: { track: original, listenedMs: 80000, playCount: 2 },
+      kugou: { track: other, listenedMs: 35000, playCount: 1 },
+      qq: { track: qqSong, listenedMs: 5000, playCount: 1 },
+    };
     const days = heatmap();
     days[0].count = 3;
     return route.fulfill({
@@ -490,11 +524,7 @@ test("history preserves two events of one song and the old source after rebindin
         listenedMs: 120000,
         playCount: 3,
         days,
-        topTracks: [
-          isCloud
-            ? { track: original, listenedMs: 80000, playCount: 2 }
-            : { track: other, listenedMs: 35000, playCount: 1 },
-        ],
+        topTracks: [topTracks[provider as keyof typeof topTracks]],
       },
     });
   });
@@ -529,7 +559,7 @@ test("history preserves two events of one song and the old source after rebindin
   await timeline.getByRole("button", { name: "加载更多" }).click();
   await expect(
     timeline.getByRole("button", { name: "播放歌曲", exact: true }),
-  ).toHaveCount(4);
+  ).toHaveCount(5);
   await source.getByRole("button", { name: "酷狗" }).click();
   await expect(ranking.getByText("1 次", { exact: true })).toBeVisible();
   await expect(ranking.getByText(original.title, { exact: true })).toHaveCount(
@@ -537,6 +567,12 @@ test("history preserves two events of one song and the old source after rebindin
   );
   await expect(timeline.getByTitle("之前的酷狗昵称")).toBeVisible();
   await expect(timeline.getByTitle(oldName)).toHaveCount(3);
+  const qqSource = source.getByRole("button", { name: "QQ 音乐", exact: true });
+  await qqSource.press("Enter");
+  await expect(ranking.getByText(qqSong.title, { exact: true })).toBeVisible();
+  await expect(ranking.getByText(other.title, { exact: true })).toHaveCount(0);
+  expect(summaryPlatforms.at(-1)).toBe("qq");
+  await expect(timeline.getByTitle("之前的QQ昵称")).toBeVisible();
   await expect(page.getByText("2 分钟", { exact: true })).toBeVisible();
   await expect(page.getByText("3 次", { exact: true })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "搜索平台" })).toHaveText(
@@ -566,10 +602,8 @@ test("history preserves two events of one song and the old source after rebindin
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
   ).toBe(true);
   await page.reload();
-  await expect(source.getByRole("button", { name: "酷狗" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(qqSource).toHaveAttribute("aria-pressed", "true");
+  await expect(ranking.getByText(qqSong.title, { exact: true })).toBeVisible();
 });
 test("history load failure retries and distinguishes an empty account", async ({
   page,

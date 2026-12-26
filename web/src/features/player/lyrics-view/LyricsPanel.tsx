@@ -12,6 +12,7 @@ interface LyricsPanelProps {
   isUserScrollingLyrics: boolean
   lyricActiveColor: string
   lyricColor: string
+  customBackground: boolean
   lyricFontFamily: LyricFontFamily
   lyricFontSize: number
   lyricGuideCenterY: number
@@ -39,6 +40,7 @@ export function LyricsPanel({
   isUserScrollingLyrics,
   lyricActiveColor,
   lyricColor,
+  customBackground,
   lyricFontFamily,
   lyricFontSize,
   lyricGuideCenterY,
@@ -64,7 +66,7 @@ export function LyricsPanel({
       className={`app-region-no-drag pointer-events-none relative z-30 h-full min-h-0 cursor-default select-none px-2 md:px-6 ${lyricMotionMode === 'pop' ? 'overflow-visible' : 'overflow-hidden'}`}
     >
       {lyricsError ? (
-        <Button className="pointer-events-auto relative z-10" variant="ghost" onClick={onRetryLyrics}>重试歌词</Button>
+        <Button className="player-control-button pointer-events-auto relative z-10" variant="ghost" onClick={onRetryLyrics}>重试歌词</Button>
       ) : null}
       <div
         className={isUserScrollingLyrics ? 'pointer-events-auto space-y-0 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]' : 'pointer-events-auto space-y-0 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]'}
@@ -92,7 +94,7 @@ export function LyricsPanel({
                   ? 'flex flex-col justify-center translate-x-0 font-semibold opacity-100 transition-all duration-300'
                   : isPreview
                     ? 'flex flex-col justify-center translate-x-0 opacity-95 transition-all duration-300'
-                    : 'flex flex-col justify-center translate-x-3 opacity-45 transition-all duration-300'
+                    : `flex flex-col justify-center translate-x-3 transition-all duration-300 ${customBackground ? '' : 'opacity-45'}`
               }
               style={{
                 color: isActive || isPreview ? lyricActiveColor : lyricColor,
@@ -129,7 +131,7 @@ export function LyricsPanel({
               </p>
               {assistText ? (
                 <p
-                  className="mt-2 break-words bg-transparent font-normal leading-[1.28] opacity-70"
+                  className={`mt-2 break-words bg-transparent font-normal leading-[1.28] ${customBackground ? '' : 'opacity-70'}`}
                   style={{
                     color: lyricColor,
                     fontSize: Math.max(13, Math.round((isActive ? lyricFontSize : Math.max(18, lyricFontSize - 6)) * 0.58)),

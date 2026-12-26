@@ -15,6 +15,7 @@ export type PlatformErrorDetails = {
   upstreamState?: number;
   sdkStatus?: number;
   upstreamCode?: number;
+  upstreamSubcode?: number;
   upstreamMessage?: string;
   connectionCode?: string;
 };
@@ -43,10 +44,18 @@ export interface SessionView {
   user: { id: string; username: string; storageKey: string } | null;
   bindingRevision: number;
   accounts: AccountSummary[];
+  qqAuthorizationAvailable?: boolean;
   revision: number;
 }
 
 export type AuthFlow = "qr" | "sms";
+export type QqAuthChannel = "qq" | "wechat";
+export type PlatformAuthInput = {
+  provider: MusicProvider;
+  flow: AuthFlow;
+  channel?: QqAuthChannel;
+  phone?: string;
+};
 export type AuthStatus =
   | "pending"
   | "scanned"
@@ -199,6 +208,15 @@ export interface PlatformAuthContext {
   flow: AuthFlow;
   phone?: string;
   qrKey?: string;
+  channel?: QqAuthChannel;
+  qqAttemptId?: string;
+  qqQr?: {
+    type: "qq" | "wx";
+    qrsig?: string;
+    ptqrtoken?: string | number;
+    uuid?: string;
+    guid?: string;
+  };
   challenge?: Record<string, unknown>;
 }
 
@@ -246,6 +264,7 @@ export interface PlatformSource {
   expiresAt: string;
   durationMs: number | null;
   quality?: import("../lib/playbackQuality").PlaybackQuality;
+  preview?: boolean;
 }
 
 export type MediaSource = Omit<
@@ -288,7 +307,7 @@ export interface Notice {
   action?: { label: string; run: () => void };
 }
 
-export type DiscoveryProvider = "netease" | "kugou";
+export type DiscoveryProvider = MusicProvider;
 export type SearchHistory = { items: string[] };
 export interface SearchQuery {
   provider: DiscoveryProvider;

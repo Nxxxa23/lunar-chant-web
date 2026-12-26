@@ -16,6 +16,7 @@ interface CoverPanelProps {
 
 export function CoverPanel({ coverIsCircle, coverRotationDeg, currentTrack, titleColor }: CoverPanelProps) {
   const quality = usePlayerStore((state) => state.mediaQuality)
+  const preview = usePlayerStore((state) => state.mediaPreview)
   const audioQuality = isQualityProvider(currentTrack?.source) ? getQualityOption(currentTrack.source, quality)?.label : undefined
   const coverBackgroundUrl = useMemo(() => normalizeImageUrl(currentTrack?.coverUrl, 640), [currentTrack?.coverUrl])
 
@@ -47,7 +48,7 @@ export function CoverPanel({ coverIsCircle, coverRotationDeg, currentTrack, titl
         </h2>
         <div className="mt-2 flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1">
           <p className="min-w-0 truncate text-sm font-medium" style={{ color: titleColor, opacity: 0.76 }}>
-            {currentTrack ? [getMusicProviderLabel(currentTrack.source), currentTrack.artist, audioQuality].filter(Boolean).join(' · ') : '选择一首歌开始播放'}
+            {currentTrack ? [getMusicProviderLabel(currentTrack.source), currentTrack.artist, audioQuality, preview ? '试听' : undefined].filter(Boolean).join(' · ') : '选择一首歌开始播放'}
           </p>
           {currentTrack?.playbackRequirement === 'vip' && <VipBadge tier={currentTrack.playbackMembership} />}
         </div>
