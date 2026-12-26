@@ -1,5 +1,7 @@
 import { type ChangeEvent } from 'react'
 import { ImagePlus, LogIn, Search, UserRound } from 'lucide-react'
+import Link from 'next/link'
+import { MUSIC_ACCOUNTS_PATH } from '@/app/navigation'
 import { Button } from '@/shared/ui/button'
 import { CachedImage } from '@/shared/ui/CachedImage'
 import { TrackListRow } from '@/shared/ui/TrackListRow'
@@ -15,10 +17,9 @@ interface ProfileIdentityCardProps {
   displayAvatarUrl: string | null
   hasVip: boolean
   nickname: string
-  editingDisabled: boolean
+  errorMessage: string | null
   isUploadingAvatar: boolean
   onAvatarChange: (event: ChangeEvent<HTMLInputElement>) => void
-  onSwitchAccount: () => void
   onNicknameChange: (nickname: string) => void
   onNicknameSave: () => void
 }
@@ -28,10 +29,9 @@ export function ProfileIdentityCard({
   displayAvatarUrl,
   hasVip,
   nickname,
-  editingDisabled,
+  errorMessage,
   isUploadingAvatar,
   onAvatarChange,
-  onSwitchAccount,
   onNicknameChange,
   onNicknameSave,
 }: ProfileIdentityCardProps) {
@@ -49,12 +49,10 @@ export function ProfileIdentityCard({
       </div>
 
       <div className="min-w-0">
-        <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Profile</p>
         <input
-          className="mt-3 h-12 w-full rounded-app-xl border border-transparent bg-transparent text-center text-3xl font-semibold tracking-[-0.05em] text-app-text outline-none transition placeholder:text-app-muted focus:border-app-border focus:bg-app-panel/60"
+          className="h-12 w-full rounded-app-xl border border-transparent bg-transparent text-center text-3xl font-semibold tracking-[-0.05em] text-app-text outline-none transition placeholder:text-app-muted focus:border-app-border focus:bg-app-panel/60"
           maxLength={24}
           placeholder="输入昵称"
-          disabled={editingDisabled}
           value={nickname}
           onChange={(event) => onNicknameChange(event.target.value)}
           onBlur={onNicknameSave}
@@ -70,15 +68,18 @@ export function ProfileIdentityCard({
             <label className="cursor-pointer has-disabled:cursor-default has-disabled:opacity-60">
               <ImagePlus className="size-4" />
               {isUploadingAvatar ? '上传中' : '更换头像'}
-              <input aria-label="更换头像" accept="image/*" className="hidden" type="file" disabled={editingDisabled || isUploadingAvatar} onChange={onAvatarChange} />
+              <input aria-label="更换头像" accept="image/*" className="hidden" type="file" disabled={isUploadingAvatar} onChange={onAvatarChange} />
             </label>
           </Button>
         ) : null}
-        <Button type="button" variant="ghost" className="rounded-app-pill" onClick={onSwitchAccount}>
-          <LogIn className="size-4" />
-          切换账号
+        <Button asChild variant="ghost" className="rounded-app-pill">
+          <Link href={MUSIC_ACCOUNTS_PATH}>
+            <LogIn className="size-4" />
+            切换账号
+          </Link>
         </Button>
       </div>
+      {errorMessage ? <p role="alert" className="text-sm text-app-text">{errorMessage}</p> : null}
     </aside>
   )
 }

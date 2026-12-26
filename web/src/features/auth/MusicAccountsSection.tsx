@@ -1,7 +1,8 @@
 
 'use client'
 
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { MUSIC_ACCOUNTS_ANCHOR } from '@/app/navigation'
 import type { AccountSummary } from '@/shared/contracts'
 import { Button } from '@/shared/ui/button'
 import { KugouLoginPanel, NeteaseLoginPanel, StatusMessages } from './LoginPanels'
@@ -13,14 +14,27 @@ import { useSmsLoginFlow } from './useSmsLoginFlow'
 type Provider = 'netease' | 'kugou'
 type BindingSelection = { provider: Provider; target?: AccountSummary }
 
-export function MusicAccountsPage() {
-  const { session, isSwitching, switchAccount, removeAccount, logout } = useAccountState()
+export function MusicAccountsSection() {
+  const { session, isSwitching, playerData, switchAccount, removeAccount, logout } = useAccountState()
+  const activeAccountId = session.activeAccount?.id
+  const dataReady = playerData !== null
+  const sectionRef = useRef<HTMLElement>(null)
+  const lastAccountId = useRef(activeAccountId)
   const [selection, setSelection] = useState<BindingSelection | null>(null)
   const [pending, setPending] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const disabled = pending || isSwitching
   const selected = selection?.target ? session.accounts.find((item) => item.id === selection.target?.id) : undefined
   const showBinding = selection && (!selection.target || selected)
+
+  useEffect(() => {
+    if (isSwitching) return
+    // 切换账号会恢复新账号的页面滚动位置，操作完成后把管理区带回视口。
+    if (lastAccountId.current !== activeAccountId || window.location.hash === `#${MUSIC_ACCOUNTS_ANCHOR}`) {
+      sectionRef.current?.scrollIntoView({ block: 'start' })
+    }
+    if (!activeAccountId || dataReady) lastAccountId.current = activeAccountId
+  }, [activeAccountId, dataReady, isSwitching])
 
   if (!session.user) return null
 
@@ -39,10 +53,11 @@ export function MusicAccountsPage() {
   }
 
   return (
-    <section className="mx-auto w-full max-w-6xl pb-32 pt-10">
+    <section ref={sectionRef} id={MUSIC_ACCOUNTS_ANCHOR} aria-labelledby="music-accounts-title" tabIndex={-1}
+      className="scroll-mt-5 rounded-app-2xl border border-app-border bg-app-panel/40 p-5 sm:p-7">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-3xl font-semibold">账号与音乐平台</h2>
+          <h3 id="music-accounts-title" className="text-2xl font-semibold tracking-[-0.04em]">账号与音乐平台</h3>
           <p className="mt-2 text-sm text-app-muted">{session.user.username}</p>
         </div>
         <Button className="rounded-app-pill" disabled={disabled} variant="subtle"
@@ -50,7 +65,7 @@ export function MusicAccountsPage() {
       </div>
 
       <StatusMessages errorMessage={errorMessage} message={null} />
-      <div className="mt-8 flex flex-col gap-3">
+      <div className="mt-5 flex flex-col gap-3">
         {session.accounts.length === 0 ? <p className="text-sm text-app-muted">还没有绑定音乐账号。</p> : null}
         {session.accounts.map((account) => {
           const current = account.id === session.activeAccount?.id
@@ -58,9 +73,9 @@ export function MusicAccountsPage() {
           const provider = account.provider
           return (
             <article aria-label={`${providerLabels[provider]} · ${account.nickname || account.providerUserId}`}
-              className="flex flex-wrap items-center justify-between gap-4 rounded-app-2xl border border-app-border bg-app-panel p-5" key={account.id}>
+              className="flex flex-wrap items-center justify-between gap-4 rounded-app-xl border border-app-border bg-app-panel p-5" key={account.id}>
               <div>
-                <h3 className="font-medium">{providerLabels[provider]} · {account.nickname || account.providerUserId}</h3>
+                <h4 className="font-medium">{providerLabels[provider]} · {account.nickname || account.providerUserId}</h4>
                 <p className="mt-1 text-sm text-app-muted">
                   {current ? '当前启用 · ' : ''}{authorized ? '授权可用' : '需要重新授权'}
                 </p>
@@ -110,11 +125,11 @@ function BindingPanel({ selection, onClose }: { selection: BindingSelection; onC
   }, [])
 
   return (
-    <section className="mt-6 max-w-lg rounded-app-3xl border border-app-border bg-app-panel-strong p-6">
+    <section className="mt-6 max-w-lg rounded-app-2xl border border-app-border bg-app-panel-strong p-6">
       <div className="flex items-center justify-between gap-4">
-        <h3 className="text-lg font-semibold">{selection.target
+        <h4 className="text-lg font-semibold">{selection.target
           ? `重新授权 ${selection.target.nickname || selection.target.providerUserId}`
-          : `绑定${providerLabels[selection.provider]}`}</h3>
+          : `绑定${providerLabels[selection.provider]}`}</h4>
         <Button variant="ghost" onClick={onClose}>关闭</Button>
       </div>
       {selection.provider === 'netease'

@@ -1,12 +1,11 @@
 'use client'
 
 import { useMemo, useState, type ChangeEvent } from 'react'
-import { useRouter } from 'next/navigation'
-import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
+import { MusicAccountsSection } from '@/features/auth/MusicAccountsSection'
 import { isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
 import { useLibraryPlayback } from '@/features/music/useLibraryPlayback'
 import { useListeningHistory } from '@/features/music/useListeningHistory'
-import type { AccountContext, AccountSummary, Track } from '@/shared/contracts'
+import type { AccountContext, AccountSummary, HistorySummary, Track } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { matchTrackKeyword } from '@/shared/lib/trackUtils'
@@ -19,27 +18,49 @@ const emptyLibrary: Track[] = []
 
 export function ProfilePage() {
   const { session, isHydrated, isSwitching, playlistData } = useAccountState()
-  if (!isHydrated || isSwitching) return null
   const active = isHydrated && !isSwitching ? session.activeAccount : null
   const account = active ? { accountId: active.id, revision: session.revision } : null
-  if (!account) return <MusicAccountNotice />
+  const history = useListeningHistory(account)
+  const profileKey = `${account?.accountId}:${account?.revision}`
   return (
-    <AccountProfile
-      key={account ? `${account.accountId}:${account.revision}` : 'guest'}
-      active={active}
-      account={account}
-      library={account ? playlistData?.library ?? emptyLibrary : emptyLibrary}
-    />
+    <section className="mx-auto flex w-full max-w-7xl flex-col gap-6 pb-40 pt-10">
+      <h2 className="text-4xl font-semibold tracking-[-0.04em]">个人主页</h2>
+      {active && account ? (
+        <ProfileOverview key={`overview:${profileKey}`} active={active} account={account} summary={history.data?.summary} />
+      ) : null}
+      <MusicAccountsSection />
+      {account ? (
+        <ProfileListening key={`listening:${profileKey}`} account={account} history={history} library={playlistData?.library ?? emptyLibrary} />
+      ) : null}
+    </section>
   )
 }
 
-function AccountProfile({ active, account, library }: {
-  active: AccountSummary | null
-  account: AccountContext | null
+function ProfileOverview({ active, account, summary }: {
+  active: AccountSummary
+  account: AccountContext
+  summary: HistorySummary | undefined
+}) {
+  const days = useMemo(() => summary?.days.map(({ date, count }) => ({ dateKey: date, count })) ?? [], [summary])
+  return (
+    <div className="grid min-w-0 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <ProfileIdentity active={active} account={account} />
+      <div className="min-w-0">
+        <ListeningHeatmap days={days} />
+        <div className="mt-3 flex justify-end gap-10 pr-5">
+          <ProfileMetric label="累计时长" value={formatListeningDuration((summary?.listenedMs ?? 0) / 1000)} />
+          <ProfileMetric label="有效播放" value={`${summary?.playCount ?? 0} 次`} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ProfileListening({ account, history, library }: {
+  account: AccountContext
+  history: ReturnType<typeof useListeningHistory>
   library: Track[]
 }) {
-  const router = useRouter()
-  const history = useListeningHistory(account)
   const summary = history.data?.summary
   const [rankQuery, setRankQuery] = useState('')
   const [historyQuery, setHistoryQuery] = useState('')
@@ -51,26 +72,8 @@ function AccountProfile({ active, account, library }: {
   const recentRows = useMemo(() => history.data?.recent.map(({ track, playedAt }) => ({
     viewTrack: toViewTrack(track), track, meta: formatPlayedAt(playedAt),
   })) ?? [], [history.data])
-  const days = useMemo(() => summary?.days.map(({ date, count }) => ({ dateKey: date, count })) ?? [], [summary])
-
   return (
-    <section className="mx-auto flex w-full max-w-7xl flex-col gap-6 pb-40 pt-10">
-      <div className="grid min-w-0 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <ProfileIdentity
-          active={active}
-          account={account}
-          onSwitchAccount={() => router.push('/settings/accounts')}
-          setErrorMessage={setErrorMessage}
-        />
-        <div className="min-w-0">
-          <ListeningHeatmap days={days} />
-          <div className="mt-3 flex justify-end gap-10 pr-5">
-            <ProfileMetric label="累计时长" value={formatListeningDuration((summary?.listenedMs ?? 0) / 1000)} />
-            <ProfileMetric label="有效播放" value={`${summary?.playCount ?? 0} 次`} />
-          </div>
-        </div>
-      </div>
-
+    <>
       {errorMessage || history.error ? (
         <p role="alert" className="rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm text-app-text">
           {errorMessage || history.error}
@@ -102,23 +105,19 @@ function AccountProfile({ active, account, library }: {
           onQueryChange={setHistoryQuery}
         />
       </div>
-    </section>
+    </>
   )
 }
 
-function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: {
-  active: AccountSummary | null
-  account: AccountContext | null
-  onSwitchAccount: () => void
-  setErrorMessage: (message: string | null) => void
-}) {
+function ProfileIdentity({ active, account }: { active: AccountSummary; account: AccountContext }) {
   const nickname = useProfileStore((profile) => profile.nickname)
   const avatar = useProfileStore((profile) => profile.avatarDataUrl)
   const [nicknameDraft, setNicknameDraft] = useState<string | null>(null)
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
-  const isKugou = active?.provider === 'kugou'
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const isKugou = active.provider === 'kugou'
   async function handleNicknameSave() {
-    if (!account || nicknameDraft === null || !isCurrentAccount(account)) return
+    if (nicknameDraft === null || !isCurrentAccount(account)) return
     const trimmed = nicknameDraft.trim()
     if (trimmed === nickname) {
       setNicknameDraft(null)
@@ -136,7 +135,7 @@ function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: 
   async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (!account || !file || !isKugou || isUploadingAvatar || !isCurrentAccount(account)) return
+    if (!file || !isKugou || isUploadingAvatar || !isCurrentAccount(account)) return
     setIsUploadingAvatar(true)
     setErrorMessage(null)
     try {
@@ -151,13 +150,12 @@ function ProfileIdentity({ active, account, onSwitchAccount, setErrorMessage }: 
   return (
     <ProfileIdentityCard
       canCustomizeAvatar={isKugou}
-      displayAvatarUrl={(isKugou && avatar) || active?.avatarUrl || null}
-      hasVip={active?.vip ?? false}
+      displayAvatarUrl={(isKugou && avatar) || active.avatarUrl || null}
+      hasVip={active.vip}
       nickname={nicknameDraft ?? nickname}
-      editingDisabled={!account}
+      errorMessage={errorMessage}
       isUploadingAvatar={isUploadingAvatar}
       onAvatarChange={(event) => void handleAvatarChange(event)}
-      onSwitchAccount={onSwitchAccount}
       onNicknameChange={setNicknameDraft}
       onNicknameSave={() => void handleNicknameSave()}
     />

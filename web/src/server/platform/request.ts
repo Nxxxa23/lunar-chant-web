@@ -19,8 +19,8 @@ const PLATFORM_TIMEOUT_MS = 12_000
 const PLATFORM_OPERATION_MS = 20_000
 const platformContext = new AsyncLocalStorage<{ requestId: string; signal: AbortSignal }>()
 
-export function withPlatformRequest<T>(requestId: string, signal: AbortSignal, run: () => Promise<T>) {
-  const deadline = AbortSignal.timeout(PLATFORM_OPERATION_MS)
+export function withPlatformRequest<T>(requestId: string, signal: AbortSignal, run: () => Promise<T>, timeoutMs = PLATFORM_OPERATION_MS) {
+  const deadline = AbortSignal.timeout(timeoutMs)
   return platformContext.run({ requestId, signal: AbortSignal.any([deadline, signal]) }, run)
 }
 

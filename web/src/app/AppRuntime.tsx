@@ -8,11 +8,12 @@ import { PlayerAccountRuntime } from '@/features/player/PlayerAccountRuntime'
 import { usePlayerStore } from '@/features/player/playerStore'
 import { UpdateToast } from '@/features/updates/UpdateToast'
 import { AppErrorBoundary } from './AppErrorBoundary'
+import { PROFILE_PATH } from './navigation'
 
 export function AppRuntime({ children, overlay, buildId }: { children: ReactNode; overlay: ReactNode; buildId: string }) {
   useEffect(() => {
     function handleTab(event: KeyboardEvent) {
-      if (event.key !== 'Tab' || ['/login', '/register', '/settings/accounts'].includes(window.location.pathname)) return
+      if (event.key !== 'Tab' || ['/login', '/register', PROFILE_PATH].includes(window.location.pathname)) return
       event.preventDefault()
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     }

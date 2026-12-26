@@ -685,23 +685,27 @@ async function getNeteasePlaylistTracks(playlistId: string, cookie: string): Pro
     },
   ]
 
+  let failure: unknown
   for (const source of sources) {
     try {
       const body = asRecord((await source.detail()).body)
       const playlist = asRecord(body.playlist)
-      if (String(body.code) !== '200' || !Array.isArray(playlist.trackIds) ||
-        (playlist.trackCount !== undefined && Number(playlist.trackCount) !== playlist.trackIds.length)) {
+      if (String(body.code) !== '200' || !Array.isArray(playlist.trackIds)) {
         throw new Error('Incomplete NetEase playlist detail')
       }
 
       const trackIds = playlist.trackIds.map((entry) => String(asRecord(entry).id))
-      const tracks = normalizeNeteasePlaylistTracks(playlist.tracks, trackIds)
-      if (tracks) return tracks
+      // 网易云显示的曲目数可能滞后，以详情返回的曲目 ID 顺序为准。
+      if (trackIds.length === 0 && (Number(playlist.trackCount) > 0 ||
+        (Array.isArray(playlist.tracks) && playlist.tracks.length > 0))) {
+        throw new Error('Missing NetEase playlist track IDs')
+      }
+      if (!trackIds.every((id) => /^[1-9]\d*$/.test(id))) throw new Error('Invalid NetEase playlist track IDs')
 
-      const result: RemotePlaylist['tracks'] = []
-      for (let offset = 0; offset < trackIds.length; offset += PLAYLIST_TRACK_PAGE_SIZE) {
+      const inline = Array.isArray(playlist.tracks) ? playlist.tracks : []
+      const result = normalizeNeteasePlaylistTracks(inline, trackIds.slice(0, inline.length)) ?? []
+      for (let offset = result.length; offset < trackIds.length; offset += PLAYLIST_TRACK_PAGE_SIZE) {
         const ids = trackIds.slice(offset, offset + PLAYLIST_TRACK_PAGE_SIZE)
-        if (!ids.every((id) => /^[1-9]\d*$/.test(id))) throw new Error('Invalid NetEase playlist track IDs')
         const page = asRecord((await source.page(offset, ids)).body)
         const members = String(page.code) === '200' ? normalizeNeteasePlaylistTracks(page.songs, ids) : null
         if (!members) throw new Error('Incomplete NetEase playlist tracks')
@@ -709,11 +713,13 @@ async function getNeteasePlaylistTracks(playlistId: string, cookie: string): Pro
       }
       return result
     } catch (error) {
-      if (isRejectedPlatformCredential(error)) throw error
-      console.warn('[auralis:netease-playlist-track-fallback]')
+      if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+      failure = error
+      reportPlatformFailure('netease-playlist-tracks', error)
     }
   }
 
+  if (failure instanceof PlatformError && failure.code === 'PLATFORM_TIMEOUT') throw failure
   throw new PlatformError(502, 'NETEASE_PLAYLIST_READ_FAILED', '网易云未返回完整的歌单曲目，请稍后重试。')
 }
 

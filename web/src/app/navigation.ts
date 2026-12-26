@@ -17,3 +17,7 @@ export const APP_NAVIGATION: AppNavigationItem[] = [
   { id: 'favorites', label: '收藏', path: '/favorites' },
   { id: 'local', label: '音乐', path: '/local' },
 ]
+
+export const PROFILE_PATH = '/profile'
+export const MUSIC_ACCOUNTS_ANCHOR = 'music-accounts'
+export const MUSIC_ACCOUNTS_PATH = `${PROFILE_PATH}#${MUSIC_ACCOUNTS_ANCHOR}`

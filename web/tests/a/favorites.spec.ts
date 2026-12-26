@@ -280,16 +280,6 @@ test("restore detail and list scroll positions and keep the selected playlist on
   ];
   const state = await interceptFavorites(page, tracks, lists);
   let syncs = 0;
-  let uiState: { version: number; data: unknown } = { version: 0, data: null };
-  await page.route("**/api/v1/me/ui-state", (route) => {
-    if (route.request().method() === "PUT") {
-      uiState = {
-        version: uiState.version + 1,
-        data: route.request().postDataJSON().data,
-      };
-    }
-    return route.fulfill({ json: uiState });
-  });
   await page.route("**/api/v1/playlists/sync", async (route) => {
     if (++syncs === 1)
       return route.fulfill({
@@ -320,7 +310,14 @@ test("restore detail and list scroll positions and keep the selected playlist on
   await expect.poll(scrollTop).toBe(140);
   await card.click();
   await expect.poll(scrollTop).toBe(0);
+  const savedDetailScroll = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/me/ui-state") &&
+      response.request().method() === "PUT" &&
+      response.request().postDataJSON().data.scrollMemory["playlist:1"] === 380,
+  );
   await setScrollTop(380);
+  expect((await savedDetailScroll).ok()).toBe(true);
   await page.getByRole("button", { name: "返回歌单" }).click();
   await expect.poll(scrollTop).toBe(140);
   await card.click();

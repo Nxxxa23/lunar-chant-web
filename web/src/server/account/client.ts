@@ -23,6 +23,7 @@ import {
 export const SESSION_COOKIE = "lunarchant_session";
 const PREFIX = "/internal/v1";
 const BACKEND_TIMEOUT_MS = 12_000;
+const PLAYLIST_SNAPSHOT_TIMEOUT_MS = 60_000;
 
 export interface InternalRequestOptions extends RequestInit {
   sessionToken?: string;
@@ -63,7 +64,11 @@ export async function internalFetch(
   if (json !== undefined) headers.set("Content-Type", "application/json");
 
   const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), BACKEND_TIMEOUT_MS);
+  const timeoutMs =
+    path === "/playlists/snapshot" && init.method === "PUT"
+      ? PLAYLIST_SNAPSHOT_TIMEOUT_MS
+      : BACKEND_TIMEOUT_MS;
+  const timer = setTimeout(() => timeout.abort(), timeoutMs);
   const signal = init.signal
     ? AbortSignal.any([init.signal, timeout.signal])
     : timeout.signal;

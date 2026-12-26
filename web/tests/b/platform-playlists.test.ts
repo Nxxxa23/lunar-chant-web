@@ -60,8 +60,8 @@ test("Kugou removal requires the playlist membership id", async () => {
   );
 });
 
-test("NetEase reads beyond the first playlist and track pages, preserving order and empty playlists", async (t) => {
-  const ids = Array.from({ length: 1001 }, (_, index) => index + 1);
+test("NetEase reuses the playlist detail tracks and pages through the remaining IDs in order", async (t) => {
+  const ids = Array.from({ length: 1003 }, (_, index) => index + 1);
   const list = Array.from({ length: 51 }, (_, index) => ({ id: index + 1 }));
   const listPages: number[] = [];
   const trackPages: string[][] = [];
@@ -86,8 +86,11 @@ test("NetEase reads beyond the first playlist and track pages, preserving order 
         code: 200,
         playlist: {
           trackIds: members.map((id) => ({ id })),
-          trackCount: members.length,
-          tracks: [],
+          trackCount: members.length ? members.length + 2 : 0,
+          tracks: members
+            .slice(0, 2)
+            .reverse()
+            .map((id) => ({ id, name: "Track " + id })),
         },
       },
     };
@@ -108,7 +111,7 @@ test("NetEase reads beyond the first playlist and track pages, preserving order 
 
   const playlists = await getNeteaseUserPlaylists("test-cookie", "123");
   assert.deepEqual(listPages, [0, 50]);
-  assert.deepEqual(trackPages, [ids.slice(0, 1000).map(String), ["1001"]]);
+  assert.deepEqual(trackPages, [ids.slice(2, 1002).map(String), ["1003"]]);
   assert.equal(playlists.length, 51);
   assert.deepEqual(playlists[0].tracks, []);
   assert.deepEqual(
@@ -140,5 +143,40 @@ test("NetEase fails readback when listed tracks cannot be fetched", async (t) =>
 
   await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
     code: "NETEASE_PLAYLIST_READ_FAILED",
+  });
+});
+
+test("NetEase does not treat a missing track ID list as an empty playlist", async (t) => {
+  const detail = {
+    code: 200,
+    playlist: { trackIds: [], trackCount: 2, tracks: [] },
+  };
+  t.mock.method(netease, "user_playlist", async () => ({
+    body: { code: 200, playlist: [{ id: 1 }], more: false },
+  }));
+  t.mock.method(netease, "playlist_detail", async () => ({ body: detail }));
+  t.mock.method(globalThis, "fetch", async () => Response.json(detail));
+
+  await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
+    code: "NETEASE_PLAYLIST_READ_FAILED",
+  });
+});
+
+test("NetEase reports a platform timeout when playlist readback runs out of time", async (t) => {
+  t.mock.method(netease, "user_playlist", async () => ({
+    body: { code: 200, playlist: [{ id: 1 }], more: false },
+  }));
+  t.mock.method(netease, "playlist_detail", async () => {
+    throw new PlatformError(504, "PLATFORM_TIMEOUT", "request timed out");
+  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 504 }),
+  );
+
+  await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
+    status: 504,
+    code: "PLATFORM_TIMEOUT",
   });
 });

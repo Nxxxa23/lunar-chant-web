@@ -39,25 +39,41 @@ async function useSignedInFixture(page: Page) {
   );
 }
 
-test("homepage keeps the same audio node when opening and closing the full-screen player", async ({
+test("the full-screen player reopens from the music page without replacing the audio node", async ({
   page,
 }) => {
   await useSignedInFixture(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "LunarChant" })).toBeVisible();
   const audio = await page.locator("audio").elementHandle();
-  await page.getByRole("link", { name: "打开全屏播放器" }).click();
+  const openPlayer = page.getByRole("link", { name: "打开全屏播放器" });
+  const closePlayer = page.getByRole("button", { name: "退出全屏播放器" });
+  await openPlayer.click();
   await expect(page).toHaveURL(/\/player$/);
-  await expect(
-    page.getByRole("button", { name: "退出全屏播放器" }),
-  ).toBeVisible();
+  await expect(closePlayer).toBeVisible();
   expect(
     await audio?.evaluate(
       (element) => element === document.querySelector("audio"),
     ),
   ).toBe(true);
-  await page.getByRole("button", { name: "退出全屏播放器" }).click();
+  await closePlayer.click();
   await expect(page).toHaveURL(/\/$/);
+
+  await page.getByRole("link", { name: "音乐", exact: true }).click();
+  await expect(page).toHaveURL(/\/local$/);
+  await openPlayer.click();
+  await expect(page).toHaveURL(/\/player$/);
+  await expect(closePlayer).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "打开播放列表" }),
+  ).toBeInViewport();
+  expect(
+    await audio?.evaluate(
+      (element) => element === document.querySelector("audio"),
+    ),
+  ).toBe(true);
+  await closePlayer.click();
+  await expect(page).toHaveURL(/\/local$/);
 });
 
 test("recommendation playback survives account-data failure and renews an expired source before seeking", async ({

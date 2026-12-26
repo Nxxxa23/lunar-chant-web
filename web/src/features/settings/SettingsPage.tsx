@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { MUSIC_ACCOUNTS_PATH } from '@/app/navigation'
 import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
 import { ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
@@ -114,7 +115,7 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
 
       <div className="mt-5">
         <Button asChild variant="subtle" className="rounded-app-pill">
-          <Link href="/settings/accounts">账号与音乐平台</Link>
+          <Link href={MUSIC_ACCOUNTS_PATH} transitionTypes={['browse-page']}>账号与音乐平台</Link>
         </Button>
         {!enabled ? <MusicAccountNotice compact /> : null}
       </div>

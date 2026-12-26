@@ -60,6 +60,8 @@ type SnapshotResult = {
 };
 type ScopedOperation = (auth: ActiveAccount, credential: PlatformCredential) => Promise<Response>;
 
+const NETEASE_PLAYLIST_SYNC_TIMEOUT_MS = 60_000;
+
 function upstreamError(error: unknown): AccountHttpError {
   if (
     error instanceof Error &&
@@ -189,15 +191,24 @@ async function knownTrack(auth: ActiveAccount, id: string, track?: Track) {
 export function createPlaylistHandlers(platform: PlaylistPlatform) {
   const accountOperations = new Map<string, Promise<void>>();
 
-  function scopedOperation(request: Request, run: ScopedOperation) {
+  function scopedOperation(
+    request: Request,
+    run: ScopedOperation,
+    neteaseTimeoutMs?: number,
+  ) {
     return accountResponse(request, async () => {
       const auth = await requireActiveAccount(request);
       // Keep an older readback from overwriting a later write from another browser of this account.
       const job = (
         accountOperations.get(auth.accountId) ?? Promise.resolve()
-      ).then(() => withPlatformRequest(auth.requestId ?? "", request.signal, () =>
-        withActiveCredential(auth, (credential) => run(auth, credential)),
-      ));
+      ).then(() =>
+        withPlatformRequest(
+          auth.requestId ?? "",
+          request.signal,
+          () => withActiveCredential(auth, (credential) => run(auth, credential)),
+          auth.session.activeAccount?.provider === "netease" ? neteaseTimeoutMs : undefined,
+        ),
+      );
       const settled = job.then(
         () => {},
         () => {},
@@ -366,7 +377,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
             items,
           }),
         );
-      });
+      }, NETEASE_PLAYLIST_SYNC_TIMEOUT_MS);
     },
 
     create(request: Request) {

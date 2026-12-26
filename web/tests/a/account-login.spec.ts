@@ -98,9 +98,11 @@ test("a visitor can register and return to the original path without platform re
   await submit.click();
   await expect(page).toHaveURL(/\/favorites$/);
   await page.getByRole("link", { name: "绑定音乐账号" }).click();
+  await expect(page).toHaveURL(/\/profile#music-accounts$/);
+  await expect(page.getByRole("heading", { name: "个人主页" })).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "账号与音乐平台" }),
-  ).toBeVisible();
+  ).toBeInViewport();
   expect(platformCalls).toEqual([]);
 });
 
@@ -252,7 +254,7 @@ test("QR polls immediately, shows confirmation and expiry, then returns to the c
   await expect(dialog.getByText("二维码已过期，请刷新后重试。")).toBeVisible();
   await dialog.getByRole("button", { name: "刷新二维码" }).click();
   await expect(dialog.getByText("网易云绑定成功。")).toBeVisible();
-  expect(new URL(page.url()).pathname).toBe("/settings/accounts");
+  await expect(page).toHaveURL(/\/profile#music-accounts$/);
   expect(polls).toBe(3);
 });
 
@@ -279,7 +281,7 @@ test("a lost server-side QR attempt is renewed once", async ({ page }) => {
     });
   });
 
-  await page.goto("/settings/accounts");
+  await page.goto("/profile#music-accounts");
   const dialog = page.locator("main");
   await dialog.getByRole("button", { name: "绑定网易云", exact: true }).click();
   await dialog.getByRole("button", { name: "扫码授权", exact: true }).click();
@@ -318,7 +320,7 @@ test("changing the login method cancels QR and ignores a late confirmation", asy
     });
   });
 
-  await page.goto("/settings/accounts");
+  await page.goto("/profile#music-accounts");
   await page.getByRole("button", { name: "绑定网易云", exact: true }).click();
   await page.getByRole("button", { name: "扫码授权", exact: true }).click();
   await page.getByRole("button", { name: "生成二维码" }).click();
@@ -394,7 +396,7 @@ test("Kugou retries the slider after cancellation and sends only the public chal
     });
   });
 
-  await page.goto("/settings/accounts");
+  await page.goto("/profile#music-accounts");
   await page.getByRole("button", { name: "绑定酷狗", exact: true }).click();
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
@@ -437,7 +439,7 @@ test("Kugou SMS can proceed without a platform challenge", async ({ page }) => {
     });
   });
 
-  await page.goto("/settings/accounts");
+  await page.goto("/profile#music-accounts");
   await page.getByRole("button", { name: "绑定酷狗", exact: true }).click();
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
@@ -457,6 +459,7 @@ test("Kugou SMS can proceed without a platform challenge", async ({ page }) => {
 test("Netease SMS retries a bad code and retains other saved accounts after unlinking", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 760, height: 760 });
   await page.route(accountRoutes, async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/v1/session") {
@@ -522,7 +525,7 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
     return route.fulfill({ json: attempt("netease-sms", "sms_sent") });
   });
 
-  await page.goto("/settings/accounts");
+  await page.goto("/profile#music-accounts");
   await page.getByRole("button", { name: "绑定网易云", exact: true }).click();
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
@@ -547,6 +550,12 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
     page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "设为当前" }).click();
+  await expect(
+    page.getByRole("article", { name: "QQ 音乐 · 测试QQ" }),
+  ).toContainText("当前启用");
+  await expect(
+    page.getByRole("heading", { name: "账号与音乐平台" }),
+  ).toBeInViewport();
   await expect(
     page.getByRole("heading", { name: "QQ 音乐 · 测试QQ" }),
   ).toBeVisible();

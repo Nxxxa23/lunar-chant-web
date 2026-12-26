@@ -1,6 +1,7 @@
 
-import { MusicAccountsPage } from '@/features/auth/MusicAccountsPage'
+import { redirect } from 'next/navigation'
+import { MUSIC_ACCOUNTS_PATH } from '@/app/navigation'
 
 export default function AccountsRoute() {
-  return <MusicAccountsPage />
+  redirect(MUSIC_ACCOUNTS_PATH)
 }

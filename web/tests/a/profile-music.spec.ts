@@ -290,8 +290,47 @@ test("profile keeps ranking and recent history independent and uses the account 
   expect(playback.queue.map(({ id }) => id)).toEqual(
     library.map(({ id }) => id),
   );
-  await page.getByRole("button", { name: "切换账号" }).click();
-  await expect(page).toHaveURL(/\/settings\/accounts$/);
+  await page.getByRole("link", { name: "切换账号" }).click();
+  await expect(page).toHaveURL(/\/profile#music-accounts$/);
+  await expect(
+    page.getByRole("heading", { name: "账号与音乐平台" }),
+  ).toBeInViewport();
+  await expect(play(rank)).toHaveCount(1);
+});
+
+test("the avatar and nickname open one profile and the navigation highlight only fades", async ({
+  page,
+}) => {
+  await interceptAccount(page, kugou, [], []);
+  await page.route("**/fixtures/platform.png", (route) =>
+    route.fulfill({ body: pixel, contentType: "image/png" }),
+  );
+  await page.goto("/local");
+  const header = page.getByRole("banner");
+  const profile = header.getByRole("link", { name: "打开个人主页" });
+  const navigation = header.getByRole("navigation");
+  const highlight = navigation.locator("span[aria-hidden]");
+  const favorites = navigation.getByRole("link", { name: "收藏" });
+
+  await expect(highlight).toHaveCSS("transform", "matrix(1, 0, 0, 1, 144, 0)");
+  await profile.getByAltText("个人头像").click();
+  await expect(page).toHaveURL(/\/profile$/);
+  await expect(page.getByRole("heading", { name: "个人主页" })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "账号与音乐平台" }),
+  ).toBeVisible();
+  await expect(highlight).toHaveCSS("transform", "matrix(1, 0, 0, 1, 144, 0)");
+  await expect(highlight).toHaveCSS("transition-property", "opacity");
+  await expect(highlight).toHaveCSS("opacity", "0");
+
+  await favorites.click();
+  await expect(page).toHaveURL(/\/favorites$/);
+  await expect(highlight).toHaveCSS("transform", "matrix(1, 0, 0, 1, 72, 0)");
+  await expect(highlight).toHaveCSS("transition-property", "opacity");
+  await expect(highlight).toHaveCSS("opacity", "1");
+  await profile.getByText(kugou.nickname, { exact: true }).click();
+  await expect(page).toHaveURL(/\/profile$/);
+  await expect(highlight).toHaveCSS("transform", "matrix(1, 0, 0, 1, 72, 0)");
 });
 
 test("Kugou avatar changes only when both upload and profile write succeed", async ({

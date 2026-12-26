@@ -17,14 +17,18 @@ import { BackgroundLayer } from '../shared/ui/BackgroundLayer'
 import { MiniPlayer } from '@/features/player/MiniPlayer'
 import { AppSearchBar } from './AppSearchBar'
 import { TopNavigation } from './TopNavigation'
+import { PROFILE_PATH } from './navigation'
+
+const browsePageTransition = { 'browse-page': 'browse-page-content', default: 'none' }
 
 export function AppLayout({ children }: { children: ReactNode }) {
   const { session } = useAccountState()
   const currentSession = session.activeAccount
   const hasVip = currentSession?.vip
-  const customKugouAvatarUrl = useProfileStore((state) => state.avatarDataUrl)
+  const { avatarDataUrl, nickname } = useProfileStore((profile) => profile)
+  const profileName = currentSession ? nickname : session.user?.username
   const displayAvatarUrl = currentSession?.provider === 'kugou'
-    ? customKugouAvatarUrl || currentSession.avatarUrl || null
+    ? avatarDataUrl || currentSession.avatarUrl || null
     : currentSession?.avatarUrl ?? null
   const appearance = useSettingsStore((state) => state.appearance)
   const pathname = usePathname()
@@ -71,28 +75,30 @@ export function AppLayout({ children }: { children: ReactNode }) {
             <AppSearchBar />
 
             <Link
-              aria-label="打开个人主页"
-              className="app-region-no-drag relative flex h-9 items-center rounded-full text-app-muted transition hover:text-app-text"
-              href="/profile"
+              aria-current={pathname === PROFILE_PATH ? 'page' : undefined}
+              aria-label={profileName ? `打开个人主页 · ${profileName}` : '打开个人主页'}
+              className="app-region-no-drag flex h-9 min-w-0 items-center gap-2.5 rounded-full text-sm text-app-muted transition-colors hover:text-app-text"
+              href={PROFILE_PATH}
+              transitionTypes={pathname === PROFILE_PATH ? undefined : ['browse-page']}
             >
-              {displayAvatarUrl ? (
-                <span className="flex size-8 overflow-hidden rounded-full">
-                  <CachedImage alt="个人头像" className="size-full object-cover" imageSize={96} src={displayAvatarUrl} />
-                </span>
-              ) : (
-                <UserRound />
-              )}
-              {hasVip ? <VipBadge className="absolute right-0 top-0 size-3 text-[6px]" /> : null}
-            </Link>
-            <Link aria-label="账号与音乐平台" className="max-w-32 truncate py-2 text-sm text-app-muted hover:text-app-text" href="/settings/accounts">
-              {session.user?.username}
+              <span className="relative flex size-8 shrink-0 items-center justify-center">
+                {displayAvatarUrl ? (
+                  <CachedImage alt="个人头像" className="size-full rounded-full object-cover" imageSize={96} src={displayAvatarUrl} />
+                ) : (
+                  <UserRound />
+                )}
+                {hasVip ? <VipBadge className="absolute right-0 top-0 size-3 text-[6px]" /> : null}
+              </span>
+              <span className="max-w-32 truncate">{profileName}</span>
             </Link>
           </div>
         </header>
 
-        <main ref={pageScrollRef} className="auth-entry-content app-shell-reveal app-shell-reveal-main app-region-no-drag min-h-0 overflow-y-auto px-9 scrollbar-hide">
-          {children}
-        </main>
+        <ViewTransition default="none" update={browsePageTransition}>
+          <main ref={pageScrollRef} className="auth-entry-content app-shell-reveal app-shell-reveal-main app-region-no-drag min-h-0 overflow-y-auto px-9 scrollbar-hide">
+            {children}
+          </main>
+        </ViewTransition>
         <MiniPlayer />
 
       </div>

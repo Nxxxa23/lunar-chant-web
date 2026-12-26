@@ -21,7 +21,7 @@ export function MiniPlayer() {
       >
         <span
           className={cn(
-            'block size-full rounded-full bg-cover bg-center p-1 shadow-app-cover',
+            'mini-player-cover block size-full rounded-full bg-cover bg-center p-1 shadow-app-cover',
             isPlaying && 'animate-[auralis-record-spin_14s_linear_infinite]',
             'hover:[animation-play-state:paused]',
           )}

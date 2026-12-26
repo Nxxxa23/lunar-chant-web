@@ -36,6 +36,82 @@ body {
   overflow: hidden;
 }
 
+:root:active-view-transition-type(browse-page)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(browse-page)::view-transition-old(root),
+::view-transition-old(browse-player) {
+  display: none;
+}
+
+:root:active-view-transition-type(browse-page)::view-transition-group(root),
+:root:active-view-transition-type(browse-page)::view-transition-new(root),
+::view-transition-group(browse-player),
+::view-transition-new(browse-player),
+::view-transition-group(.browse-page-content) {
+  animation: none;
+}
+
+/* 封面保持在内容上方，外层链接仍可点击。 */
+:root:active-view-transition-type(browse-page) .mini-player-cover {
+  view-transition-name: browse-player;
+}
+
+::view-transition-group(browse-player) {
+  z-index: 1;
+}
+
+::view-transition-image-pair(.browse-page-content) {
+  overflow: clip;
+}
+
+:root:active-view-transition-type(browse-forward) {
+  --browse-exit-x: -16px;
+  --browse-enter-x: 24px;
+}
+
+:root:active-view-transition-type(browse-backward) {
+  --browse-exit-x: 16px;
+  --browse-enter-x: -24px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(.browse-page-content) {
+    mix-blend-mode: normal;
+    animation: browse-page-out 120ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  }
+
+  ::view-transition-new(.browse-page-content) {
+    mix-blend-mode: normal;
+    animation: browse-page-in 280ms cubic-bezier(0.22, 1, 0.36, 1) 56ms both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(.browse-page-content) {
+    display: none;
+  }
+
+  ::view-transition-new(.browse-page-content) {
+    animation: none;
+  }
+}
+
+@keyframes browse-page-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--browse-exit-x, 0px));
+  }
+}
+
+@keyframes browse-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--browse-enter-x, 0px));
+  }
+}
+
 :root:active-view-transition-type(auth-mode)::view-transition {
   pointer-events: none;
 }
