@@ -1,29 +1,40 @@
 {
   "guestSession": {
-    "activeAccount": null,
+    "user": null,
     "accounts": [],
-    "revision": 0
+    "revision": 0,
+    "bindingRevision": 0
   },
   "accountSession": {
-    "activeAccount": {
-      "id": "account-2",
-      "provider": "netease",
-      "providerUserId": "42",
-      "nickname": "示例",
-      "avatarUrl": null,
-      "vip": false
+    "user": {
+      "id": "1",
+      "username": "Luna",
+      "storageKey": "fe364453-f2ca-474c-b575-07dd6909ad9f"
     },
     "accounts": [
       {
-        "id": "account-2",
+        "id": "11",
         "provider": "netease",
         "providerUserId": "42",
-        "nickname": "示例",
+        "nickname": "月下听歌",
         "avatarUrl": null,
-        "vip": false
+        "vip": true,
+        "authorizationStatus": "AUTHORIZED",
+        "credentialVersion": "1"
+      },
+      {
+        "id": "12",
+        "provider": "kugou",
+        "providerUserId": "42",
+        "nickname": "旅行者",
+        "avatarUrl": null,
+        "vip": false,
+        "authorizationStatus": "AUTHORIZED",
+        "credentialVersion": "1"
       }
     ],
-    "revision": 4
+    "revision": 4,
+    "bindingRevision": 2
   },
   "staleRequest": {
     "headers": {
@@ -71,16 +82,39 @@
   },
   "historyWrites": [
     {
-      "eventId": "event-1",
-      "playedAt": "2026-12-17T12:00:00.000Z",
+      "eventId": "2910cec2-5c67-41d1-87c5-8c6c6269275a",
       "seq": 0,
-      "listenedMs": 0
+      "playedAt": "2026-12-17T12:00:00.000Z",
+      "listenedMs": 0,
+      "track": {
+        "id": "netease:MTIz",
+        "provider": "netease",
+        "providerTrackKey": "123",
+        "title": "示例曲目",
+        "artists": ["示例歌手"],
+        "album": null,
+        "coverUrl": null,
+        "durationMs": 120000,
+        "providerData": {}
+      },
+      "mediaUrl": "/api/v1/media/audio/<ticket>"
     },
     {
-      "eventId": "event-1",
-      "playedAt": "2026-12-17T12:00:00.000Z",
+      "eventId": "2910cec2-5c67-41d1-87c5-8c6c6269275a",
       "seq": 1,
-      "listenedMs": 800
+      "playedAt": "2026-12-17T12:00:00.000Z",
+      "listenedMs": 800,
+      "track": {
+        "id": "netease:MTIz",
+        "provider": "netease",
+        "providerTrackKey": "123",
+        "title": "示例曲目",
+        "artists": ["示例歌手"],
+        "album": null,
+        "coverUrl": null,
+        "durationMs": 120000,
+        "providerData": {}
+      }
     }
   ],
   "lyrics": {
@@ -104,19 +138,6 @@
       }
     ]
   },
-  "playlistPartial": {
-    "itemResults": [
-      {
-        "trackId": "netease:MTIz",
-        "present": true
-      },
-      {
-        "trackId": "netease:MTI0",
-        "present": false,
-        "errorCode": "PLATFORM_REJECTED"
-      }
-    ]
-  },
   "audioRange": {
     "status": 206,
     "headers": {
@@ -126,5 +147,166 @@
       "Content-Length": "512",
       "Cache-Control": "private, no-store"
     }
+  },
+  "zeroSession": {
+    "user": {
+      "id": "1",
+      "username": "Luna",
+      "storageKey": "fe364453-f2ca-474c-b575-07dd6909ad9f"
+    },
+    "accounts": [],
+    "revision": 4,
+    "bindingRevision": 0
+  },
+  "expiredSession": {
+    "user": {
+      "id": "1",
+      "username": "Luna",
+      "storageKey": "fe364453-f2ca-474c-b575-07dd6909ad9f"
+    },
+    "accounts": [
+      {
+        "id": "11",
+        "provider": "netease",
+        "providerUserId": "42",
+        "nickname": "月下听歌",
+        "avatarUrl": null,
+        "vip": true,
+        "authorizationStatus": "AUTHORIZED",
+        "credentialVersion": "1"
+      },
+      {
+        "id": "12",
+        "provider": "kugou",
+        "providerUserId": "42",
+        "nickname": "旅行者",
+        "avatarUrl": null,
+        "vip": false,
+        "authorizationStatus": "REAUTH_REQUIRED",
+        "credentialVersion": "1"
+      }
+    ],
+    "revision": 4,
+    "bindingRevision": 3
+  },
+  "siteHeaders": {
+    "X-Account-Id": "1",
+    "X-Session-Revision": "4"
+  },
+  "credentialQuery": "/session/credential?provider=netease",
+  "expireRequest": {
+    "accountId": "11",
+    "credentialVersion": "1"
+  },
+  "bindingRequired": {
+    "status": 409,
+    "body": {
+      "code": "PLATFORM_ACCOUNT_REQUIRED",
+      "message": "请先绑定网易云音乐",
+      "requestId": "demo-request"
+    }
+  },
+  "importRequest": {
+    "provider": "netease",
+    "providerPlaylistId": "456",
+    "requestId": "8335cf83-c70a-4f4c-89a8-1673a13056c3",
+    "includeFavorites": false
+  },
+  "imported": {
+    "playlist": {
+      "id": "9",
+      "provider": "netease",
+      "providerPlaylistId": "456",
+      "providerOwnerUserId": "42",
+      "globalCollectionId": null,
+      "title": "周杰伦精选",
+      "description": "",
+      "coverUrl": null,
+      "members": [
+        {
+          "memberId": "1",
+          "origin": "REMOTE",
+          "providerEntryId": null,
+          "track": {
+            "id": "netease:MTIz",
+            "provider": "netease",
+            "providerTrackKey": "123",
+            "title": "示例曲目",
+            "artists": ["示例歌手"],
+            "album": null,
+            "coverUrl": null,
+            "durationMs": 120000,
+            "providerData": {}
+          }
+        },
+        {
+          "memberId": "2",
+          "origin": "REMOTE",
+          "providerEntryId": null,
+          "track": {
+            "id": "netease:MTIz",
+            "provider": "netease",
+            "providerTrackKey": "123",
+            "title": "示例曲目",
+            "artists": ["示例歌手"],
+            "album": null,
+            "coverUrl": null,
+            "durationMs": 120000,
+            "providerData": {}
+          }
+        }
+      ],
+      "syncedAt": "2026-12-26T00:00:00Z"
+    },
+    "favoriteTrackIds": []
+  },
+  "searchQuery": "/music/search?provider=netease&q=晴天&limit=20",
+  "searchPage": {
+    "items": [
+      {
+        "id": "netease:MTIz",
+        "provider": "netease",
+        "providerTrackKey": "123",
+        "title": "示例曲目",
+        "artists": ["示例歌手"],
+        "album": null,
+        "coverUrl": null,
+        "durationMs": 120000,
+        "providerData": {}
+      }
+    ],
+    "nextCursor": null
+  },
+  "searchHistory": {
+    "items": ["晴天", "周杰伦"]
+  },
+  "historyPage": {
+    "items": [
+      {
+        "eventId": "2910cec2-5c67-41d1-87c5-8c6c6269275a",
+        "track": {
+          "id": "netease:MTIz",
+          "provider": "netease",
+          "providerTrackKey": "123",
+          "title": "示例曲目",
+          "artists": ["示例歌手"],
+          "album": null,
+          "coverUrl": null,
+          "durationMs": 120000,
+          "providerData": {}
+        },
+        "playedAt": "2026-12-17T12:00:00.000Z",
+        "sourceName": "月下听歌"
+      }
+    ],
+    "nextCursor": null
+  },
+  "importReceiptQuery": {
+    "provider": "netease",
+    "providerPlaylistId": "456",
+    "requestId": "8335cf83-c70a-4f4c-89a8-1673a13056c3",
+    "includeFavorites": false,
+    "accountId": "11",
+    "credentialVersion": "1"
   }
 }

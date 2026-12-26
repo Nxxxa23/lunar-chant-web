@@ -10,7 +10,7 @@ test("sends account revision and handles a stale account", async (t) => {
       url: string,
       options: { credentials: string; headers: Headers; body: unknown },
     ) => {
-      assert.equal(url, "/api/v1/me/playback-state");
+      assert.equal(url, "/api/v1/me/settings");
       assert.equal(options.credentials, "same-origin");
       assert.equal(options.headers.get("X-Account-Id"), "account-1");
       assert.equal(options.headers.get("X-Session-Revision"), "3");
@@ -22,7 +22,7 @@ test("sends account revision and handles a stale account", async (t) => {
     },
   );
   await assert.rejects(
-    requestJson("/me/playback-state", {
+    requestJson("/me/settings", {
       method: "PUT",
       account: { accountId: "account-1", revision: 3 },
       json: { version: 0, data: null },

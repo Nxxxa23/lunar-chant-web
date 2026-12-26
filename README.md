@@ -2,7 +2,9 @@
 
 ## 本地启动
 
-登录联调依次启动SQL Server、Spring Boot和Next.js。先用用户名和密码注册或登录LunarChant，再从「设置 → 账号与音乐平台」绑定网易云或酷狗，同一平台可绑定多个账号。升级到`V6`后，第一轮的会话会失效。用原平台账号重新授权，即可接续该账号的历史、歌单和播放进度。
+本地联调依次启动SQL Server、Spring Boot和Next.js。首次使用这版应用请新建独立的空数据库，从`V1`运行到`V12`。`V7`会拒绝带旧用户数据的数据库。不要在旧库上清表或重置迁移记录。日常启动沿用已初始化的新库。
+
+注册本站账号后即可搜索、创建歌单和点红心。在「个人主页 → 账号与音乐平台」分别绑定网易云、酷狗，每个平台最多绑定一个账号。过期时使用原账号重新授权。换账号前先解绑，本站保存的资料、歌单、红心和听歌记录都会保留。
 
 1. 准备开发用SQL Server数据库，执行Flyway迁移和校验。使用与数据库一致的认证方式配置Spring Boot，再启动后端。用`GET /internal/v1/health`确认返回`200`和`{"status":"UP"}`。[后端启动与数据库迁移](server/README.md)
 2. 在`web/.env.development.local`设置以下变量。`APP_INTERNAL_TOKEN`填入运行Spring Boot时使用的同一个值。`APP_PUBLIC_ORIGIN`填写浏览器实际打开的协议、主机名和端口。
@@ -31,10 +33,12 @@
 
 在`web/`中运行`pnpm lint`检查代码，运行`pnpm build`构建。构建后运行`pnpm start --hostname 127.0.0.1 --port 3000`启动生产服务。
 
-## 并行开发契约
+## 账号与音乐数据
 
-共同骨架为 `4966f4825c1785d0d0581d27c7ace3b83567b5b1`，原桌面源码基线为 `8094c00b59ae23b68379f71a21d9ae06e55da28d`。
+浏览器通过`/api/v1`访问Next.js。请求中的`X-Account-Id`是本站用户ID，`X-Session-Revision`标识登录会话。Next.js通过`/internal/v1`访问Spring Boot，按曲目来源选择绑定，凭据只在服务端使用。共享类型见`web/src/shared/contracts`，示例见`web/tests/contracts/http.json`。
 
-B 提供 `@/shared/contracts`、`@/shared/api/browser`、`@/features/player/usePlayerActions` 及 `@/server/platform`。A 提供 `@/server/account/client`、`@/features/auth/useAccountState`、`@/features/auth/accountPreferenceActions` 及账号数据模块。接口样例位于 `web/tests/contracts/http.json`。账号数据使用会话修订号隔离，设置和播放状态使用版本化快照。
+- 资料、主题、歌词样式、背景、歌单、喜欢、搜索历史与听歌记录随本站用户同步。设置保存时携带版本，发生冲突后重新读取并合并修改的字段。
+- 「歌单 → 导入歌单」只读取平台数据。重试未完成项会复用请求ID，重新选择并发起导入则创建独立副本。本站编辑不会写回平台。
+- 浏览器使用`IndexedDB`中的`LunarChant.device`保存队列、播放进度和页面位置。清除站点数据会清除本机记录。重新登录后，已有本站数据仍可从服务端加载。
 
-B 的测试入口、跨分支依赖和合并验收清单见 [B 分支验收](web/tests/b/README.md)。
+[账号与个人数据测试](web/tests/a/README.md) · [搜索和播放器测试](web/tests/b/README.md)

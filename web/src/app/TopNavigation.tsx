@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { useSelectedLayoutSegment } from 'next/navigation'
 import { useLayoutEffect, useRef } from 'react'
 import { cn } from '@/shared/lib/utils'
 import { APP_NAVIGATION } from './navigation'
@@ -11,15 +11,10 @@ const NAV_ITEM_WIDTH = 72
 // TopNavigation 渲染顶部中间的胶囊导航。
 // 选中态由独立滑块标记，滑块使用当前主题的实心按钮底色。
 export function TopNavigation() {
-  const pathname = usePathname()
+  const segment = useSelectedLayoutSegment()
 
-  const activeIndex = APP_NAVIGATION.findIndex((item) => {
-    if (item.path === '/') {
-      return pathname === '/'
-    }
-
-    return pathname === item.path || pathname.startsWith(item.path + '/')
-  })
+  const pathname = segment ? '/' + segment : '/'
+  const activeIndex = APP_NAVIGATION.findIndex((item) => item.path === pathname)
   const indicatorRef = useRef<HTMLSpanElement>(null)
   const lastIndex = useRef(-1)
 
@@ -37,7 +32,7 @@ export function TopNavigation() {
   }, [activeIndex])
 
   return (
-    <nav className="auth-entry-nav app-region-no-drag relative z-20 flex items-center rounded-app-pill border border-app-border bg-app-panel p-1 text-sm text-app-muted shadow-app-panel backdrop-blur-app-panel">
+    <nav className="auth-entry-nav app-region-no-drag relative z-20 col-span-2 row-start-2 flex justify-self-center lg:col-span-1 lg:row-start-1 lg:col-start-2 items-center rounded-app-pill border border-app-border bg-app-panel p-1 text-sm text-app-muted shadow-app-panel backdrop-blur-app-panel">
       <span
         ref={indicatorRef}
         aria-hidden="true"

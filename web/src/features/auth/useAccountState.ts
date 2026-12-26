@@ -4,15 +4,15 @@ import { useEffect } from 'react'
 import { createStore, useStore } from 'zustand'
 import { ApiError, requestJson } from '@/shared/api/browser'
 import type {
-  AccountContext, HistorySummary, PlaybackStateData, Playlist, SessionView, SettingsData, Track, UiStateData, Versioned,
+  AccountContext, PlaybackStateData, Playlist, SessionView, SiteFavorites, SettingsData, Track, UiStateData, Versioned,
 } from '@/shared/contracts'
+import { flushListeningHistory } from '@/features/player/listeningHistory'
 import { getPlaybackScope } from '@/features/player/playbackPersistence'
 import { usePlayerStore } from '@/features/player/playerStore'
-import { readFavoriteTrackIds } from '@/features/favorites/remoteFavoriteApi'
-import { readPlaylistData, type PlaylistData } from '@/features/favorites/playlistStore'
-import { readHistorySummary, readRecentHistory, type HistoryItem } from '@/features/music/historyApi'
+import { playlistDataFor, type PlaylistData } from '@/features/favorites/playlistStore'
 import { readAccountProfile, type AccountProfile } from '@/features/profile/profileApi'
-import { readSettings, readUiState } from './accountPreferenceApi'
+import { readDevicePlayback, readDeviceUi } from '@/shared/lib/deviceState'
+import { readSettings } from './accountPreferenceApi'
 import { readSession, sessionOptions } from './authApi'
 import { authErrorMessage } from './loginSessionUtils'
 
@@ -32,60 +32,59 @@ type AccountState = {
   accountDataError: string | null
   playbackSaveError: string | null
   favoriteTrackIds: string[]
+  favoriteTracks: Track[]
+  publishFavorites: (account: AccountContext, tracks: Track[]) => void
   playlistData: PlaylistData | null
   playerData: PlayerData | null
   playbackSnapshot: Versioned<PlaybackStateData> | null
   profile: AccountProfile | null
-  listeningHistory: { recent: HistoryItem[]; summary: HistorySummary } | null
   generation: AbortSignal
   publishPlaylistChange: (
     account: AccountContext, update: (playlists: Playlist[]) => Playlist[], favoriteTrackIds?: string[],
   ) => void
   publishProfile: (account: AccountContext, profile: AccountProfile) => void
   publishPreference: <K extends keyof Preferences>(account: AccountContext, key: K, value: Preferences[K]) => void
-  publishHistory: (account: AccountContext, history: NonNullable<AccountState['listeningHistory']>) => void
   refreshAccount: () => Promise<void>
-  switchAccount: (id: string) => Promise<void>
   removeAccount: (id: string) => Promise<void>
   logout: () => Promise<void>
   acceptLogin: (session: SessionView) => void
 }
 
-const guestSession: SessionView = { user: null, activeAccount: null, accounts: [], revision: 0, bindingRevision: 0 }
+const guestSession: SessionView = { user: null, accounts: [], revision: 0, bindingRevision: 0 }
 const emptyAccountData = {
-  favoriteTrackIds: [] as string[], playlistData: null, playerData: null, playbackSnapshot: null, profile: null, listeningHistory: null,
+  favoriteTracks: [] as Track[], favoriteTrackIds: [] as string[], playlistData: null, playerData: null, playbackSnapshot: null, profile: null,
 }
 
-function matchesActiveAccount(state: AccountState, account: AccountContext) {
+function matchesSiteAccount(state: AccountState, account: AccountContext) {
   return state.isHydrated && !state.isSwitching && !state.generation.aborted &&
-    state.session.activeAccount?.id === account.accountId && state.session.revision === account.revision
+    state.session.user?.id === account.accountId && state.session.revision === account.revision
 }
 
 async function readAccountData(session: SessionView, signal: AbortSignal, onPlayback: (snapshot: Versioned<PlaybackStateData>) => void) {
-  if (!session.activeAccount) return emptyAccountData
-  const account = { accountId: session.activeAccount.id, revision: session.revision }
-  const [favoriteTrackIds, playlistData, recent, summary, playback, profile, settings, uiState] = await Promise.all([
-    readFavoriteTrackIds(account, signal),
-    readPlaylistData(account, signal),
-    readRecentHistory(account, signal),
-    readHistorySummary(account, signal),
-    requestJson<Versioned<PlaybackStateData>>('/me/playback-state', { account, signal, cache: 'no-store' }).then((snapshot) => {
+  if (!session.user) return emptyAccountData
+  const account = { accountId: session.user.id, revision: session.revision }
+  const [favorites, lists, playback, profile, settings, uiState] = await Promise.all([
+    requestJson<SiteFavorites>('/favorites', { account, signal, cache: 'no-store' }),
+    requestJson<{ items: Playlist[] }>('/playlists', { account, signal, cache: 'no-store' }),
+    readDevicePlayback(session.user).then((snapshot) => {
       onPlayback(snapshot)
       return snapshot
     }),
     readAccountProfile(account, signal),
     readSettings(account, signal),
-    readUiState(account, signal),
+    readDeviceUi(session.user),
   ])
+  const favoriteTracks = favorites.items ?? []
+  const playlistData = playlistDataFor(lists.items, favoriteTracks)
   return {
-    favoriteTrackIds, playlistData, profile, listeningHistory: { recent, summary },
+    favoriteTracks, favoriteTrackIds: favorites.trackIds, playlistData, profile,
     playerData: { ...playlistData, playback, settings, uiState },
   }
 }
 
 function sameAccountScope(left: SessionView, right: SessionView) {
   return left.user?.id === right.user?.id && left.revision === right.revision &&
-    left.activeAccount?.id === right.activeAccount?.id
+    left.user?.storageKey === right.user?.storageKey
 }
 
 function newest<T>(local: Versioned<T>, remote: Versioned<T>) {
@@ -101,7 +100,6 @@ export function createAccountStore() {
     let generation = new AbortController()
     let playlistChange = 0
     let profileChange = 0
-    let historyChange = 0
 
     function invalidateGeneration() {
       generation.abort()
@@ -111,7 +109,6 @@ export function createAccountStore() {
     async function hydrateAccount(session: SessionView, signal: AbortSignal) {
       const readPlaylistVersion = playlistChange
       const readProfileVersion = profileChange
-      const readHistoryVersion = historyChange
       const data = await readAccountData(session, signal, (playbackSnapshot) => {
         if (!signal.aborted && sameAccountScope(get().session, session)) set({ playbackSnapshot })
       })
@@ -136,9 +133,9 @@ export function createAccountStore() {
         return {
           ...data, playlistData, playerData, accountDataError: null,
           generation: generation.signal,
+          favoriteTracks: keepReadback ? previous.favoriteTracks : data.favoriteTracks,
           favoriteTrackIds: sameFavorites ? previous.favoriteTrackIds : ids,
           profile: sameScope && readProfileVersion !== profileChange ? previous.profile : data.profile,
-          listeningHistory: sameScope && readHistoryVersion !== historyChange ? previous.listeningHistory : data.listeningHistory,
         }
       })
     }
@@ -167,7 +164,7 @@ export function createAccountStore() {
 
     async function loadAccountData(session: SessionView, signal: AbortSignal) {
       try {
-        if (session.activeAccount) await hydrateAccount(session, signal)
+        if (session.user) await hydrateAccount(session, signal)
       } catch (error) {
         if (!signal.aborted) set({ accountDataError: authErrorMessage(error, '音乐数据加载失败，请重试。') })
         throw error
@@ -227,21 +224,21 @@ export function createAccountStore() {
       return transition
     }
 
-    function changeSession(run: (session: SessionView) => Promise<SessionView>, changesActive: boolean) {
+    function changeSession(run: (session: SessionView) => Promise<SessionView>, signingOut: boolean) {
       if (transition || !get().isHydrated) {
         return Promise.reject(new Error('账号正在切换，请稍后重试。'))
       }
       const { session } = get()
       cancelRefresh()
       return trackTransition((async () => {
-        if (changesActive) {
+        if (signingOut) {
           set({ isSwitching: true, playbackSaveError: null })
           const playback = getPlaybackScope()?.account
-          if (playback && playback.accountId === session.activeAccount?.id && playback.revision === session.revision) {
+          if (playback && playback.accountId === session.user?.id && playback.revision === session.revision) {
             const player = usePlayerStore.getState()
             player.audioElement?.pause()
             player.pause()
-            const result = await player.flushPlaybackState()
+            const [result] = await Promise.all([player.flushPlaybackState(), flushListeningHistory()])
             if (result === 'failed') set({ playbackSaveError: '旧账号的播放进度保存失败。' })
           }
         }
@@ -278,42 +275,41 @@ export function createAccountStore() {
       playbackSaveError: null,
       publishPlaylistChange(account, update, favoriteTrackIds) {
         const state = get()
-        if (!matchesActiveAccount(state, account) || !state.playlistData || !state.playerData) return
+        if (!matchesSiteAccount(state, account)) return
         playlistChange++
-        const playlists = update(state.playlistData.playlists)
+        const playlists = update(state.playlistData?.playlists ?? [])
+        const playlistData = playlistDataFor(playlists, state.favoriteTracks)
         set({
-          playlistData: { ...state.playlistData, playlists },
-          playerData: { ...state.playerData, playlists },
+          playlistData, playerData: state.playerData && { ...state.playerData, ...playlistData },
           favoriteTrackIds: favoriteTrackIds ?? state.favoriteTrackIds,
         })
       },
+      publishFavorites(account, favoriteTracks) {
+        const state = get()
+        if (!matchesSiteAccount(state, account)) return
+        playlistChange++
+        const playlistData = playlistDataFor(state.playlistData?.playlists ?? [], favoriteTracks)
+        set({
+          favoriteTracks, favoriteTrackIds: favoriteTracks.map(({ id }) => id),
+          playlistData, playerData: state.playerData && { ...state.playerData, ...playlistData },
+        })
+      },
       publishProfile(account, profile) {
-        if (!matchesActiveAccount(get(), account) || profile.accountId !== account.accountId) return
+        if (!matchesSiteAccount(get(), account) || profile.accountId !== account.accountId) return
         profileChange++
         set({ profile })
       },
       publishPreference(account, key, value) {
         const state = get()
-        if (!matchesActiveAccount(state, account) || !state.playerData) return
+        if (!matchesSiteAccount(state, account) || !state.playerData) return
         if (state.playerData[key].version > value.version) return
         set({ playerData: { ...state.playerData, [key]: value } })
       },
-      publishHistory(account, listeningHistory) {
-        if (!matchesActiveAccount(get(), account)) return
-        historyChange++
-        set({ listeningHistory })
-      },
       refreshAccount,
-      switchAccount(id) {
-        if (get().session.activeAccount?.id === id && !get().isSwitching) return Promise.resolve()
-        return changeSession((current) => requestJson<SessionView>('/session/active-account', {
-          ...sessionOptions(current), method: 'PUT', json: { accountId: id },
-        }), true)
-      },
       removeAccount(id) {
         return changeSession((current) => requestJson<SessionView>(`/session/accounts/${encodeURIComponent(id)}`, {
           ...sessionOptions(current), method: 'DELETE',
-        }), get().session.activeAccount?.id === id)
+        }), false)
       },
       logout() {
         return changeSession(async (current) => {
@@ -324,7 +320,7 @@ export function createAccountStore() {
       acceptLogin(session) {
         if (transition) return
         const previous = get().session
-        if (previous.user?.id === session.user?.id &&
+        if (previous.user?.storageKey === session.user?.storageKey &&
             (previous.revision > session.revision || previous.bindingRevision > session.bindingRevision)) return
         const shouldLoad = !sameAccountScope(previous, session) || !get().playerData
         cancelRefresh()
@@ -349,18 +345,18 @@ export const accountStore = createAccountStore()
 
 export function getAccountContext(): AccountContext | null {
   const { session, isHydrated, isSwitching, generation } = accountStore.getState()
-  return isHydrated && !isSwitching && session.activeAccount && !generation.aborted
-    ? { accountId: session.activeAccount.id, revision: session.revision }
+  return isHydrated && !isSwitching && session.user && !generation.aborted
+    ? { accountId: session.user.id, revision: session.revision }
     : null
 }
 
 export function isCurrentAccount(account: AccountContext) {
-  return matchesActiveAccount(accountStore.getState(), account)
+  return matchesSiteAccount(accountStore.getState(), account)
 }
 
 export function accountGeneration(account: AccountContext) {
   const state = accountStore.getState()
-  if (!matchesActiveAccount(state, account)) throw new DOMException('当前账号已切换', 'AbortError')
+  if (!matchesSiteAccount(state, account)) throw new DOMException('当前账号已切换', 'AbortError')
   return state.generation
 }
 
@@ -373,13 +369,21 @@ export function useInitializeAccount() {
     const { isHydrated, hydrationError, refreshAccount } = accountStore.getState()
     if (!isHydrated && !hydrationError) void refreshAccount().catch(() => {})
     const refresh = () => { void refreshAccount().catch(() => {}) }
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('lunarchant.session') : null
+    if (channel) channel.onmessage = refresh
+    const unsubscribe = accountStore.subscribe((state, previous) => {
+      if (!previous.isHydrated || !state.isHydrated) return
+      if (!sameAccountScope(state.session, previous.session) || state.session.bindingRevision !== previous.session.bindingRevision) {
+        channel?.postMessage('refresh')
+      }
+    })
     const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
     let lastError: string | undefined
     const onAccountError = (event: Event) => {
       const { revision, error } = (event as CustomEvent<{ revision: string | null; error: ApiError }>).detail
       const state = accountStore.getState()
       if (state.session.user && (!revision || revision === String(state.session.revision))) {
-        const key = `${state.session.revision}:${error.code}`
+        const key = `${state.session.revision}:${state.session.bindingRevision}:${error.code}`
         if (lastError === key) return
         lastError = key
         if (error.code === 'SESSION_EXPIRED') state.acceptLogin(guestSession)
@@ -389,6 +393,8 @@ export function useInitializeAccount() {
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('lunarchant:account-error', onAccountError)
     return () => {
+      unsubscribe()
+      channel?.close()
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('lunarchant:account-error', onAccountError)
     }

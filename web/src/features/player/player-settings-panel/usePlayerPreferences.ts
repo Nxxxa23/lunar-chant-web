@@ -43,7 +43,7 @@ export function usePlayerPreferences(account: AccountContext | null, data: Setti
 
   async function save(change: (current: PlayerSettings) => PlayerSettings) {
     if (!account || !key) {
-      setError({ key, message: '请先登录音乐账号，再保存播放设置。' })
+      setError({ key, message: '请先登录本站，再保存播放设置。' })
       return
     }
     const scope = getPlaybackScope()
@@ -54,20 +54,21 @@ export function usePlayerPreferences(account: AccountContext | null, data: Setti
     setDraft(updated)
     setError(null)
     try {
-      const { data } = await saveSettingsPatch(account, { ...cloud, player: updated.player })
-      if (latest.current !== updated || getPlaybackScope() !== scope || !data) return
-      const confirmed = { key, player: data.player }
-      latest.current = confirmed
-      setDraft(confirmed)
+      await saveSettingsPatch(account, (snapshot) => ({ ...snapshot, player: change(snapshot.player) }))
     } catch (cause) {
       if (latest.current !== updated || getPlaybackScope() !== scope) return
       setError({ key, message: getErrorMessage(cause, '播放设置保存失败。') })
+    } finally {
+      if (latest.current === updated && getPlaybackScope() === scope) {
+        latest.current = null
+        setDraft(null)
+      }
     }
   }
 
   async function chooseBackground() {
     if (!account) {
-      setError({ key, message: '请先登录音乐账号，再上传背景。' })
+      setError({ key, message: '请先登录本站，再上传背景。' })
       return
     }
     const scope = getPlaybackScope()

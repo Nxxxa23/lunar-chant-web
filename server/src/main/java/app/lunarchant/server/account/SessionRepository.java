@@ -18,11 +18,11 @@ class SessionRepository {
     this.jdbc = jdbc;
   }
 
-  String lockAccountData(long accountId, boolean write) {
+  void lockAccountData(long accountId, boolean write) {
     String hints = write ? "XLOCK, HOLDLOCK, ROWLOCK" : "HOLDLOCK, ROWLOCK";
-    return jdbc.queryForObject(
-        "SELECT provider FROM lunarchant.music_account WITH (" + hints + ") WHERE id = ?",
-        String.class,
+    jdbc.queryForObject(
+        "SELECT id FROM lunarchant.site_user WITH (" + hints + ") WHERE id = ?",
+        Long.class,
         accountId);
   }
 
@@ -31,14 +31,13 @@ class SessionRepository {
         lock ? "lunarchant.web_session WITH (UPDLOCK, HOLDLOCK)" : "lunarchant.web_session";
     return jdbc
         .query(
-            "SELECT id, site_user_id, active_account_id, revision, expires_at, revoked_at FROM "
+            "SELECT id, site_user_id, revision, expires_at, revoked_at FROM "
                 + table
                 + " WHERE token_hash = ?",
             (rs, row) ->
                 new SessionRow(
                     rs.getLong("id"),
                     rs.getObject("site_user_id", Long.class),
-                    rs.getObject("active_account_id", Long.class),
                     rs.getLong("revision"),
                     rs.getObject("expires_at", LocalDateTime.class),
                     rs.getObject("revoked_at", LocalDateTime.class)),
@@ -47,62 +46,33 @@ class SessionRepository {
         .findFirst();
   }
 
-  SessionRow createSession(long userId, byte[] tokenHash, Long activeId, LocalDateTime expiresAt) {
+  SessionRow createSession(long userId, byte[] tokenHash, LocalDateTime expiresAt) {
     long revision = nextRevision();
     long id =
         insertId(
             """
-        INSERT INTO lunarchant.web_session (site_user_id, token_hash, active_account_id, revision, expires_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO lunarchant.web_session (site_user_id, token_hash, revision, expires_at)
+        VALUES (?, ?, ?, ?)
         """,
             userId,
             tokenHash,
-            activeId,
             revision,
             expiresAt);
-    return new SessionRow(id, userId, activeId, revision, expiresAt, null);
+    return new SessionRow(id, userId, revision, expiresAt, null);
   }
 
-  SessionRow changeSession(SessionRow session, Long activeId, LocalDateTime revokedAt) {
+  SessionRow changeSession(SessionRow session, LocalDateTime revokedAt) {
     long revision = nextRevision();
     jdbc.update(
         """
-        UPDATE lunarchant.web_session SET active_account_id = ?, revision = ?, revoked_at = ?
+        UPDATE lunarchant.web_session SET revision = ?, revoked_at = ?
         WHERE id = ?
         """,
-        activeId,
         revision,
         revokedAt,
         session.id());
     return new SessionRow(
-        session.id(), session.siteUserId(), activeId, revision, session.expiresAt(), revokedAt);
-  }
-
-  void lockUserSessions(long userId) {
-    // Read a column outside the user/active index to lock the rows used by business writes.
-    jdbc.queryForList(
-        """
-        SELECT token_hash FROM lunarchant.web_session WITH (UPDLOCK, ROWLOCK)
-        WHERE site_user_id = ? AND revoked_at IS NULL AND expires_at > ?
-        """,
-        byte[].class,
-        userId,
-        AccountSessionGuard.now());
-  }
-
-  void invalidateActiveSessions(long userId, long accountId, boolean clear) {
-    String selection = clear ? "active_account_id = NULL, " : "";
-    jdbc.update(
-        "UPDATE lunarchant.web_session SET "
-            + selection
-            + """
-            revision = NEXT VALUE FOR lunarchant.session_revision_seq
-            WHERE site_user_id = ? AND active_account_id = ? AND revoked_at IS NULL
-              AND expires_at > ?
-            """,
-        userId,
-        accountId,
-        AccountSessionGuard.now());
+        session.id(), session.siteUserId(), revision, session.expiresAt(), revokedAt);
   }
 
   private long nextRevision() {
@@ -143,9 +113,13 @@ class SessionRepository {
   UserState user(long userId, boolean lock) {
     String table = lock ? "lunarchant.site_user WITH (UPDLOCK, ROWLOCK)" : "lunarchant.site_user";
     return jdbc.queryForObject(
-        "SELECT username, binding_revision FROM " + table + " WHERE id = ?",
+        "SELECT username, storage_key, binding_revision FROM " + table + " WHERE id = ?",
         (rs, row) ->
-            new UserState(userId, rs.getString("username"), rs.getLong("binding_revision")),
+            new UserState(
+                userId,
+                rs.getString("username"),
+                rs.getObject("storage_key", UUID.class).toString(),
+                rs.getLong("binding_revision")),
         userId);
   }
 
@@ -247,27 +221,13 @@ class SessionRepository {
         .findFirst();
   }
 
-  int bindingCount(long userId) {
-    return Objects.requireNonNull(
-        jdbc.queryForObject(
-            """
-        SELECT COUNT(*) FROM lunarchant.platform_binding
-        WHERE site_user_id = ? AND authorization_status <> 'UNBOUND'
-        """,
-            Integer.class,
-            userId));
-  }
-
-  Optional<Long> latestAuthorized(long userId) {
+  Optional<Long> boundAccount(long userId, String provider) {
     return jdbc
         .queryForList(
-            """
-        SELECT TOP 1 account_id FROM lunarchant.platform_binding
-        WHERE site_user_id = ? AND authorization_status = 'AUTHORIZED'
-        ORDER BY CASE WHEN last_used_at IS NULL THEN 1 ELSE 0 END, last_used_at DESC, account_id
-        """,
+            "SELECT account_id FROM lunarchant.platform_binding WHERE site_user_id=? AND provider=? AND authorization_status <> 'UNBOUND'",
             Long.class,
-            userId)
+            userId,
+            provider)
         .stream()
         .findFirst();
   }
@@ -275,6 +235,7 @@ class SessionRepository {
   long saveBinding(
       long userId,
       long accountId,
+      String provider,
       Binding previous,
       byte[] encrypted,
       int keyVersion,
@@ -283,12 +244,13 @@ class SessionRepository {
       jdbc.update(
           """
           INSERT INTO lunarchant.platform_binding
-            (account_id, site_user_id, authorization_status, credential_ciphertext,
+            (account_id, site_user_id, provider, authorization_status, credential_ciphertext,
              credential_key_version, credential_version, bound_at, updated_at)
-          VALUES (?, ?, 'AUTHORIZED', ?, ?, 1, ?, ?)
+          VALUES (?, ?, ?, 'AUTHORIZED', ?, ?, 1, ?, ?)
           """,
           accountId,
           userId,
+          provider,
           encrypted,
           keyVersion,
           now,
@@ -298,24 +260,18 @@ class SessionRepository {
     jdbc.update(
         """
         UPDATE lunarchant.platform_binding
-        SET authorization_status = 'AUTHORIZED', credential_ciphertext = ?, credential_key_version = ?,
+        SET site_user_id=?, authorization_status = 'AUTHORIZED', credential_ciphertext = ?, credential_key_version = ?,
           credential_version = credential_version + 1, updated_at = ?,
           bound_at = CASE WHEN authorization_status = 'UNBOUND' THEN ? ELSE bound_at END
         WHERE account_id = ?
         """,
+        userId,
         encrypted,
         keyVersion,
         now,
         now,
         accountId);
     return previous.version() + 1;
-  }
-
-  void markUsed(long accountId, LocalDateTime now) {
-    jdbc.update(
-        "UPDATE lunarchant.platform_binding SET last_used_at = ? WHERE account_id = ?",
-        now,
-        accountId);
   }
 
   boolean clearCredential(long accountId, Binding binding, String status, LocalDateTime now) {
@@ -337,7 +293,7 @@ class SessionRepository {
     return jdbc.query(
         """
         SELECT a.id, a.provider, a.provider_user_id, a.nickname, a.avatar_url, a.vip,
-          b.authorization_status
+          b.authorization_status, b.credential_version
         FROM lunarchant.platform_binding b JOIN lunarchant.music_account a ON a.id = b.account_id
         WHERE b.site_user_id = ? AND b.authorization_status <> 'UNBOUND'
         ORDER BY a.provider, a.id
@@ -350,7 +306,8 @@ class SessionRepository {
                 rs.getString("nickname"),
                 rs.getString("avatar_url"),
                 rs.getBoolean("vip"),
-                rs.getString("authorization_status")),
+                rs.getString("authorization_status"),
+                rs.getString("credential_version")),
         userId);
   }
 
@@ -397,7 +354,7 @@ class SessionRepository {
     }
   }
 
-  record UserState(long id, String username, long bindingRevision) {}
+  record UserState(long id, String username, String storageKey, long bindingRevision) {}
 
   record Confirmation(
       long userId,
@@ -411,12 +368,7 @@ class SessionRepository {
   record StoredCredential(String provider, byte[] ciphertext, int keyVersion, long version) {}
 
   record SessionRow(
-      long id,
-      Long siteUserId,
-      Long activeAccountId,
-      long revision,
-      LocalDateTime expiresAt,
-      LocalDateTime revokedAt) {
+      long id, Long siteUserId, long revision, LocalDateTime expiresAt, LocalDateTime revokedAt) {
     boolean validAt(LocalDateTime now) {
       return siteUserId != null && revokedAt == null && expiresAt.isAfter(now);
     }

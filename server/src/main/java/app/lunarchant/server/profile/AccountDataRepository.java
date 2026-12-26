@@ -21,10 +21,10 @@ class AccountDataRepository {
     this.json = json;
   }
 
-  Snapshot snapshot(long accountId, SnapshotKind kind) {
+  Snapshot settings(long accountId) {
     return jdbc
         .query(
-            "SELECT version, snapshot_json FROM " + kind.table + " WHERE account_id = ?",
+            "SELECT version, snapshot_json FROM lunarchant.account_settings WHERE account_id = ?",
             (rs, row) ->
                 new Snapshot(rs.getLong("version"), json.readTree(rs.getString("snapshot_json"))),
             accountId)
@@ -33,12 +33,12 @@ class AccountDataRepository {
         .orElse(new Snapshot(0, null));
   }
 
-  void saveSnapshot(long accountId, SnapshotKind kind, Snapshot snapshot) {
+  void saveSettings(long accountId, Snapshot snapshot) {
     String data = json.writeValueAsString(snapshot.data());
     if (snapshot.version() == 1) {
       try {
         jdbc.update(
-            "INSERT INTO " + kind.table + " (account_id, version, snapshot_json) VALUES (?, ?, ?)",
+            "INSERT INTO lunarchant.account_settings (account_id, version, snapshot_json) VALUES (?, ?, ?)",
             accountId,
             snapshot.version(),
             data);
@@ -49,9 +49,7 @@ class AccountDataRepository {
     }
     int updated =
         jdbc.update(
-            "UPDATE "
-                + kind.table
-                + " SET snapshot_json = ?, version = ?, updated_at = ? WHERE account_id = ? AND version = ?",
+            "UPDATE lunarchant.account_settings SET snapshot_json = ?, version = ?, updated_at = ? WHERE account_id = ? AND version = ?",
             data,
             snapshot.version(),
             LocalDateTime.now(ZoneOffset.UTC),
@@ -63,32 +61,49 @@ class AccountDataRepository {
   ProfileRow profile(long accountId) {
     return jdbc.queryForObject(
         """
-        SELECT a.nickname AS platform_nickname, a.avatar_url, p.nickname, p.avatar_asset_id
-        FROM lunarchant.music_account a LEFT JOIN lunarchant.account_profile p ON p.account_id = a.id
+        SELECT a.username,p.nickname,p.avatar_asset_id,p.avatar_original_asset_id,p.avatar_crop
+        FROM lunarchant.site_user a LEFT JOIN lunarchant.account_profile p ON p.account_id = a.id
         WHERE a.id = ?
         """,
         (rs, row) ->
             new ProfileRow(
-                rs.getString("platform_nickname"),
-                rs.getString("avatar_url"),
+                rs.getString("username"),
                 rs.getString("nickname"),
-                rs.getString("avatar_asset_id")),
+                rs.getString("avatar_asset_id"),
+                rs.getString("avatar_original_asset_id"),
+                rs.getString("avatar_crop") == null
+                    ? null
+                    : json.readTree(rs.getString("avatar_crop"))),
         accountId);
   }
 
-  void saveProfile(long accountId, String nickname, String avatarId) {
+  void saveProfile(
+      long accountId, String nickname, String avatarId, String originalId, JsonNode crop) {
+    String parameters = crop == null ? null : json.writeValueAsString(crop);
     if (jdbc.update(
-            "UPDATE lunarchant.account_profile SET nickname = ?, avatar_asset_id = ? WHERE account_id = ?",
+            """
+       UPDATE lunarchant.account_profile SET nickname = ?, avatar_asset_id = ?, avatar_original_asset_id = ?, avatar_crop = ? WHERE account_id = ?
+       """,
             nickname,
             avatarId,
+            originalId,
+            parameters,
             accountId)
         == 0) {
       jdbc.update(
-          "INSERT INTO lunarchant.account_profile (account_id, nickname, avatar_asset_id) VALUES (?, ?, ?)",
+          """
+         INSERT INTO lunarchant.account_profile(account_id,nickname,avatar_asset_id,avatar_original_asset_id,avatar_crop) VALUES (?,?,?,?,?)
+         """,
           accountId,
           nickname,
-          avatarId);
+          avatarId,
+          originalId,
+          parameters);
     }
+  }
+
+  void removeAsset(long accountId, String id) {
+    jdbc.update("DELETE FROM lunarchant.asset WHERE account_id = ? AND id = ?", accountId, id);
   }
 
   Optional<String> assetKind(long accountId, String id) {
@@ -127,22 +142,10 @@ class AccountDataRepository {
         content);
   }
 
-  enum SnapshotKind {
-    PLAYBACK("lunarchant.playback_state"),
-    SETTINGS("lunarchant.account_settings"),
-    UI("lunarchant.account_ui_state");
-
-    private final String table;
-
-    SnapshotKind(String table) {
-      this.table = table;
-    }
-  }
-
   record Snapshot(long version, JsonNode data) {}
 
   record ProfileRow(
-      String platformNickname, String platformAvatarUrl, String nickname, String avatarId) {}
+      String username, String nickname, String avatarId, String originalId, JsonNode crop) {}
 
   record Asset(String mimeType, byte[] content) {
     Asset {

@@ -7,20 +7,12 @@ import { AudioEngine } from '@/features/player/AudioEngine'
 import { PlayerAccountRuntime } from '@/features/player/PlayerAccountRuntime'
 import { usePlayerStore } from '@/features/player/playerStore'
 import { UpdateToast } from '@/features/updates/UpdateToast'
+import { useRouter } from 'next/navigation'
+import { NoticeStack } from '@/shared/ui/NoticeStack'
+import { notify } from '@/shared/api/notice'
 import { AppErrorBoundary } from './AppErrorBoundary'
-import { PROFILE_PATH } from './navigation'
 
 export function AppRuntime({ children, overlay, buildId }: { children: ReactNode; overlay: ReactNode; buildId: string }) {
-  useEffect(() => {
-    function handleTab(event: KeyboardEvent) {
-      if (event.key !== 'Tab' || ['/login', '/register', PROFILE_PATH].includes(window.location.pathname)) return
-      event.preventDefault()
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-    }
-    window.addEventListener('keydown', handleTab, true)
-    return () => window.removeEventListener('keydown', handleTab, true)
-  }, [])
-
   return (
     <AppErrorBoundary>
       <PlayerAccountRuntime />
@@ -38,18 +30,26 @@ export function AppRuntime({ children, overlay, buildId }: { children: ReactNode
 }
 
 function AccountFeedback() {
-  const { accountDataError, playbackSaveError, refreshAccount } = useAccountState()
+  const { session, accountDataError, playbackSaveError, refreshAccount } = useAccountState()
+  const router = useRouter()
+  useEffect(() => {
+    const openPlaylist = (event: Event) => router.push('/favorites?id=' + encodeURIComponent((event as CustomEvent<string>).detail))
+    window.addEventListener('lunarchant:playlist', openPlaylist)
+    return () => window.removeEventListener('lunarchant:playlist', openPlaylist)
+  }, [router])
   const playbackError = usePlayerStore((state) => state.playbackError)
-  if (!accountDataError && !playbackSaveError && !playbackError) return null
-  return (
-    <div className="fixed bottom-6 right-6 z-[130] rounded-app-xl border border-app-border bg-app-panel-strong p-4 text-sm text-app-text" role="alert">
-      {playbackSaveError ? <p>{playbackSaveError}</p> : null}
-      {playbackError ? (
-        <p>{playbackError} <button className="underline" type="button" onClick={() => usePlayerStore.getState().play()}>重试播放</button></p>
-      ) : null}
-      {accountDataError ? (
-        <p>音乐数据加载失败。 <button className="underline" aria-label="重试音乐数据" type="button" onClick={() => void refreshAccount().catch(() => {})}>重试</button></p>
-      ) : null}
-    </div>
-  )
+  useEffect(() => {
+    if (accountDataError) notify({ message: accountDataError, tone: 'error', action: {
+      label: '重试音乐数据', run: () => void refreshAccount().catch(() => {}),
+    } })
+  }, [accountDataError, refreshAccount])
+  useEffect(() => {
+    if (playbackSaveError) notify({ message: playbackSaveError, tone: 'warning' })
+  }, [playbackSaveError])
+  useEffect(() => {
+    if (playbackError) notify({ message: playbackError.message, tone: 'error', action: playbackError.retry ? {
+      label: '重试播放', run: () => usePlayerStore.getState().play(),
+    } : undefined })
+  }, [playbackError])
+  return <NoticeStack key={session.user?.storageKey ?? 'guest'} />
 }

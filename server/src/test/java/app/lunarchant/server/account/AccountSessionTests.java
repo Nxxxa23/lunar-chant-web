@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -51,7 +50,8 @@ class AccountSessionTests {
         dataSource,
         "V1__account_session_and_track.sql",
         "V2__session_confirmation_and_account_order.sql",
-        "V6__site_users_and_platform_bindings.sql");
+        "V6__site_users_and_platform_bindings.sql",
+        "V7__site_ownership.sql");
     client = new AccountTestClient(mvc, json, "Bearer a02-internal-test-token");
   }
 
@@ -61,7 +61,8 @@ class AccountSessionTests {
     String two = AccountTestClient.newToken();
     SessionView registered = client.register(one, "MoonListener");
     assertThat(registered.user().username()).isEqualTo("MoonListener");
-    assertThat(registered.activeAccount()).isNull();
+    assertThat(registered.accounts()).isEmpty();
+    assertThat(UUID.fromString(registered.user().storageKey())).isNotNull();
     assertThat(client.session(one)).isEqualTo(registered);
     client
         .authenticate("register", two, "moonlistener", AccountTestClient.PASSWORD)
@@ -89,47 +90,43 @@ class AccountSessionTests {
   }
 
   @Test
-  void bindingsAreSharedWhileSelectionsAndLogoutAreBrowserSpecific() throws Exception {
-    String one = AccountTestClient.newToken();
-    String two = AccountTestClient.newToken();
+  void bindingsAreSharedAndReleasedOnUnbindWithoutChangingEitherSession() throws Exception {
+    String one = AccountTestClient.newToken(),
+        two = AccountTestClient.newToken(),
+        other = AccountTestClient.newToken();
     SessionView initial = client.register(one, "two_browsers");
     SessionView first = bind(one, initial, "netease", "two-browsers-first");
     SessionView added = bind(one, first, "kugou", "two-browsers-second");
-    assertThat(added.revision()).isEqualTo(first.revision());
-    assertThat(added.bindingRevision()).isEqualTo(first.bindingRevision() + 1);
-    assertThat(added.activeAccount()).isEqualTo(first.activeAccount());
-    SessionView browserTwo = client.login(two, "two_browsers");
-    assertThat(browserTwo.activeAccount()).isEqualTo(first.activeAccount());
-    String kugou =
-        added.accounts().stream()
-            .filter(a -> a.provider().equals("kugou"))
-            .findFirst()
-            .orElseThrow()
-            .id();
-    SessionView switched =
-        client.read(
-            mvc.perform(
-                client.headers(
-                    client.body(put(BASE + "/active-account"), Map.of("accountId", kugou)),
-                    two,
-                    browserTwo)),
-            200);
-    assertThat(switched.activeAccount().id()).isEqualTo(kugou);
-    assertThat(client.session(one)).isEqualTo(added);
-    assertThat(client.login(AccountTestClient.newToken(), "two_browsers").activeAccount().id())
-        .isEqualTo(kugou);
-    SessionView unbound =
-        client.read(
-            mvc.perform(
-                client.headers(
-                    delete(BASE + "/accounts/" + first.activeAccount().id()), two, switched)),
-            200);
-    assertThat(unbound.revision()).isEqualTo(switched.revision());
-    assertThat(client.session(one).activeAccount()).isNull();
-    assertThat(client.session(one).revision()).isGreaterThan(added.revision());
-    assertThat(client.session(one).user()).isEqualTo(initial.user());
-    SessionView restored = bind(one, client.session(one), "netease", "two-browsers-first");
-    assertThat(restored.activeAccount().id()).isEqualTo(first.activeAccount().id());
+    assertThat(added.revision()).isEqualTo(initial.revision());
+    assertThat(added.bindingRevision()).isEqualTo(2);
+    SessionView otherUser = client.register(other, "other_browser");
+    SessionView second = client.login(two, "two_browsers");
+    assertThat(second.accounts()).hasSize(2).isEqualTo(added.accounts());
+    String id = first.accounts().get(0).id();
+    String path = BASE + "/accounts/" + id;
+    mvc.perform(client.headers(delete(path), one, first)).andExpect(status().isConflict());
+    SessionView detached = client.read(mvc.perform(client.headers(delete(path), two, second)), 200);
+    assertThat(detached.revision()).isEqualTo(second.revision());
+    assertThat(client.session(one).accounts())
+        .extracting(AccountSummary::provider)
+        .containsExactly("kugou");
+    assertThat(client.session(one).revision()).isEqualTo(added.revision());
+    mvc.perform(client.headers(get(BASE + "/credential?provider=netease"), one, added))
+        .andExpect(status().isConflict());
+    mvc.perform(client.headers(get(BASE + "/credential?provider=kugou"), one, added))
+        .andExpect(status().isOk());
+    SessionView claimed = bind(other, otherUser, "netease", "two-browsers-first");
+    assertThat(claimed.accounts().get(0).id()).isEqualTo(id);
+    assertThat(claimed.accounts().get(0).credentialVersion()).isEqualTo("3");
+    mvc.perform(
+            client.headers(
+                client.body(
+                    post(BASE + "/credential/expire"),
+                    Map.of("accountId", id, "credentialVersion", "1")),
+                one,
+                added))
+        .andExpect(status().isNoContent());
+    assertThat(client.session(other)).isEqualTo(claimed);
   }
 
   @Test
@@ -172,8 +169,8 @@ class AccountSessionTests {
     String token = AccountTestClient.newToken();
     SessionView initial = client.register(token, "credential_case");
     SessionView first = bind(token, initial, "netease", "credential-account");
-    String id = first.activeAccount().id();
-    mvc.perform(client.headers(get(BASE + "/active-credential"), token, first))
+    String id = first.accounts().get(0).id();
+    mvc.perform(client.headers(get(BASE + "/credential?provider=netease"), token, first))
         .andExpect(jsonPath("$.credential").value("fixture=platform-cookie"))
         .andExpect(jsonPath("$.credentialVersion").value("1"));
     client
@@ -187,7 +184,8 @@ class AccountSessionTests {
     mvc.perform(
             client.headers(
                 client.body(
-                    post(BASE + "/active-credential/expire"), Map.of("credentialVersion", "1")),
+                    post(BASE + "/credential/expire"),
+                    Map.of("accountId", id, "credentialVersion", "1")),
                 token,
                 renewed))
         .andExpect(status().isNoContent());
@@ -195,43 +193,42 @@ class AccountSessionTests {
     mvc.perform(
             client.headers(
                 client.body(
-                    post(BASE + "/active-credential/expire"), Map.of("credentialVersion", "2")),
+                    post(BASE + "/credential/expire"),
+                    Map.of("accountId", id, "credentialVersion", "2")),
                 token,
                 renewed))
         .andExpect(status().isNoContent());
     SessionView expired = client.session(token);
-    assertThat(expired.activeAccount().id()).isEqualTo(id);
-    assertThat(expired.activeAccount().authorizationStatus()).isEqualTo("REAUTH_REQUIRED");
-    assertThat(expired.revision()).isGreaterThan(renewed.revision());
-    mvc.perform(client.headers(get(BASE + "/active-credential"), token, expired))
+    assertThat(expired.accounts().get(0).id()).isEqualTo(id);
+    assertThat(expired.accounts().get(0).authorizationStatus()).isEqualTo("REAUTH_REQUIRED");
+    assertThat(expired.revision()).isEqualTo(renewed.revision());
+    mvc.perform(client.headers(get(BASE + "/credential?provider=netease"), token, expired))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("PLATFORM_REAUTH_REQUIRED"));
-    assertThat(client.login(AccountTestClient.newToken(), "credential_case").activeAccount())
-        .isNull();
+    assertThat(client.login(AccountTestClient.newToken(), "credential_case").accounts())
+        .isEqualTo(expired.accounts());
   }
 
   @Test
-  void theNinthBindingIsRejectedWhileAnExistingAuthorizationCanStillBeUpdated() throws Exception {
+  void onlyOneIdentityPerPlatformAndExplicitReauthorization() throws Exception {
     String token = AccountTestClient.newToken();
-    SessionView current = client.register(token, "binding_limit");
-    for (int i = 0; i < 8; i++) {
-      current = bind(token, current, "netease", "limit-account-" + i);
+    SessionView current =
+        bind(token, client.register(token, "binding_limit"), "netease", "limit-account-0");
+    String id = current.accounts().get(0).id();
+    for (String target : new String[] {"limit-account-0", "limit-new"}) {
+      client
+          .confirm(token, current, UUID.randomUUID(), "netease", target, null)
+          .andExpect(status().isConflict())
+          .andExpect(jsonPath("$.code").value("PLATFORM_ACCOUNT_LIMIT"));
     }
-    assertThat(current.accounts()).hasSize(8);
-    String stayingActive = current.activeAccount().id();
-    client
-        .confirm(token, current, UUID.randomUUID(), "netease", "limit-new", null)
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.code").value("PLATFORM_ACCOUNT_LIMIT"));
     assertThat(client.session(token)).isEqualTo(current);
     SessionView refreshed =
         client.read(
-            client.confirm(
-                token, current, UUID.randomUUID(), "netease", "limit-account-0", stayingActive),
+            client.confirm(token, current, UUID.randomUUID(), "netease", "limit-account-0", id),
             200);
-    assertThat(refreshed.accounts()).hasSize(8);
-    assertThat(refreshed.activeAccount().id()).isEqualTo(stayingActive);
-    assertThat(refreshed.revision()).isGreaterThan(current.revision());
+    assertThat(refreshed.accounts()).hasSize(1);
+    assertThat(refreshed.accounts().get(0).id()).isEqualTo(id);
+    assertThat(refreshed.revision()).isEqualTo(current.revision());
   }
 
   @Test
@@ -240,7 +237,7 @@ class AccountSessionTests {
     SessionView initial = client.register(token, "cipher_context");
     SessionView bound = bind(token, initial, "netease", "cipher-account");
     long ownerId = Long.parseLong(bound.user().id());
-    long accountId = Long.parseLong(bound.activeAccount().id());
+    long accountId = Long.parseLong(bound.accounts().get(0).id());
     byte[] stored =
         jdbc.queryForObject(
             "SELECT credential_ciphertext FROM lunarchant.platform_binding WHERE account_id = ?",
@@ -281,6 +278,61 @@ class AccountSessionTests {
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  void playbackAccessChecksTheSelectedBindingAcrossBrowsers() throws Exception {
+    String desktop = AccountTestClient.newToken(), phone = AccountTestClient.newToken();
+    var initial = client.register(desktop, "playback_scope");
+    var web = bind(desktop, bind(desktop, initial, "netease", "web-a"), "kugou", "web-b");
+    var mobile = client.login(phone, "playback_scope");
+    var a =
+        web.accounts().stream()
+            .filter(c -> c.provider().equals("netease"))
+            .findFirst()
+            .orElseThrow();
+    var b =
+        web.accounts().stream().filter(c -> c.provider().equals("kugou")).findFirst().orElseThrow();
+    credential(phone, mobile, a).andExpect(status().isOk());
+    credential(desktop, web, b).andExpect(status().isOk());
+    mvc.perform(
+            client.headers(
+                client.body(
+                    post(BASE + "/credential/expire"),
+                    Map.of("accountId", a.id(), "credentialVersion", a.credentialVersion())),
+                phone,
+                mobile))
+        .andExpect(status().isNoContent());
+    credential(desktop, web, a).andExpect(jsonPath("$.code").value("PLATFORM_REAUTH_REQUIRED"));
+    credential(desktop, web, b).andExpect(status().isOk());
+    var updated =
+        client.read(
+            client.confirm(
+                phone, client.session(phone), UUID.randomUUID(), "netease", "web-a", a.id()),
+            200);
+    credential(desktop, web, a).andExpect(jsonPath("$.code").value("ACCOUNT_CHANGED"));
+    credential(phone, updated, b).andExpect(status().isOk());
+    var detached =
+        client.read(
+            mvc.perform(client.headers(delete(BASE + "/accounts/" + a.id()), phone, updated)), 200);
+    bind(phone, detached, "netease", "web-c");
+    credential(desktop, web, a).andExpect(jsonPath("$.code").value("ACCOUNT_CHANGED"));
+    credential(desktop, web, b).andExpect(status().isOk());
+    mvc.perform(client.headers(delete(BASE), desktop, web)).andExpect(status().isNoContent());
+    credential(desktop, web, b).andExpect(status().isUnauthorized());
+    credential(phone, updated, b).andExpect(status().isOk());
+  }
+
+  private org.springframework.test.web.servlet.ResultActions credential(
+      String token, SessionView session, AccountSummary source) throws Exception {
+    return mvc.perform(
+        client.headers(
+            get(BASE + "/credential")
+                .param("provider", source.provider())
+                .header("X-Platform-Account-Id", source.id())
+                .header("X-Credential-Version", source.credentialVersion()),
+            token,
+            session));
   }
 
   private int claim(String token, SessionView view) throws Exception {

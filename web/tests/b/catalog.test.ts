@@ -6,11 +6,11 @@ import {
   recommendations,
   resolveSource,
   search,
-  searchPage,
 } from "../../src/server/platform/catalog";
 import {
   fromProviderTrack,
   toViewTrack,
+  trackPlaybackRequirement,
   trackId,
 } from "../../src/shared/lib/trackContract";
 
@@ -63,9 +63,13 @@ test("Netease recommendations use the local adapter when no gateway is configure
 test("Netease playback resolves a recommended song without the default gateway", async (t) => {
   const credential = "MUSIC_U=fixture";
   const url = "http://m8.music.126.net/sample.mp3";
-  const songUrl = t.mock.method(netease, "song_url", async () => ({
-    body: { code: 200, data: [{ id: 123, url }] },
-  }));
+  const songUrl = t.mock.method(
+    netease,
+    "song_url",
+    async ({ br }: { br: number }) => ({
+      body: { code: 200, data: [{ id: 123, url, br }] },
+    }),
+  );
   const gateway = t.mock.method(
     globalThis,
     "fetch",
@@ -95,6 +99,203 @@ test("Netease playback resolves a recommended song without the default gateway",
   assert.equal(gateway.mock.callCount(), 0);
   assert.equal(source.url, url);
   assert.equal(source.durationMs, 24_000);
+
+  const standard = await resolveSource({
+    provider: "netease",
+    credential,
+    track,
+    quality: "standard",
+  });
+  assert.deepEqual(songUrl.mock.calls[1]?.arguments, [
+    { id: "123", br: 128000, cookie: credential },
+  ]);
+  assert.equal(standard.url, url);
+  assert.equal(standard.quality, "standard");
+});
+
+test("search preserves confirmed playback requirements and ignores paid sound quality", async (t) => {
+  t.mock.method(netease, "cloudsearch", async () => ({
+    body: {
+      code: 200,
+      result: {
+        songs: [1, 8, 4, undefined].map((fee, i) => ({
+          id: i + 1,
+          name: "Song " + i,
+          fee,
+        })),
+      },
+    },
+  }));
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      status: 1,
+      data: {
+        lists: [
+          { PayType: 3, AlbumPrivilege: 10 },
+          { PayType: 0, AlbumPrivilege: 0 },
+          { PayType: 3 },
+        ].map((rights, i) => ({
+          FileHash: "hash" + i,
+          FileName: "Artist - Song " + i,
+          ...rights,
+        })),
+      },
+    }),
+  );
+
+  for (const [provider, requirements] of [
+    ["netease", ["vip", undefined, "purchase", undefined]],
+    ["kugou", ["vip", undefined, undefined]],
+  ] as const) {
+    const { items } = await search({ provider, q: "Song" });
+    assert.deepEqual(items.map(trackPlaybackRequirement), requirements);
+    assert.deepEqual(
+      items
+        .map((track) => fromProviderTrack(provider, toViewTrack(track)))
+        .map((track) => track && trackPlaybackRequirement(track)),
+      requirements,
+    );
+  }
+});
+
+test("NetEase falls back to the highest complete stream below the requested quality", async (t) => {
+  const mp3 = "https://m8.music.126.net/full.mp3";
+  const songByLevel = t.mock.method(netease, "song_url_v1", async () => ({
+    body: {
+      code: 200,
+      data: [
+        {
+          url: "https://m8.music.126.net/preview.flac",
+          level: "lossless",
+          freeTrialInfo: { start: 0, end: 30 },
+        },
+      ],
+    },
+  }));
+  const songByBitrate = t.mock.method(netease, "song_url", async () => ({
+    body: { code: 200, data: [{ url: mp3, br: 320000 }] },
+  }));
+  const track = {
+    id: trackId("netease", "123"),
+    provider: "netease" as const,
+    providerTrackKey: "123",
+    title: "Fixture quality",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: null,
+    providerData: {},
+  };
+  const credential = "MUSIC_U=fixture";
+  const play = () =>
+    resolveSource({
+      provider: "netease",
+      credential,
+      track,
+      quality: "lossless",
+    });
+
+  const source = await play();
+  assert.deepEqual(songByLevel.mock.calls[0]?.arguments, [
+    { id: "123", level: "lossless", cookie: credential },
+  ]);
+  assert.deepEqual(songByBitrate.mock.calls[0]?.arguments, [
+    { id: "123", br: 320000, cookie: credential },
+  ]);
+  assert.equal(source.url, mp3);
+  assert.equal(source.quality, "exhigh");
+
+  songByLevel.mock.mockImplementationOnce(async () => {
+    throw new Error("Advanced quality endpoint unavailable");
+  });
+  assert.equal((await play()).url, mp3);
+});
+
+test("NetEase distinguishes missing member rights from unavailable sources and keeps playable URLs", async (t) => {
+  const track = {
+    id: trackId("netease", "123"),
+    provider: "netease" as const,
+    providerTrackKey: "123",
+    title: "Fixture track",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: null,
+    providerData: {},
+  };
+  let song: object = { url: null, fee: 1 };
+  const source = t.mock.method(netease, "song_url", async () => ({
+    body: { code: 200, data: [song] },
+  }));
+  const play = (neteaseVip: boolean) =>
+    resolveSource({
+      provider: "netease",
+      credential: "MUSIC_U=fixture",
+      track,
+      neteaseVip,
+    });
+
+  await assert.rejects(play(false), {
+    code: "TRACK_VIP_REQUIRED",
+    status: 403,
+  });
+  await assert.rejects(play(true), { code: "SOURCE_NOT_FOUND", status: 404 });
+  song = { url: null, fee: 4 };
+  await assert.rejects(play(true), { code: "TRACK_PURCHASE_REQUIRED" });
+  song = { url: null, fee: 4, payed: 1 };
+  await assert.rejects(play(false), { code: "SOURCE_NOT_FOUND" });
+  song = { url: null, fee: 1, privilege: { toast: true } };
+  await assert.rejects(play(false), { code: "TRACK_REGION_RESTRICTED" });
+  song = { url: null, fee: 8 };
+  track.providerData = { playbackRequirement: "vip" };
+  await assert.rejects(play(false), { code: "SOURCE_NOT_FOUND" });
+
+  const url = "https://m8.music.126.net/preview.mp3";
+  song = { url, fee: 1, freeTrialInfo: { start: 0, end: 30 } };
+  assert.equal((await play(false)).url, url);
+  source.mock.mockImplementationOnce(async () => {
+    throw { status: 403, body: { code: 403, msg: "当前地区无法播放" } };
+  });
+  await assert.rejects(play(false), { code: "TRACK_REGION_RESTRICTED" });
+});
+
+test("Kugou separates missing addresses, member rights, and explicit copyright restrictions", async (t) => {
+  const track = fromProviderTrack("kugou", {
+    id: "kugou:hash",
+    title: "Fixture track",
+    artist: "Artist",
+    album: "Album",
+    coverUrl: null,
+    duration: 24,
+    kugouHash: "hash",
+    kugouMixSongId: "123",
+    playbackRequirement: "vip",
+  });
+  assert.ok(track);
+  let body: object = { status: 1, url: [] };
+  t.mock.method(globalThis, "fetch", async () => Response.json(body));
+  const play = () =>
+    resolveSource({
+      provider: "kugou",
+      credential: "token=fixture; userid=123",
+      track,
+    });
+  await assert.rejects(play(), { code: "TRACK_VIP_REQUIRED", status: 403 });
+  body = { status: 1, url: [], PayType: 0, AlbumPrivilege: 0 };
+  await assert.rejects(play(), { code: "SOURCE_NOT_FOUND", status: 404 });
+  body = { status: 0, errcode: 20028 };
+  await assert.rejects(play(), { code: "UPSTREAM_UNAVAILABLE" });
+  body = { status: 0, errcode: 403, error: "因版权限制，无法播放" };
+  await assert.rejects(play(), {
+    code: "TRACK_COPYRIGHT_RESTRICTED",
+    status: 403,
+  });
+  const primary = "https://first.kugou.com/song.mp3";
+  const backup = "https://backup.kugou.com/song.mp3";
+  body = { status: 1, url: [primary, backup], backup_url: [backup] };
+  const source = await play();
+  assert.equal(source.url, primary);
+  assert.deepEqual(source.backupUrls, [backup]);
 });
 
 test("Netease lyrics load without the default gateway", async (t) => {
@@ -134,7 +335,6 @@ test("Netease lyrics load without the default gateway", async (t) => {
 test("Netease search sends pagination to the adapter and distinguishes empty results from an outage", async (t) => {
   const request = {
     provider: "netease",
-    credential: "MUSIC_U=fixture",
     q: "测试",
     limit: 1,
   } as const;
@@ -148,7 +348,7 @@ test("Netease search sends pagination to the adapter and distinguishes empty res
   assert.equal(result.items[0]?.title, "测试");
   assert.ok(result.nextCursor);
   assert.deepEqual(cloud.mock.calls[0]?.arguments, [
-    { keywords: "测试", limit: 1, offset: 0, cookie: request.credential },
+    { keywords: "测试", limit: 1, offset: 0, cookie: "" },
   ]);
   assert.equal(legacy.mock.callCount(), 0);
 
@@ -161,7 +361,7 @@ test("Netease search sends pagination to the adapter and distinguishes empty res
     nextCursor: null,
   });
   assert.deepEqual(legacy.mock.calls[0]?.arguments, [
-    { keywords: "测试", limit: 1, offset: 1, cookie: request.credential },
+    { keywords: "测试", limit: 1, offset: 1, cookie: "" },
   ]);
   legacy.mock.mockImplementation(fail);
   await assert.rejects(search(request), { code: "UPSTREAM_UNAVAILABLE" });
@@ -193,11 +393,109 @@ test("Kugou provider data carries mixSongId and excludes the playlist file id", 
   assert.equal(toViewTrack(result).duration, 12.5);
 });
 
-test("search cursors are tied to their query and page size", () => {
-  const cursor = Buffer.from(
-    JSON.stringify({ q: "示例", limit: 20, page: 2 }),
-  ).toString("base64url");
-  assert.equal(searchPage("示例", 20, cursor), 2);
-  assert.throws(() => searchPage("示例", 10, cursor));
-  assert.throws(() => searchPage("其他", 20, cursor));
+test("search cursors enforce source, query and limit, and stop on the same page", async (t) => {
+  const query = { provider: "netease", q: "示例", limit: 2 } as const;
+  const cloud = t.mock.method(netease, "cloudsearch", async () => ({
+    body: {
+      code: 200,
+      result: { songs: [{ id: 4, name: "一" }], hasMore: true },
+    },
+  }));
+  const { nextCursor: cursor } = await search(query);
+  assert.ok(cursor);
+  for (const patch of [
+    { provider: "kugou" as const },
+    { q: "其他" },
+    { limit: 1 },
+    { cursor: "" },
+    { cursor: "***" },
+  ])
+    await assert.rejects(search({ ...query, cursor, ...patch }), {
+      code: "INVALID_CURSOR",
+    });
+  assert.equal(cloud.mock.callCount(), 1);
+  assert.deepEqual(await search({ ...query, cursor }), {
+    items: [],
+    nextCursor: null,
+  });
+});
+
+test("NetEase prefers the upstream total or explicit more flag to raw page length", async (t) => {
+  const query = { provider: "netease", q: "示例", limit: 2 } as const;
+  const songs = [
+    { id: 2, name: "先" },
+    { id: 1, name: "后" },
+  ];
+  const result: { songs: typeof songs; songCount: number; hasMore?: boolean } =
+    { songs, songCount: 2 };
+  t.mock.method(netease, "cloudsearch", async () => ({
+    body: { code: 200, result },
+  }));
+  const first = await search(query);
+  assert.deepEqual(
+    first.items.map((item) => item.title),
+    ["先", "后"],
+  );
+  assert.equal(first.nextCursor, null);
+  result.songCount = 8;
+  assert.ok((await search(query)).nextCursor);
+  result.hasMore = false;
+  assert.equal((await search(query)).nextCursor, null);
+  result.hasMore = true;
+  result.songs = [];
+  assert.deepEqual(await search(query), { items: [], nextCursor: null });
+});
+
+test("Kugou uses raw totals before deduplication and distinguishes failed or empty search", async (t) => {
+  const query = { provider: "kugou", q: "示例", limit: 3 } as const;
+  const pages = [
+    {
+      data: {
+        total: 4,
+        lists: [
+          { FileHash: "ABC", SongName: "一" },
+          { FileHash: "abc", SongName: "二" },
+          { FileHash: "DEF", SongName: "三" },
+        ],
+      },
+    },
+    { data: { total: 4, lists: [{ FileHash: "ghi", SongName: "四" }] } },
+    { data: { total: 0 } },
+    { status: 0 },
+    {},
+  ];
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const params = new URL(url).searchParams;
+    calls.push(params.get("page") ?? "");
+    assert.equal(params.get("pagesize"), "3");
+    return Response.json(pages.shift());
+  });
+  const first = await search(query);
+  assert.deepEqual(
+    first.items.map((item) => item.providerTrackKey),
+    ["abc", "def"],
+  );
+  assert.ok(first.nextCursor);
+  const second = await search({ ...query, cursor: first.nextCursor });
+  assert.equal(second.items[0].providerTrackKey, "ghi");
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(calls, ["1", "2"]);
+  assert.deepEqual(await search(query), { items: [], nextCursor: null });
+  for (let n = 0; n < 2; n++)
+    await assert.rejects(search(query), { code: "PLATFORM_INVALID_RESPONSE" });
+});
+
+test("partial Kugou card success cannot mask explicit credential rejection", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    new URL(url).searchParams.get("card_id") === "3005"
+      ? new Response(null, { status: 401 })
+      : Response.json({ data: { list: [{ hash: "abc", songname: "示例" }] } }),
+  );
+  await assert.rejects(
+    recommendations({ provider: "kugou", credential: "token=invalid" }),
+    {
+      code: "PLATFORM_REAUTH_REQUIRED",
+    },
+  );
 });

@@ -1,14 +1,14 @@
-export function VipBadge({ className }: { className?: string }) {
+import { membershipLabels } from '@/shared/lib/playbackQuality'
+import type { TrackMembership } from '@/shared/types/track'
+
+export function VipBadge({ tier }: { tier?: TrackMembership } = {}) {
+  const label = tier ? membershipLabels[tier] : 'VIP'
   return (
     <span
-      className={[
-        'flex items-center justify-center rounded-full border border-amber-100/70 bg-[linear-gradient(135deg,#fff7ad,#f6bd35_45%,#9a5a08)] font-black text-[#432407] shadow-[0_8px_22px_rgba(214,150,34,0.38),inset_0_1px_0_rgba(255,255,255,0.72)]',
-        className,
-      ].join(' ')}
-      aria-label="VIP"
-      title="VIP"
+      className="inline-flex shrink-0 items-center rounded-app-pill border border-app-border-strong bg-app-panel-strong px-1.5 text-[0.6875rem] leading-4 font-semibold text-app-text"
+      title={'完整播放需' + label}
     >
-      V
+      {label}
     </span>
   )
 }

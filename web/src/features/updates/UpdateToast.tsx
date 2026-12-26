@@ -64,7 +64,7 @@ export function UpdateToast({ buildId }: { buildId: string }) {
   }
 
   return (
-    <aside className="app-region-no-drag fixed bottom-8 right-8 z-[360] w-[340px] max-w-[calc(100vw-4rem)] overflow-hidden rounded-app-3xl border border-app-border bg-app-panel-strong p-5 text-app-text shadow-app-cover backdrop-blur-app-panel transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]">
+    <aside className="app-region-no-drag update-toast fixed bottom-8 right-8 z-[360] w-[340px] max-w-[calc(100vw-4rem)] overflow-hidden rounded-app-3xl border border-app-border bg-app-panel-strong p-5 text-app-text shadow-app-cover backdrop-blur-app-panel transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]">
       <div className="pointer-events-none absolute inset-0 bg-app-bg-soft/35" />
 
       <div className="relative z-10">

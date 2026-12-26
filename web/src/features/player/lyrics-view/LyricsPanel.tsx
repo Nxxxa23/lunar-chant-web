@@ -61,7 +61,7 @@ export function LyricsPanel({
   return (
     <section
       ref={viewportRef}
-      className={`app-region-no-drag pointer-events-none relative z-30 h-full min-h-0 cursor-default select-none px-6 ${lyricMotionMode === 'pop' ? 'overflow-visible' : 'overflow-hidden'}`}
+      className={`app-region-no-drag pointer-events-none relative z-30 h-full min-h-0 cursor-default select-none px-2 md:px-6 ${lyricMotionMode === 'pop' ? 'overflow-visible' : 'overflow-hidden'}`}
     >
       {lyricsError ? (
         <Button className="pointer-events-auto relative z-10" variant="ghost" onClick={onRetryLyrics}>重试歌词</Button>

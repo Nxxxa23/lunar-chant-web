@@ -1,19 +1,19 @@
 import { useEffect } from 'react'
 import { useAccountState } from '@/features/auth/useAccountState'
-import type { AccountContext } from '@/shared/contracts'
-import { emptyRecommendState, loadRecommendSections, useRecommendStore } from '../recommendStore'
+import type { AccountContext, AccountSummary } from '@/shared/contracts'
+import { recommendKey, emptyRecommendState, loadRecommendSections, useRecommendStore } from '../recommendStore'
 
-export function useRecommendSections(account: AccountContext | undefined) {
+export function useRecommendSections(account: AccountContext | undefined, binding?: AccountSummary | null) {
   const accountId = account?.accountId
   const revision = account?.revision
   const { generation } = useAccountState()
   const result = useRecommendStore()
-  const ready = result.generation === generation
+  const ready = result.generation === generation && result.bindingKey === recommendKey(binding)
 
   useEffect(() => {
     if (ready || !accountId || revision === undefined) return
-    void loadRecommendSections({ accountId, revision }, generation)
-  }, [accountId, revision, generation, ready])
+    void loadRecommendSections({ accountId, revision }, generation, binding)
+  }, [accountId, revision, generation, ready, binding])
 
   return {
     sections: ready ? result.sections : emptyRecommendState,
@@ -22,7 +22,7 @@ export function useRecommendSections(account: AccountContext | undefined) {
     retry() {
       if (!account) return
       useRecommendStore.setState({ generation: null, error: null })
-      void loadRecommendSections(account, generation)
+      void loadRecommendSections(account, generation, binding)
     },
   }
 }

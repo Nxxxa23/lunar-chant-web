@@ -37,7 +37,7 @@ public class ApiFailure extends RuntimeException {
 
   public static ApiFailure accountChanged() {
     return new ApiFailure(
-        HttpStatus.CONFLICT, "ACCOUNT_CHANGED", "The active account or session revision changed.");
+        HttpStatus.CONFLICT, "ACCOUNT_CHANGED", "The site account or session revision changed.");
   }
 
   public static ApiFailure stateVersionConflict() {
@@ -63,7 +63,7 @@ public class ApiFailure extends RuntimeException {
   }
 
   public static ApiFailure platformAccountRequired() {
-    return conflict("PLATFORM_ACCOUNT_REQUIRED", "请先绑定或选择音乐账号");
+    return conflict("PLATFORM_ACCOUNT_REQUIRED", "请先绑定音乐账号");
   }
 
   public static ApiFailure platformAccountOwned() {
@@ -75,7 +75,7 @@ public class ApiFailure extends RuntimeException {
   }
 
   public static ApiFailure platformAccountLimit() {
-    return conflict("PLATFORM_ACCOUNT_LIMIT", "已绑定8个音乐账号，请先解绑一个");
+    return conflict("PLATFORM_ACCOUNT_LIMIT", "此平台已有绑定，请先解绑再更换账号");
   }
 
   public static ApiFailure platformReauthRequired() {

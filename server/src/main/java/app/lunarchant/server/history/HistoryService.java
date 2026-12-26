@@ -7,7 +7,6 @@ import app.lunarchant.server.history.HistoryModels.EventWrite;
 import app.lunarchant.server.history.HistoryModels.Page;
 import app.lunarchant.server.history.HistoryModels.SavedEvent;
 import app.lunarchant.server.history.HistoryModels.Summary;
-import app.lunarchant.server.history.HistoryModels.TrackStats;
 import app.lunarchant.server.history.HistoryRepository.RecentRow;
 import app.lunarchant.server.history.HistoryRepository.StoredEvent;
 import app.lunarchant.server.internal.ApiFailure;
@@ -31,7 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 class HistoryService {
 
-  private static final int DEFAULT_LIMIT = 100;
+  private static final int DEFAULT_LIMIT = 50;
   private static final int HEATMAP_DAYS = 371;
   private static final int WRITE_ATTEMPTS = 3;
 
@@ -64,30 +63,35 @@ class HistoryService {
         });
   }
 
-  Summary summary(SessionHeaders headers, String tz) {
-    if (!ZoneId.getAvailableZoneIds().contains(tz)) {
+  Summary summary(SessionHeaders headers, String tz, String provider) {
+    if (!ZoneId.getAvailableZoneIds().contains(tz)
+        || !List.of("netease", "kugou").contains(provider)) {
       throw ApiFailure.invalidRequest();
     }
     ZoneId zone = ZoneId.of(tz);
     return read(
         headers,
         accountId -> {
-          List<TrackStats> stats = repository.trackStats(accountId);
-          long listenedMs = stats.stream().mapToLong(TrackStats::listenedMs).sum();
-          long playCount = stats.stream().mapToLong(TrackStats::playCount).sum();
-          List<TrackStats> topTracks = stats.stream().filter(row -> row.playCount() > 0).toList();
-
+          var totals = repository.totals(accountId);
+          var topTracks = repository.trackStats(accountId, provider);
           Map<LocalDate, Integer> counts = new HashMap<>();
-          repository
-              .recentTimes(accountId)
-              .forEach(time -> counts.merge(time.atZone(zone).toLocalDate(), 1, Integer::sum));
           LocalDate start = LocalDate.now(zone).minusDays(HEATMAP_DAYS - 1);
+          LocalDateTime from =
+              LocalDateTime.ofInstant(start.atStartOfDay(zone).toInstant(), ZoneOffset.UTC);
+          LocalDateTime until =
+              LocalDateTime.ofInstant(
+                  start.plusDays(HEATMAP_DAYS).atStartOfDay(zone).toInstant(), ZoneOffset.UTC);
+          repository.countedTimes(
+              accountId,
+              from,
+              until,
+              time -> counts.merge(time.atZone(zone).toLocalDate(), 1, Integer::sum));
           List<Day> days =
               IntStream.range(0, HEATMAP_DAYS)
                   .mapToObj(start::plusDays)
                   .map(date -> new Day(date, counts.getOrDefault(date, 0)))
                   .toList();
-          return new Summary(listenedMs, playCount, topTracks, days);
+          return new Summary(totals.listenedMs(), totals.playCount(), topTracks, days);
         });
   }
 
@@ -96,7 +100,10 @@ class HistoryService {
         new HistoryCursor(
             HistoryCursor.parsePlayedAt(input.playedAt()), HistoryCursor.parseEventId(id));
     input.track().requireId(input.track().id());
-    if (input.seq() == 0 && input.listenedMs() != 0) {
+    if (input.seq() == 0
+        && (input.listenedMs() != 0
+            || input.accountId() == null
+            || input.credentialVersion() == null)) {
       throw ApiFailure.invalidRequest();
     }
     for (int attempt = 1; ; attempt++) {
@@ -104,12 +111,20 @@ class HistoryService {
         return Objects.requireNonNull(
             transactions.execute(
                 status -> {
-                  long accountId = guard.lockActiveAccountForWrite(headers).accountId();
+                  long accountId = guard.lockSiteAccountForWrite(headers).accountId();
                   guard.lockAccountData(accountId, true);
+                  var source =
+                      input.seq() == 0
+                          ? guard.requireCurrentSource(
+                              accountId,
+                              input.track().provider(),
+                              input.accountId(),
+                              input.credentialVersion())
+                          : null;
                   var stored = repository.lockEvent(event.eventId());
                   return stored.isPresent()
                       ? advance(accountId, event, input, stored.get())
-                      : start(accountId, event, input);
+                      : start(accountId, event, input, source);
                 }));
       } catch (ConcurrencyFailureException | DuplicateKeyException failure) {
         if (attempt >= WRITE_ATTEMPTS) {
@@ -119,18 +134,26 @@ class HistoryService {
     }
   }
 
-  private SavedEvent start(long accountId, HistoryCursor event, EventWrite input) {
-    if (input.seq() != 0) {
+  private SavedEvent start(
+      long accountId,
+      HistoryCursor event,
+      EventWrite input,
+      app.lunarchant.server.account.AccountSummary source) {
+    if (source == null) {
       throw ApiFailure.invalidRequest();
     }
     long trackId = tracks.upsert(input.track(), LocalDateTime.now(ZoneOffset.UTC));
-    repository.insertEvent(accountId, trackId, event);
+    repository.insertEvent(
+        accountId, trackId, event, source, thresholdMs(input.track().durationMs()));
     return new SavedEvent(event.eventId(), 0, false, 0);
   }
 
   private SavedEvent advance(
       long accountId, HistoryCursor event, EventWrite input, StoredEvent stored) {
-    if (stored.accountId() != accountId) {
+    if (stored.accountId() != accountId
+        || (input.seq() == 0
+            && (!stored.sourceId().equals(input.accountId())
+                || !stored.credentialVersion().equals(input.credentialVersion())))) {
       throw ApiFailure.accountChanged();
     }
     if (!stored.trackId().equals(input.track().id())
@@ -141,8 +164,7 @@ class HistoryService {
     if (input.seq() <= accepted.seq() || input.listenedMs() < accepted.listenedMs()) {
       return accepted;
     }
-    boolean counted =
-        accepted.counted() || input.listenedMs() >= thresholdMs(input.track().durationMs());
+    boolean counted = accepted.counted() || input.listenedMs() >= stored.thresholdMs();
     SavedEvent result = new SavedEvent(event.eventId(), input.listenedMs(), counted, input.seq());
     repository.advanceEvent(accountId, accepted.seq(), result);
     return result;
@@ -157,14 +179,14 @@ class HistoryService {
   }
 
   private <T> T read(SessionHeaders headers, LongFunction<T> query) {
-    long accountId = guard.requireActiveAccount(headers).accountId();
+    long accountId = guard.requireSiteAccount(headers).accountId();
     T result =
         transactions.execute(
             status -> {
               guard.lockAccountData(accountId, false);
               return query.apply(accountId);
             });
-    guard.requireActiveAccount(headers);
+    guard.requireSiteAccount(headers);
     return Objects.requireNonNull(result);
   }
 
@@ -176,7 +198,7 @@ class HistoryService {
       throw ApiFailure.invalidRequest();
     }
     int value = Integer.parseInt(limit);
-    if (value > HistoryRepository.MAX_RECENT) {
+    if (value > 500) {
       throw ApiFailure.invalidRequest();
     }
     return value;

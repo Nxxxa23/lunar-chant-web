@@ -75,7 +75,9 @@ function BackgroundAsset({ config, showMoon }: { config: AppBackgroundConfig; sh
         </>
       )}
 
-      <div className="absolute inset-0 bg-black/[var(--background-overlay-opacity)]" />
+      {(shouldShowImage || shouldShowVideo) && (
+        <div className="absolute inset-0" style={{ background: 'var(--custom-background-overlay, rgba(7, 10, 16, 0.83))' }} />
+      )}
     </div>
   )
 }

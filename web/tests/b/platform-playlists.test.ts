@@ -1,67 +1,55 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import type { PlatformPlaylist, Track } from "../../src/shared/contracts";
 import {
-  findFavoritePlaylist,
-  setMembership,
+  readRemoteLists,
+  readRemotePlaylist,
 } from "../../src/server/platform/playlists";
 import { PlatformError } from "../../src/server/platform/request";
-import { getNeteaseUserPlaylists } from "../../src/server/platform/neteaseService";
 
+const auth = { provider: "netease", credential: "test-cookie" } as const;
 const netease = createRequire(import.meta.url)(
   "@neteasecloudmusicapienhanced/api",
 );
 
-const track: Track = {
-  id: "kugou:YWJj",
-  provider: "kugou",
-  providerTrackKey: "abc",
-  title: "示例",
-  artists: [],
-  album: null,
-  coverUrl: null,
-  durationMs: null,
-  providerData: {},
-};
-const playlist: PlatformPlaylist = {
-  provider: "kugou",
-  providerPlaylistId: "sample",
-  providerOwnerUserId: null,
-  globalCollectionId: null,
-  title: "我 喜欢",
-  description: "",
-  coverUrl: null,
-  members: [],
-};
+async function readFirst() {
+  const [list] = await readRemoteLists(auth, "123");
+  return readRemotePlaylist(auth, list);
+}
 
-test("favorite selection prefers an exact title and the active provider", () => {
-  const partial: PlatformPlaylist = {
-    ...playlist,
-    title: "收藏的歌曲",
-    members: [{ track, providerEntryId: "entry", origin: "REMOTE" }],
-  };
-  assert.equal(findFavoritePlaylist("kugou", [partial, playlist]), playlist);
-  assert.equal(findFavoritePlaylist("netease", [playlist]), null);
-});
-
-test("Kugou removal requires the playlist membership id", async () => {
-  await assert.rejects(
-    setMembership({
-      provider: "kugou",
-      credential: "",
-      providerPlaylistId: "sample",
-      track,
-      present: false,
-    }),
-    (error: unknown) =>
-      error instanceof PlatformError &&
-      error.code === "PROVIDER_ENTRY_ID_MISSING",
+test("NetEase requires the authenticated owner and specialType, never title alone", async (t) => {
+  t.mock.method(netease, "user_playlist", async () => ({
+    body: {
+      code: 200,
+      more: false,
+      playlist: [
+        {
+          id: 1,
+          userId: 123,
+          name: "自定义名称",
+          specialType: 5,
+          coverImgUrl: "https://example.test/cover",
+          trackCount: 3,
+        },
+        { id: 2, userId: 456, name: "我喜欢的音乐", specialType: 5 },
+        { id: 3, userId: 123, name: "我喜欢的音乐", specialType: 0 },
+      ],
+    },
+  }));
+  const lists = await readRemoteLists(auth, "123");
+  assert.deepEqual(
+    lists.map((item) => item.isFavorite),
+    [true, false, false],
   );
+  assert.equal(lists[0].coverUrl, "https://example.test/cover");
+  assert.equal(lists[0].trackCount, 3);
+  assert.equal("members" in lists[0], false);
 });
 
 test("NetEase reuses the playlist detail tracks and pages through the remaining IDs in order", async (t) => {
-  const ids = Array.from({ length: 1003 }, (_, index) => index + 1);
+  const ids = Array.from({ length: 10003 }, (_, index) => index + 1);
+  ids[10002] = 2;
+  const requested: string[] = [];
   const list = Array.from({ length: 51 }, (_, index) => ({ id: index + 1 }));
   const listPages: number[] = [];
   const trackPages: string[][] = [];
@@ -80,6 +68,7 @@ test("NetEase reuses the playlist detail tracks and pages through the remaining 
     },
   );
   t.mock.method(netease, "playlist_detail", async ({ id }: { id: string }) => {
+    requested.push(id);
     const members = id === "51" ? ids : [];
     return {
       body: {
@@ -109,13 +98,16 @@ test("NetEase reuses the playlist detail tracks and pages through the remaining 
     };
   });
 
-  const playlists = await getNeteaseUserPlaylists("test-cookie", "123");
+  const playlists = await readRemoteLists(auth, "123");
   assert.deepEqual(listPages, [0, 50]);
-  assert.deepEqual(trackPages, [ids.slice(2, 1002).map(String), ["1003"]]);
   assert.equal(playlists.length, 51);
-  assert.deepEqual(playlists[0].tracks, []);
+  assert.deepEqual(requested, []);
+  const result = await readRemotePlaylist(auth, playlists[50]);
+  assert.deepEqual(requested, ["51"]);
+  assert.equal(trackPages.length, 11);
+  assert.deepEqual(trackPages.flat(), ids.slice(2).map(String));
   assert.deepEqual(
-    playlists[50].tracks.map((track) => track.neteaseId),
+    result.members.map((item) => item.track.providerTrackKey),
     ids.map(String),
   );
 });
@@ -141,7 +133,7 @@ test("NetEase fails readback when listed tracks cannot be fetched", async (t) =>
       : Response.json({ code: 200, songs: [] }),
   );
 
-  await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
+  await assert.rejects(readFirst(), {
     code: "NETEASE_PLAYLIST_READ_FAILED",
   });
 });
@@ -157,7 +149,7 @@ test("NetEase does not treat a missing track ID list as an empty playlist", asyn
   t.mock.method(netease, "playlist_detail", async () => ({ body: detail }));
   t.mock.method(globalThis, "fetch", async () => Response.json(detail));
 
-  await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
+  await assert.rejects(readFirst(), {
     code: "NETEASE_PLAYLIST_READ_FAILED",
   });
 });
@@ -175,8 +167,86 @@ test("NetEase reports a platform timeout when playlist readback runs out of time
     async () => new Response(null, { status: 504 }),
   );
 
-  await assert.rejects(getNeteaseUserPlaylists("test-cookie", "123"), {
+  await assert.rejects(readFirst(), {
     status: 504,
     code: "PLATFORM_TIMEOUT",
   });
+});
+
+const kugou = {
+  provider: "kugou",
+  credential: "userid=123;token=test",
+} as const;
+
+test("Kugou previews paginate separately, preserving repeated hashes and file IDs across detail pages", async (t) => {
+  const catalog = Array.from({ length: 101 }, (_, i) => ({
+    listid: i + 1,
+    name: i === 100 ? "我喜欢" : "我喜欢的摇滚",
+    userid: "123",
+    count: 501,
+  }));
+  const entries = Array.from({ length: 501 }, (_, i) => ({
+    hash: "AbC",
+    fileid: 1000 + i,
+    filename: "歌手 - 歌曲",
+  }));
+  const listPages: number[] = [];
+  const trackPages: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    const { page, pagesize, type, listid } = JSON.parse(String(init.body));
+    if (path === "/v7/get_all_list") {
+      if (type !== 0) return Response.json({ data: { list: [], total: 0 } });
+      listPages.push(page);
+      return Response.json({
+        data: {
+          list: catalog.slice((page - 1) * pagesize, page * pagesize),
+          total: catalog.length,
+        },
+      });
+    }
+    assert.equal(path, "/v4/get_list_all_file");
+    assert.equal(listid, "101");
+    trackPages.push(page);
+    return Response.json({
+      data: { info: entries.slice((page - 1) * pagesize, page * pagesize) },
+    });
+  });
+  const lists = await readRemoteLists(kugou, "123");
+  assert.deepEqual(listPages, [1, 2]);
+  assert.deepEqual(trackPages, []);
+  assert.equal(lists.length, 101);
+  assert.equal(lists[0].isFavorite, false);
+  assert.equal(lists[100].isFavorite, true);
+  const result = await readRemotePlaylist(kugou, lists[100]);
+  assert.deepEqual(trackPages, [1, 2]);
+  assert.equal(result.members.length, 501);
+  assert.equal(result.members[0].track.id, result.members[500].track.id);
+  assert.equal(result.members[500].providerEntryId, "1500");
+});
+
+test("Kugou rejects truncated pages, invalid rows and malformed upstream payloads", async (t) => {
+  const list = {
+    provider: "kugou" as const,
+    providerPlaylistId: "1",
+    title: "音乐",
+    description: "",
+    providerOwnerUserId: "123",
+    globalCollectionId: null,
+    coverUrl: null,
+    trackCount: 2,
+    isFavorite: false,
+  };
+  const pages = [
+    { data: { info: [{ hash: "abc", fileid: 7, filename: "歌手 - 歌曲" }] } },
+    { data: { info: [] } },
+    { data: { info: [{ hash: "abc" }, null] } },
+    {},
+  ];
+  t.mock.method(globalThis, "fetch", async () => Response.json(pages.shift()));
+  for (let n = 0; n < 3; n++)
+    await assert.rejects(readRemotePlaylist(kugou, list), {
+      code: "KUGOU_PLAYLIST_READ_FAILED",
+    });
+  assert.equal(pages.length, 0);
 });

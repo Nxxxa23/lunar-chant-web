@@ -1,159 +1,122 @@
-import { useMemo, useState } from 'react'
-import { Music2, Search, Trash2, X } from 'lucide-react'
-import { matchTrackKeyword } from '@/shared/lib/trackUtils'
-import { cn } from '@/shared/lib/utils'
+import { useRef, useState } from 'react'
+import { Disc3, Plus } from 'lucide-react'
+import { getAccountContext } from '@/features/auth/useAccountState'
+import type { Playlist, Track } from '@/shared/contracts'
+import { notify } from '@/shared/api/notice'
+import { getErrorMessage } from '@/shared/lib/error'
+import { AppDialog } from '@/shared/ui/AppDialog'
 import { Button } from '@/shared/ui/button'
-import { CachedImage } from '@/shared/ui/CachedImage'
 import { MediaCard } from '@/shared/ui/MediaCard'
-import type { Playlist, Track } from '@/shared/types'
+import { addMembers, createPlaylist, deletePlaylist, renamePlaylist } from './remotePlaylistApi'
+import { PlaylistTrackPicker } from './PlaylistTrackPicker'
 
-export type PlaylistDialogMode = 'create' | 'add'
-export const PLAYLIST_TRACK_BATCH_SIZE = 120
+const card = 'group aspect-11/13 w-full max-w-[220px] motion-safe:hover:-translate-y-1 hover:brightness-105'
 
-export function PlaylistTrackPickerDialog({
-  mode,
-  newTitle,
-  selectedTrackIds,
-  tracks,
-  isSubmitting,
-  errorMessage,
-  onClose,
-  onConfirm,
-  onTitleChange,
-  onTrackToggle,
-}: {
-  mode: PlaylistDialogMode
-  newTitle: string
-  selectedTrackIds: string[]
-  tracks: Track[]
-  isSubmitting: boolean
-  errorMessage: string | null
-  onClose: () => void
-  onConfirm: () => void
-  onTitleChange: (value: string) => void
-  onTrackToggle: (trackId: string) => void
+export function PlaylistCards({ items, create, open }: {
+  items: Playlist[]
+  create: () => void
+  open: (id: string) => void
 }) {
-  const [query, setQuery] = useState('')
-  const filteredTracks = useMemo(() => tracks.filter((track) => matchTrackKeyword(track, query)), [query, tracks])
-  const [visibleTrackCount, setVisibleTrackCount] = useState(PLAYLIST_TRACK_BATCH_SIZE)
-  const selectedTrackIdSet = useMemo(() => new Set(selectedTrackIds), [selectedTrackIds])
-  const visibleTracks = filteredTracks.slice(0, visibleTrackCount)
-  const hasMoreTracks = visibleTrackCount < filteredTracks.length
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-app-modal-backdrop backdrop-blur-sm">
-      <section role="dialog" aria-modal="true" aria-labelledby="playlist-dialog-title" aria-busy={isSubmitting} className="w-full max-w-2xl rounded-app-3xl border border-app-border bg-app-panel-strong p-6 text-app-text shadow-app-cover backdrop-blur-app-panel">
-        <div className="mb-5 flex items-center justify-between">
-          <div>
-            <h3 id="playlist-dialog-title" className="text-2xl font-semibold">{mode === 'create' ? '新建歌单' : '添加歌曲'}</h3>
-            <p className="mt-1 text-sm text-app-muted">已选择 {selectedTrackIds.length} 首</p>
-          </div>
-          <Button type="button" variant="ghost" size="icon" aria-label="关闭" disabled={isSubmitting} onClick={onClose}>
-            <X />
-          </Button>
-        </div>
-
-        {mode === 'create' ? (
-          <input
-            className="mb-4 w-full rounded-app-xl border border-app-border bg-app-panel px-4 py-3 text-sm text-app-text outline-none placeholder:text-app-muted focus:border-app-border-strong"
-            placeholder="歌单标题"
-            value={newTitle}
-            maxLength={510}
-            disabled={isSubmitting}
-            onChange={(event) => onTitleChange(event.target.value)}
-          />
-        ) : null}
-
-        <label className="mb-4 flex h-11 items-center gap-3 rounded-app-pill border border-app-border bg-app-panel px-4 text-app-muted focus-within:border-app-border-strong">
-          <Search className="size-4 shrink-0" />
-          <input
-            className="min-w-0 flex-1 bg-transparent text-sm text-app-text outline-none placeholder:text-app-muted"
-            placeholder="搜索歌曲"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setVisibleTrackCount(PLAYLIST_TRACK_BATCH_SIZE)
-            }}
-          />
-        </label>
-
-        <div className="scrollbar-hide max-h-80 space-y-2 overflow-y-auto px-1 py-2 pr-1">
-          {visibleTracks.map((track) => (
-            <button
-              key={track.id}
-              type="button"
-              aria-pressed={selectedTrackIdSet.has(track.id)}
-              disabled={isSubmitting}
-              className={cn(
-                'grid w-full grid-cols-[44px_1fr_auto] items-center gap-3 rounded-app-xl px-3 py-2 text-left transition hover:bg-app-panel-strong',
-                selectedTrackIdSet.has(track.id) && 'bg-app-panel-strong ring-1 ring-app-border-strong shadow-app-panel',
-              )}
-              onClick={() => onTrackToggle(track.id)}
-            >
-              <span className="flex size-11 items-center justify-center overflow-hidden rounded-app-lg bg-app-panel">
-                {track.coverUrl ? <CachedImage src={track.coverUrl} alt="" imageSize={96} className="size-full object-cover" /> : <Music2 className="size-5" />}
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate bg-transparent font-medium">{track.title}</span>
-                <span className="playlist-track-artist block truncate bg-transparent text-xs text-app-muted">{track.artist}</span>
-              </span>
-              <span
-                className={cn(
-                  'size-3 rounded-full border border-app-border-strong',
-                  selectedTrackIdSet.has(track.id) && 'border-app-bg bg-app-bg',
-                )}
-              />
-            </button>
-          ))}
-          {hasMoreTracks ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="mx-auto flex rounded-app-pill border border-app-border bg-app-panel px-5"
-              onClick={() => setVisibleTrackCount((count) => count + PLAYLIST_TRACK_BATCH_SIZE)}
-            >
-              加载
-            </Button>
-          ) : null}
-        </div>
-
-        {errorMessage ? <p role="alert" className="mt-4 rounded-app-xl border border-app-danger-border bg-app-danger-soft px-4 py-3 text-sm">{errorMessage}</p> : null}
-
-        <Button
-          type="button"
-          className="mt-6 w-full"
-          onClick={onConfirm}
-          disabled={isSubmitting}
-        >
-          {isSubmitting ? '提交中' : mode === 'create' ? '创建歌单' : '添加到歌单'}
-        </Button>
-      </section>
+    <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-[repeat(auto-fill,minmax(180px,1fr))] sm:gap-8 lg:gap-12">
+      <MediaCard className={card} overlayClassName="bg-[linear-gradient(135deg,var(--color-panel-strong),var(--color-bg-soft))]">
+        <button type="button" className="absolute inset-0 flex flex-col items-center justify-center" onClick={create}>
+          <span className="mb-4 flex size-14 items-center justify-center rounded-app-2xl bg-app-panel transition motion-safe:group-hover:scale-105">
+            <Plus className="size-7" />
+          </span>
+          <span className="text-xl font-semibold sm:text-2xl">新建歌单</span>
+        </button>
+      </MediaCard>
+      {items.map((item) => (
+        <MediaCard key={item.id} className={card} coverUrl={item.coverUrl || item.members[0]?.track.coverUrl}
+          fallback={<Disc3 className="absolute -top-6 -right-5 size-40 text-app-muted/20" strokeWidth={1} />}>
+          <button type="button" className="absolute inset-0 text-left" onClick={() => open(item.id)}>
+            <div className="absolute inset-x-4 bottom-4 sm:inset-x-5 sm:bottom-5">
+              <h3 className="line-clamp-2 break-all text-xl font-semibold text-white sm:text-2xl">{item.title}</h3>
+              <p className="mt-1 text-sm text-white/80">{item.members.length} 首歌曲</p>
+            </div>
+          </button>
+        </MediaCard>
+      ))}
     </div>
   )
 }
 
-export function PlaylistCard({ playlist, fallbackCoverUrl, onOpen, onDelete, deleteDisabled }: {
-  playlist: Playlist
-  fallbackCoverUrl?: string | null
-  onOpen: () => void
-  onDelete?: () => void
-  deleteDisabled: boolean
+const labels = { create: '新建歌单', rename: '重命名歌单', add: '添加歌曲', delete: '删除歌单' }
+export type EditMode = keyof typeof labels
+
+export function EditPlaylistDialog({ mode, playlist, favorites, playlists, close, navigate }: {
+  mode: EditMode
+  playlist?: Playlist
+  favorites: Track[]
+  playlists: Playlist[]
+  close: () => void
+  navigate: (id?: string) => void
 }) {
-  const coverUrl = playlist.coverUrl ?? fallbackCoverUrl
+  const [title, setTitle] = useState(mode === 'rename' ? playlist?.title ?? '' : '')
+  const [selected, setSelected] = useState(() => new Map<string, Track>())
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const editName = mode === 'create' || mode === 'rename'
+  const picker = mode === 'create' || mode === 'add'
+
+  function toggle(tracks: Track[], checked: boolean) {
+    setSelected((previous) => {
+      const next = new Map(previous)
+      for (const track of tracks) {
+        if (checked) next.set(track.id, track)
+        else next.delete(track.id)
+      }
+      return next
+    })
+  }
+
+  async function submit() {
+    const account = getAccountContext()
+    if (pending.current || !account || (editName && !title.trim()) || (mode === 'add' && !selected.size)) return
+    pending.current = true
+    setBusy(true)
+    setError('')
+    try {
+      if (mode === 'create') {
+        const result = await createPlaylist(account, title, [...selected.values()])
+        navigate(result.id)
+      } else if (playlist && mode === 'rename') {
+        await renamePlaylist(account, playlist.id, title)
+      } else if (playlist && mode === 'delete') {
+        await deletePlaylist(account, playlist.id)
+        navigate()
+        notify({ message: '已删除「' + playlist.title + '」' })
+      } else if (playlist && mode === 'add') {
+        await addMembers(account, playlist.id, [...selected.values()])
+      }
+      close()
+    } catch (error) {
+      setError(getErrorMessage(error, labels[mode] + '失败，请重试。'))
+    } finally {
+      pending.current = false
+      setBusy(false)
+    }
+  }
 
   return (
-    <MediaCard className="h-[260px] w-[220px] hover:-translate-y-1 hover:brightness-105" coverUrl={coverUrl}>
-      <button type="button" className="absolute inset-0 text-left" onClick={onOpen}>
-        <div className="absolute bottom-5 left-5 right-5">
-          <h3 className="truncate text-2xl font-semibold text-white">{playlist.title}</h3>
-          <p className="mt-1 text-sm text-white/70">{playlist.trackIds.length} 首歌曲</p>
-        </div>
-      </button>
-      {onDelete ? (
-        <Button type="button" variant="danger" size="icon" className="absolute right-3 top-3" aria-label="删除歌单" disabled={deleteDisabled} onClick={onDelete}>
-          <Trash2 />
+    <AppDialog title={labels[mode]} onClose={close} busy={busy} className={picker ? 'max-w-lg' : undefined}
+      footer={<>
+        {error && <p role="alert" className="w-full text-sm text-app-danger">{error}</p>}
+        {picker && <span role="status" className="mr-auto whitespace-nowrap text-sm text-app-muted">已选 <strong className="font-semibold tabular-nums text-app-text">{selected.size}</strong> 首</span>}
+        <Button variant="ghost" disabled={busy} onClick={close}>取消</Button>
+        <Button className={mode === 'delete' ? 'bg-app-danger text-white' : undefined}
+          disabled={busy || (editName && !title.trim()) || (mode === 'add' && !selected.size)}
+          onClick={() => void submit()}>
+          {busy ? '保存中…' : mode === 'delete' ? '确认删除' : mode === 'create' ? '创建歌单' : mode === 'add' ? '添加到歌单' : '保存'}
         </Button>
-      ) : null}
-    </MediaCard>
+      </>}>
+      {mode === 'delete' && <p className="break-all text-sm leading-6">确定删除「{playlist?.title}」吗？其他歌单、喜欢和听歌记录都会保留。</p>}
+      {editName && <input aria-label="歌单名称" placeholder="歌单名称" className="h-11 w-full rounded-app-xl border border-app-border bg-app-panel px-4"
+        value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void submit() }} />}
+      {picker && <PlaylistTrackPicker favorites={favorites} playlists={playlists} selected={selected} disabled={busy} onToggle={toggle} />}
+    </AppDialog>
   )
 }

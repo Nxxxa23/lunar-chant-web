@@ -20,18 +20,17 @@ testRequire.cache[markerPath] ??= Object.assign(new Module(markerPath), {
 const { createAuthHandlers }: typeof import("@/server/account/auth-handlers") =
   testRequire("../../src/server/account/auth-handlers");
 const {
-  getActiveCredential,
-  withActiveCredential,
+  getPlatformCredential,
+  withPlatformCredential,
   internalFetch,
   internalRequest,
-  requireActiveAccount,
+  requireSiteSession,
 }: typeof import("@/server/account/client") = testRequire(
   "../../src/server/account/client",
 );
 const {
   getSession,
   logout,
-  switchAccount,
   unlinkAccount,
 }: typeof import("@/server/account/session") = testRequire(
   "../../src/server/account/session",
@@ -50,11 +49,10 @@ const ATTEMPT = "/auth/attempts";
 const visitor: SessionView = {
   user: null,
   bindingRevision: 0,
-  activeAccount: null,
   accounts: [],
   revision: 0,
 };
-const user = { id: "1", username: "moonlistener" };
+const user = { storageKey: randomUUID(), id: "1", username: "moonlistener" };
 const signedIn: SessionView = { ...visitor, user, revision: 1 };
 const account: AccountSummary = {
   id: "11",
@@ -64,6 +62,7 @@ const account: AccountSummary = {
   avatarUrl: null,
   vip: false,
   authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
 const otherAccount: AccountSummary = {
   ...account,
@@ -83,6 +82,7 @@ function request(
     cookies?: string;
     json?: unknown;
     revision?: string;
+    bindingRevision?: string;
     accountId?: string;
     origin?: string;
   } = {},
@@ -90,6 +90,11 @@ function request(
   const headers = new Headers({ "X-Request-Id": REQUEST_ID });
   if (method !== "GET") headers.set("Origin", options.origin ?? ORIGIN);
   if (options.cookies) headers.set("Cookie", options.cookies);
+  if (path === ATTEMPT || path.startsWith("/session/accounts/")) {
+    headers.set("X-Binding-Revision", options.bindingRevision ?? "0");
+    headers.set("X-Account-Id", user.id);
+    headers.set("X-Session-Revision", "1");
+  }
   if (options.revision !== undefined)
     headers.set("X-Session-Revision", options.revision);
   if (options.accountId !== undefined)
@@ -167,7 +172,7 @@ function fakeBackend(
     const accountId = headers.get("X-Account-Id");
     const matches =
       revision === String(current.revision) &&
-      accountId === (current.activeAccount?.id ?? null);
+      accountId === (current.user?.id ?? null);
     if (
       path === "/internal/v1/auth/register" ||
       path === "/internal/v1/auth/login"
@@ -199,15 +204,10 @@ function fakeBackend(
         return error("PLATFORM_ACCOUNT_MISMATCH", 409);
       const session = {
         ...current,
-        activeAccount: current.activeAccount ?? selected,
         accounts: [
           ...current.accounts.filter(({ id }) => id !== selected.id),
           selected,
         ],
-        revision:
-          current.activeAccount && current.activeAccount.id !== selected.id
-            ? current.revision
-            : current.revision + 1,
         bindingRevision: current.bindingRevision + 1,
       };
       sessions.set(token, session);
@@ -223,39 +223,40 @@ function fakeBackend(
     }
     if (!current.user) return error("SESSION_EXPIRED", 401);
     if (!matches) return error("ACCOUNT_CHANGED", 409);
-    if (path === "/internal/v1/session/active-credential") {
+    if (path === "/internal/v1/session/credential") {
+      const binding = current.accounts.find(
+        (a) => a.provider === url.searchParams.get("provider"),
+      );
+      if (!binding) return error("PLATFORM_ACCOUNT_REQUIRED", 409);
+      assert.equal(headers.get("X-Platform-Account-Id"), binding.id);
+      assert.equal(
+        headers.get("X-Credential-Version"),
+        binding.credentialVersion,
+      );
       return Response.json({
-        accountId,
-        provider: current.activeAccount!.provider,
+        accountId: binding.id,
+        provider: binding.provider,
         credential: PLATFORM_CREDENTIAL,
-        credentialVersion: "1",
+        credentialVersion: binding.credentialVersion,
       });
     }
-    if (path === "/internal/v1/session/active-credential/expire") {
-      assert.deepEqual(body, { credentialVersion: "1" });
+    if (path === "/internal/v1/session/credential/expire") {
+      assert.deepEqual(body, { accountId: account.id, credentialVersion: "1" });
       return new Response(null, { status: 204 });
     }
-    const targetId = method === "PUT" ? body.accountId : path.split("/").at(-1);
+    assert.equal(method, "DELETE");
+    assert.equal(
+      headers.get("X-Binding-Revision"),
+      String(current.bindingRevision),
+    );
+    const targetId = path.split("/").at(-1);
     const target = current.accounts.find(({ id }) => id === targetId);
     if (!target) return error("ACCOUNT_ACCESS_DENIED", 403);
-    const session =
-      method === "PUT"
-        ? {
-            ...current,
-            activeAccount: target,
-            accounts: current.accounts,
-            revision: current.revision + 1,
-          }
-        : {
-            ...current,
-            bindingRevision: current.bindingRevision + 1,
-            activeAccount:
-              current.activeAccount?.id === targetId
-                ? null
-                : current.activeAccount,
-            accounts: current.accounts.filter(({ id }) => id !== targetId),
-            revision: current.revision + 1,
-          };
+    const session = {
+      ...current,
+      bindingRevision: current.bindingRevision + 1,
+      accounts: current.accounts.filter(({ id }) => id !== targetId),
+    };
     sessions.set(token, session);
     return Response.json(session);
   });
@@ -269,7 +270,7 @@ function confirmed(state: PlatformAuthState): PlatformAuthResult {
     attempt: { ...state.attempt, status: "confirmed", session: visitor },
     context: { flow: state.context.flow },
     confirmed: {
-      providerUserId: "123",
+      providerUserId: state.provider === "kugou" ? "456" : "123",
       nickname: "测试账号",
       avatarUrl: null,
       vip: false,
@@ -420,7 +421,8 @@ test("visitors cannot start QR and a signed-in QR never replaces the site cookie
   assert.equal(confirmed.status, 200);
   assert.deepEqual(confirmed.headers.getSetCookie(), []);
   const result = await confirmed.json();
-  assert.equal(result.session.activeAccount.id, account.id);
+  assert.deepEqual(result.session.accounts, [account]);
+  assert.equal(result.session.revision, signedIn.revision);
   assert.ok(!JSON.stringify(result).includes(PLATFORM_CREDENTIAL));
   assert.deepEqual(await (await poll()).json(), result);
   const callsToConfirm = calls.filter(({ path }) => path.endsWith("/confirm"));
@@ -568,7 +570,15 @@ test("logout invalidates an in-flight authorization", async (t) => {
   );
   await entered.promise;
   assert.equal(
-    (await logout(request("/session", "DELETE", { cookies }))).status,
+    (
+      await logout(
+        request("/session", "DELETE", {
+          cookies,
+          accountId: user.id,
+          revision: "1",
+        }),
+      )
+    ).status,
     204,
   );
   release.release();
@@ -580,18 +590,17 @@ test("only a platform credential rejection reports the captured credential versi
   const { sessions, calls } = fakeBackend(t);
   const cookies = await signedBrowser(sessions, "expire-fixture", {
     ...signedIn,
-    activeAccount: account,
     accounts: [account],
   });
-  const context = await requireActiveAccount(
+  const context = await requireSiteSession(
     request("/session", "GET", {
       cookies,
       revision: "1",
-      accountId: account.id,
+      accountId: user.id,
     }),
   );
   const failed = (code: string) =>
-    withActiveCredential(context, async () => {
+    withPlatformCredential(context, "netease", async () => {
       throw Object.assign(new Error(code), { code });
     });
   await assert.rejects(failed("SOURCE_EXPIRED"), { code: "SOURCE_EXPIRED" });
@@ -602,12 +611,11 @@ test("only a platform credential rejection reports the captured credential versi
   assert.equal(calls.filter(({ path }) => path.endsWith("/expire")).length, 1);
 });
 
-test("session writes reject other origins and stale revisions, then switch from no active account and revoke", async (t) => {
+test("unlink rejects foreign origins and stale revisions, and keeps the other platform authorized", async (t) => {
   const { calls, sessions } = fakeBackend(t);
   const binding = await openBrowser();
   sessions.set("fixture-token", {
     ...signedIn,
-    activeAccount: account,
     accounts: [account, otherAccount],
     revision: 1,
   });
@@ -617,7 +625,7 @@ test("session writes reject other origins and stale revisions, then switch from 
     await unlinkAccount(
       request(path, "DELETE", {
         cookies,
-        accountId: account.id,
+        accountId: user.id,
         revision: "1",
         origin: "https://another.test",
       }),
@@ -627,46 +635,51 @@ test("session writes reject other origins and stale revisions, then switch from 
     "ACCOUNT_ACCESS_DENIED",
   );
   assert.equal(calls.length, 0);
-  const removed = await unlinkAccount(
-    request(path, "DELETE", { cookies, accountId: account.id, revision: "1" }),
-    account.id,
-  );
+  const unlink = (
+    revision: string,
+    bindingRevision: string,
+    accountId = user.id,
+  ) =>
+    unlinkAccount(
+      request(path, "DELETE", {
+        cookies,
+        accountId,
+        revision,
+        bindingRevision,
+      }),
+      account.id,
+    );
+  await expectError(await unlink("1", "3"), 409, "ACCOUNT_CHANGED");
+  await expectError(await unlink("2", "0"), 409, "ACCOUNT_CHANGED");
+  await expectError(await unlink("1", "0", account.id), 409, "ACCOUNT_CHANGED");
+  const removed = await unlink("1", "0");
   assert.deepEqual(await removed.json(), {
     ...signedIn,
     bindingRevision: 1,
-    activeAccount: null,
     accounts: [otherAccount],
-    revision: 2,
   });
+  const context = await requireSiteSession(
+    request("/session", "GET", { cookies, accountId: user.id, revision: "1" }),
+  );
+  await assert.rejects(getPlatformCredential(context, "netease"), {
+    code: "PLATFORM_ACCOUNT_REQUIRED",
+  });
+  assert.equal(
+    (await getPlatformCredential(context, "kugou")).accountId,
+    otherAccount.id,
+  );
   await expectError(
-    await switchAccount(
-      request("/session/active-account", "PUT", {
-        cookies,
-        accountId: account.id,
-        revision: "1",
-        json: { accountId: otherAccount.id },
-      }),
+    await logout(
+      request("/session", "DELETE", { cookies, accountId: "7", revision: "1" }),
     ),
     409,
     "ACCOUNT_CHANGED",
   );
-
-  const switched = await switchAccount(
-    request("/session/active-account", "PUT", {
-      cookies,
-      revision: "2",
-      json: { accountId: otherAccount.id },
-    }),
-  );
-  assert.equal((await switched.json()).activeAccount.id, otherAccount.id);
-  const setter = calls.find(({ method }) => method === "PUT")!;
-  assert.equal(setter.headers.get("X-Session-Revision"), "2");
-  assert.equal(setter.headers.get("X-Account-Id"), null);
   const ended = await logout(
     request("/session", "DELETE", {
       cookies,
-      accountId: otherAccount.id,
-      revision: "3",
+      accountId: user.id,
+      revision: "1",
     }),
   );
   assert.equal(ended.status, 204);
@@ -687,20 +700,19 @@ test("internal helpers enforce scope and expose raw responses only on the server
   const { calls, sessions } = fakeBackend(t);
   sessions.set("fixture-token", {
     ...signedIn,
-    activeAccount: account,
     accounts: [account],
     revision: 1,
   });
   const options = { cookies: "lunarchant_session=fixture-token" };
   await assert.rejects(
-    requireActiveAccount(request("/session", "GET", options)),
+    requireSiteSession(request("/session", "GET", options)),
     { code: "INVALID_REQUEST" },
   );
-  const auth = await requireActiveAccount(request("/session", "GET", options), {
+  const auth = await requireSiteSession(request("/session", "GET", options), {
     allowMissingAccountHeaders: true,
   });
   assert.equal(
-    (await getActiveCredential(auth)).credential,
+    (await getPlatformCredential(auth, "netease")).credential,
     PLATFORM_CREDENTIAL,
   );
   const raw = await internalFetch("/session", {
@@ -742,4 +754,75 @@ test("loopback requests use the browser Host when Next normalizes the request UR
     },
   });
   await expectError(await api.start(foreign), 503, "SERVICE_UNAVAILABLE");
+});
+
+test("a second bind is rejected and a different identity cannot renew an existing authorization", async (t) => {
+  const { sessions, calls } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "renew-test", {
+    ...signedIn,
+    accounts: [
+      {
+        ...account,
+        providerUserId: "555",
+        authorizationStatus: "REAUTH_REQUIRED",
+      },
+      otherAccount,
+    ],
+  });
+  const api = createAuthHandlers(fixture());
+  await expectError(
+    await api.start(startRequest(cookies)),
+    409,
+    "PLATFORM_ACCOUNT_LIMIT",
+  );
+  const attempt = await (
+    await api.start(
+      request(ATTEMPT, "POST", {
+        cookies,
+        json: { provider: "netease", flow: "qr", targetAccountId: account.id },
+      }),
+    )
+  ).json();
+  await expectError(
+    await api.action(
+      request(ATTEMPT + "/" + attempt.id + "/poll", "POST", { cookies }),
+      attempt.id,
+      "poll",
+    ),
+    409,
+    "PLATFORM_ACCOUNT_MISMATCH",
+  );
+  assert.ok(!calls.some(({ path }) => path.endsWith("/confirm")));
+});
+test("a response is discarded if its own binding changes during the request", async (t) => {
+  const { sessions } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "late-test", {
+    ...signedIn,
+    accounts: [account, otherAccount],
+  });
+  const auth = await requireSiteSession(
+    request("/session", "GET", { cookies, accountId: user.id, revision: "1" }),
+  );
+  assert.equal(
+    await withPlatformCredential(auth, "netease", async () => {
+      sessions.set("late-test", {
+        ...signedIn,
+        bindingRevision: 1,
+        accounts: [account],
+      });
+      return "ok";
+    }),
+    "ok",
+  );
+  await assert.rejects(
+    withPlatformCredential(auth, "netease", async () => {
+      sessions.set("late-test", {
+        ...signedIn,
+        bindingRevision: 2,
+        accounts: [{ ...account, credentialVersion: "2" }],
+      });
+      return "stale";
+    }),
+    { code: "ACCOUNT_CHANGED" },
+  );
 });

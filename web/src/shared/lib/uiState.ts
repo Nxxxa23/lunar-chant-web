@@ -9,7 +9,6 @@ export const defaultRecommendActiveIndexes: RecommendActiveIndexes = {
 
 export const defaultUiState: PersistedUiState = {
   scrollMemory: {},
-  recommendActiveIndexes: defaultRecommendActiveIndexes,
 }
 
 export function normalizeUiState(value: unknown): PersistedUiState {
@@ -17,9 +16,23 @@ export function normalizeUiState(value: unknown): PersistedUiState {
     return defaultUiState
   }
 
+  const filter = value.favoriteFilter
+  const provider = isRecord(filter) ? filter.provider : null
   return {
+    ...(isProvider(value.searchProvider) && { searchProvider: value.searchProvider }),
+    ...(isProvider(value.recommendProvider) && { recommendProvider: value.recommendProvider }),
+    ...(isProvider(value.rankingProvider) && { rankingProvider: value.rankingProvider }),
+    ...(isRecord(value.recommendIndexesByProvider) && {
+      recommendIndexesByProvider: Object.fromEntries(
+        Object.entries(value.recommendIndexesByProvider)
+          .filter(([key]) => isProvider(key))
+          .map(([key, indexes]) => [key, normalizeRecommendActiveIndexes(indexes)]),
+      ),
+    }),
+    ...(isRecord(filter) && typeof filter.query === 'string' &&
+      (provider === 'all' || provider === 'netease' || provider === 'kugou' || provider === 'qq')
+      ? { favoriteFilter: { provider, query: filter.query } } : {}),
     scrollMemory: normalizeScrollMemory(value.scrollMemory),
-    recommendActiveIndexes: normalizeRecommendActiveIndexes(value.recommendActiveIndexes),
   }
 }
 
@@ -44,6 +57,10 @@ export function normalizeRecommendActiveIndexes(value: unknown): RecommendActive
     treasure: toSafeIndex(record.treasure),
     trend: toSafeIndex(record.trend),
   }
+}
+
+function isProvider(value: unknown) {
+  return value === 'netease' || value === 'kugou'
 }
 
 function toSafeIndex(value: unknown) {

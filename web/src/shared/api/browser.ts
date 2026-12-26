@@ -99,6 +99,7 @@ export async function requestJson<T>(
         "ACCOUNT_CHANGED",
         "SESSION_EXPIRED",
         "PLATFORM_REAUTH_REQUIRED",
+        "PLATFORM_ACCOUNT_REQUIRED",
       ].includes(error.code)
     ) {
       window.dispatchEvent(

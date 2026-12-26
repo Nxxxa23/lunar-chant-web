@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefO
 import type { AccountContext } from '@/shared/contracts'
 import type { TimedLyricLine, Track } from '@/shared/types'
 import { loadTrackLyricsForSession } from '../playerLyricsApi'
+import { useAccountState } from '@/features/auth/useAccountState'
 import { usePlayerStore } from '../playerStore'
 import { ApiError } from '@/shared/api/browser'
 
@@ -38,7 +39,9 @@ export function useFullscreenLyrics({
   const lyricLineElementsRef = useRef<Array<HTMLDivElement | null>>([])
   const [loaded, setLoaded] = useState<{ key: string; lyrics: TimedLyricLine[]; error?: string } | null>(null)
   const [retry, setRetry] = useState(0)
-  const key = currentSession && track ? currentSession.accountId + ':' + currentSession.revision + ':' + track.id : null
+  const binding = useAccountState().session.accounts.find((item) => item.provider === track?.source)
+  const key = currentSession && track && binding?.authorizationStatus === 'AUTHORIZED'
+    ? [currentSession.accountId, currentSession.revision, binding.id, binding.credentialVersion, track.id].join(':') : null
   const isLoadingLyrics = Boolean(key && loaded?.key !== key)
   const lyrics = useMemo(() => loaded && loaded.key === key ? loaded.lyrics : [], [loaded, key])
   const lyricsError = loaded?.key === key ? loaded.error : undefined

@@ -3,8 +3,8 @@ import type { AuthAttempt, AuthFlow, SessionView } from '@/shared/contracts'
 
 const attempts = '/auth/attempts'
 
-export function startAuth(input: { provider: 'netease' | 'kugou'; flow: AuthFlow; phone?: string; targetAccountId?: string }) {
-  return requestJson<AuthAttempt>(attempts, { method: 'POST', json: input })
+export function startAuth(input: { provider: 'netease' | 'kugou'; flow: AuthFlow; phone?: string; targetAccountId?: string }, session: SessionView) {
+  return requestJson<AuthAttempt>(attempts, { ...sessionOptions(session), method: 'POST', json: input })
 }
 
 export function pollAuth(id: string, signal?: AbortSignal) {
@@ -28,7 +28,8 @@ export function readSession(signal?: AbortSignal) {
 }
 
 export function sessionOptions(session: SessionView) {
-  return session.activeAccount
-    ? { account: { accountId: session.activeAccount.id, revision: session.revision } }
-    : { headers: { 'X-Session-Revision': String(session.revision) } }
+  return {
+    account: session.user ? { accountId: session.user.id, revision: session.revision } : undefined,
+    headers: { 'X-Binding-Revision': String(session.bindingRevision) },
+  }
 }

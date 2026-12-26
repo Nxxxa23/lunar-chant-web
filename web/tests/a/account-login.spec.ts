@@ -10,13 +10,16 @@ import type {
 const guest: SessionView = {
   user: null,
   bindingRevision: 0,
-  activeAccount: null,
   accounts: [],
   revision: 0,
 };
 const signedIn: SessionView = {
   ...guest,
-  user: { id: "1", username: "moonlistener" },
+  user: {
+    id: "1",
+    username: "moonlistener",
+    storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+  },
   revision: 1,
 };
 const netease: AccountSummary = {
@@ -27,6 +30,7 @@ const netease: AccountSummary = {
   avatarUrl: null,
   vip: false,
   authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
 const kugou: AccountSummary = {
   ...netease,
@@ -44,17 +48,15 @@ const qq: AccountSummary = {
 };
 const neteaseSession: SessionView = {
   ...signedIn,
-  activeAccount: netease,
   accounts: [netease],
   bindingRevision: 1,
-  revision: 2,
+  revision: 1,
 };
 const kugouSession: SessionView = {
   ...signedIn,
-  activeAccount: kugou,
   accounts: [kugou],
   bindingRevision: 1,
-  revision: 2,
+  revision: 1,
 };
 const qrUrl =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAsUAAAAASUVORK5CYII=";
@@ -97,6 +99,8 @@ test("a visitor can register and return to the original path without platform re
   await expect(submit).toHaveCSS("color", "rgb(7, 10, 16)");
   await submit.click();
   await expect(page).toHaveURL(/\/favorites$/);
+  await expect(page.getByRole("button", { name: "新建歌单" })).toBeEnabled();
+  await page.getByRole("link", { name: "推荐", exact: true }).click();
   await page.getByRole("link", { name: "绑定音乐账号" }).click();
   await expect(page).toHaveURL(/\/profile#music-accounts$/);
   await expect(page.getByRole("heading", { name: "个人主页" })).toBeVisible();
@@ -134,8 +138,8 @@ for (const speed of ["ready", "slow"] as const) {
       current = neteaseSession;
       return route.fulfill({ json: current });
     });
-    await page.route("**/api/v1/music/recommendations", async (route) => {
-      expect(route.request().headers()["x-account-id"]).toBe(netease.id);
+    await page.route("**/api/v1/music/recommendations**", async (route) => {
+      expect(route.request().headers()["x-account-id"]).toBe("1");
       requests += 1;
       if (speed === "slow") await recommendations;
       await route.fulfill({
@@ -169,7 +173,7 @@ const accountRoutes = /\/api\/v1\/(?:auth\/attempts|session)(?:\/|$)/;
 
 test.beforeEach(async ({ page }) => {
   await interceptAccountData(page);
-  await page.route(/\/api\/v1\/(?:playlists|me\/library)$/, async (route) => {
+  await page.route(/\/api\/v1\/(?:playlists)$/, async (route) => {
     expect(route.request().headers()["x-account-id"]).toBeTruthy();
     expect(route.request().headers()["x-session-revision"]).toBeTruthy();
     await route.fulfill({ json: { items: [] } });
@@ -177,7 +181,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/favorites", async (route) => {
     expect(route.request().headers()["x-account-id"]).toBeTruthy();
     expect(route.request().headers()["x-session-revision"]).toBeTruthy();
-    await route.fulfill({ json: { trackIds: [] } });
+    await route.fulfill({ json: { items: [], trackIds: [] } });
   });
 });
 
@@ -338,7 +342,7 @@ test("changing the login method cancels QR and ignores a late confirmation", asy
   await expect(
     page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeVisible();
-  await expect(page.getByText("还没有绑定音乐账号。")).toBeVisible();
+  await expect(page.getByText("未绑定", { exact: true })).toHaveCount(2);
 });
 
 test("Kugou retries the slider after cancellation and sends only the public challenge result", async ({
@@ -467,30 +471,16 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
         json: { ...signedIn, accounts: [qq], revision: 1 },
       });
     }
-    if (pathname.endsWith("/active-account")) {
-      expect(route.request().headers()["x-account-id"]).toBeUndefined();
-      expect(route.request().headers()["x-session-revision"]).toBe("3");
-      expect(route.request().postDataJSON()).toEqual({ accountId: qq.id });
-      return route.fulfill({
-        json: {
-          ...signedIn,
-          bindingRevision: 2,
-          activeAccount: qq,
-          accounts: [qq],
-          revision: 4,
-        },
-      });
-    }
     if (pathname.endsWith("/accounts/11")) {
-      expect(route.request().headers()["x-account-id"]).toBe(netease.id);
-      expect(route.request().headers()["x-session-revision"]).toBe("2");
+      expect(route.request().headers()["x-account-id"]).toBe("1");
+      expect(route.request().headers()["x-session-revision"]).toBe("1");
+      expect(route.request().headers()["x-binding-revision"]).toBe("1");
       return route.fulfill({
         json: {
           ...signedIn,
           bindingRevision: 2,
-          activeAccount: null,
           accounts: [qq],
-          revision: 3,
+          revision: 1,
         },
       });
     }
@@ -509,9 +499,8 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
       const session = {
         ...signedIn,
         bindingRevision: 1,
-        activeAccount: netease,
         accounts: [netease, qq],
-        revision: 2,
+        revision: 1,
       };
       return route.fulfill({
         json: attempt("netease-sms", "confirmed", { session }),
@@ -549,10 +538,22 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
   await expect(
     page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "设为当前" }).click();
+  const confirm = page.getByRole("dialog", { name: "解绑音乐账号" });
+  await expect(confirm).toContainText("已导入的歌单");
+  await page.keyboard.press("Escape");
+  const unlink = page
+    .getByRole("article", { name: "网易云 · 测试网易云" })
+    .getByRole("button", { name: "解绑" });
+  await expect(unlink).toBeFocused();
+  await unlink.click();
+  await confirm.getByRole("button", { name: "确认解绑" }).click();
+  await expect(
+    page.getByRole("button", { name: "绑定网易云", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "设为当前" })).toHaveCount(0);
   await expect(
     page.getByRole("article", { name: "QQ 音乐 · 测试QQ" }),
-  ).toContainText("当前启用");
+  ).toContainText("授权可用");
   await expect(
     page.getByRole("heading", { name: "账号与音乐平台" }),
   ).toBeInViewport();
@@ -562,4 +563,47 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
   await expect(
     page.getByRole("button", { name: "QQ 音乐", exact: true }),
   ).toHaveCount(0);
+});
+
+test("reauthorization targets only the expired provider and keeps the site identity", async ({
+  page,
+}) => {
+  const pair = {
+    ...signedIn,
+    accounts: [
+      { ...netease, vip: true },
+      { ...kugou, authorizationStatus: "REAUTH_REQUIRED" },
+    ],
+    bindingRevision: 2,
+  };
+  await page.route(accountRoutes, async (route) => {
+    const req = route.request();
+    if (req.url().endsWith("/session")) return route.fulfill({ json: pair });
+    if (req.method() === "DELETE") return route.fulfill({ status: 204 });
+    expect(req.headers()["x-account-id"]).toBe("1");
+    expect(req.headers()["x-binding-revision"]).toBe("2");
+    expect(req.postDataJSON()).toEqual({
+      provider: "kugou",
+      flow: "sms",
+      phone: "13800138000",
+      targetAccountId: kugou.id,
+    });
+    return route.fulfill({ json: attempt("renew", "sms_sent") });
+  });
+  await page.goto("/profile#music-accounts");
+  await expect(page.getByRole("article", { name: /网易云/ })).toContainText(
+    "VIP会员 · 授权可用",
+  );
+  const expired = page.getByRole("article", { name: /酷狗/ });
+  await expect(expired).toContainText("需要重新授权");
+  await expect(
+    page.getByRole("button", { name: "绑定酷狗", exact: true }),
+  ).toHaveCount(0);
+  await expired.getByRole("button", { name: "重新授权" }).click();
+  await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  await expect(page.getByText("验证码已发送，请查看手机短信。")).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /打开个人主页 · moonlistener/ }),
+  ).toBeVisible();
 });

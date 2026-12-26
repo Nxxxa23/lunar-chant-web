@@ -2,12 +2,18 @@ import { expect, test, type Page } from "@playwright/test";
 import type {
   ReleaseVersion,
   SessionView,
+  SettingsData,
   Track,
+  Versioned,
 } from "../../src/shared/contracts";
-import { interceptAccountData } from "../a/account-data-fixtures";
+import { defaultCloudSettings } from "../../src/shared/lib/settingsState";
+import {
+  interceptAccountData,
+  interceptSilentAudio,
+} from "../a/account-data-fixtures";
 
 async function useSignedInFixture(page: Page) {
-  const account: NonNullable<SessionView["activeAccount"]> = {
+  const account: SessionView["accounts"][number] = {
     id: "discovery-account",
     provider: "netease",
     providerUserId: "123",
@@ -15,29 +21,89 @@ async function useSignedInFixture(page: Page) {
     avatarUrl: null,
     vip: false,
     authorizationStatus: "AUTHORIZED",
+    credentialVersion: "1",
   };
   await page.route("**/api/v1/session", (route) =>
     route.fulfill({
       json: {
-        user: { id: "1", username: "fixture_user" },
+        user: {
+          id: "1",
+          username: "fixture_user",
+          storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+        },
         bindingRevision: 1,
-        activeAccount: account,
         accounts: [account],
         revision: 1,
       },
     }),
   );
   await interceptAccountData(page);
-  await page.route(/\/api\/v1\/(?:playlists|me\/library)(?:\?|$)/, (route) =>
+  await page.route(/\/api\/v1\/(?:playlists)(?:\?|$)/, (route) =>
     route.fulfill({ json: { items: [] } }),
   );
   await page.route("**/api/v1/favorites", (route) =>
-    route.fulfill({ json: { trackIds: [] } }),
+    route.fulfill({ json: { items: [], trackIds: [] } }),
   );
   await page.route("**/api/v1/music/recommendations**", (route) =>
     route.fulfill({ json: { sections: [] } }),
   );
+  await page.route("**/api/v1/music/membership?provider=netease", (route) =>
+    route.fulfill({ json: { tier: "none" } }),
+  );
 }
+
+test("recommendation carousels let the homepage scroll vertically", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await useSignedInFixture(page);
+  const tracks: Track[] = Array.from({ length: 8 }, (_, index) => {
+    const key = String(100 + index);
+    return {
+      id: "netease:" + Buffer.from(key).toString("base64url"),
+      provider: "netease",
+      providerTrackKey: key,
+      title: "推荐测试曲目 " + (index + 1),
+      artists: [],
+      album: null,
+      coverUrl: null,
+      durationMs: 40_000,
+      providerData: {},
+    };
+  });
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: {
+        sections: [
+          { key: "vip", items: tracks.slice(0, 2) },
+          { key: "private", items: tracks.slice(0, 2) },
+          { key: "treasure", items: tracks },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+
+  const main = page.getByRole("main");
+  const scrollTop = () => main.evaluate((element) => element.scrollTop);
+  for (const name of ["每日推荐", "私人雷达"]) {
+    const carousel = page.getByRole("group", { name });
+    const selected = carousel.locator('button[aria-current="true"]');
+    await expect(selected).toHaveText(tracks[0].title);
+
+    await carousel.hover();
+    const before = await scrollTop();
+    await page.mouse.wheel(0, 120);
+    await expect.poll(scrollTop).toBeGreaterThan(before);
+    await expect(selected).toHaveText(tracks[0].title);
+
+    await carousel.hover();
+    await page.mouse.wheel(120, 0);
+    await expect(selected).toHaveText(tracks[1].title);
+    await carousel.press("ArrowLeft");
+    await expect(selected).toHaveText(tracks[0].title);
+  }
+});
 
 test("the full-screen player reopens from the music page without replacing the audio node", async ({
   page,
@@ -59,7 +125,7 @@ test("the full-screen player reopens from the music page without replacing the a
   await closePlayer.click();
   await expect(page).toHaveURL(/\/$/);
 
-  await page.getByRole("link", { name: "音乐", exact: true }).click();
+  await page.getByRole("link", { name: "喜欢", exact: true }).click();
   await expect(page).toHaveURL(/\/local$/);
   await openPlayer.click();
   await expect(page).toHaveURL(/\/player$/);
@@ -76,7 +142,126 @@ test("the full-screen player reopens from the music page without replacing the a
   await expect(page).toHaveURL(/\/local$/);
 });
 
-test("recommendation playback survives account-data failure and renews an expired source before seeking", async ({
+test("quality changes resume the same track and a membership downgrade replaces the saved preference", async ({
+  page,
+}) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await useSignedInFixture(page);
+  const track: Track = {
+    id: "netease:MTIz",
+    provider: "netease",
+    providerTrackKey: "123",
+    title: "音质切换测试",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: 40_000,
+    providerData: {
+      playbackRequirement: "vip",
+      playbackMembership: "netease-vip",
+    },
+  };
+  let tier = "netease-svip";
+  let cloud: Versioned<SettingsData> = {
+    version: 1,
+    data: { ...defaultCloudSettings, playbackQuality: { netease: "exhigh" } },
+  };
+  await page.route("**/api/v1/me/settings", (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: cloud });
+    const payload = route.request().postDataJSON() as Versioned<SettingsData>;
+    expect(payload.version).toBe(cloud.version);
+    cloud = { version: cloud.version + 1, data: payload.data };
+    return route.fulfill({ json: cloud });
+  });
+  await page.route("**/api/v1/music/membership?provider=netease", (route) =>
+    route.fulfill({ json: { tier } }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: { sections: [{ key: "treasure", items: [track] }] },
+    }),
+  );
+  await page.route("**/api/v1/history/events/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
+    route.fulfill({ json: { lines: [] } }),
+  );
+  const requests: string[] = [];
+  await page.route("**/api/v1/music/tracks/**/source", (route) => {
+    const { quality } = route.request().postDataJSON() as { quality: string };
+    requests.push(quality);
+    return route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/quality-" + requests.length,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        durationMs: 40_000,
+        quality: quality === "jymaster" ? "lossless" : quality,
+      },
+    });
+  });
+  await interceptSilentAudio(page);
+  await page.goto("/");
+  const vipLabel = page
+    .getByText("黑胶VIP", { exact: true })
+    .and(page.getByTitle("完整播放需黑胶VIP"));
+  await expect(vipLabel).toBeVisible();
+  await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
+  const audio = page.locator("audio");
+  await expect.poll(() => requests).toEqual(["exhigh"]);
+  await expect
+    .poll(() =>
+      audio.evaluate((node) => (node as HTMLAudioElement).currentTime),
+    )
+    .toBeGreaterThan(0);
+  await audio.evaluate((node) => {
+    (node as HTMLAudioElement).currentTime = 12;
+  });
+  await page.getByRole("link", { name: "打开设置" }).click();
+  await expect(
+    page.getByText("黑胶SVIP", { exact: true }).first(),
+  ).toBeVisible();
+  const master = page.getByRole("radio", { name: /超清母带/ });
+  await master.check();
+  await expect.poll(() => requests).toEqual(["exhigh", "jymaster"]);
+  await expect(audio).toHaveAttribute("src", /quality-2$/);
+  await expect
+    .poll(() =>
+      audio.evaluate((node) => (node as HTMLAudioElement).currentTime),
+    )
+    .toBeGreaterThan(11);
+  await expect
+    .poll(() => cloud.data?.playbackQuality?.netease)
+    .toBe("jymaster");
+
+  await page.getByRole("link", { name: "打开全屏播放器" }).click();
+  await expect(page.getByText(/网易云音乐.*无损/)).toBeVisible();
+  await expect(vipLabel.filter({ visible: true })).toBeVisible();
+  await page.getByRole("button", { name: "退出全屏播放器" }).click();
+
+  tier = "netease-vip";
+  await page.clock.setFixedTime(now + 65_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(master).toBeDisabled();
+  await expect(master).not.toBeChecked();
+  await expect(page.getByRole("radio", { name: /高清环绕音/ })).toBeChecked();
+  await expect
+    .poll(() => cloud.data?.playbackQuality?.netease)
+    .toBe("jyeffect");
+
+  tier = "netease-svip";
+  await page.clock.setFixedTime(now + 135_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(master).toBeEnabled();
+  await expect(master).not.toBeChecked();
+  await expect
+    .poll(() => cloud.data?.playbackQuality?.netease)
+    .toBe("jyeffect");
+});
+
+test("recommendation playback persists locally and renews an expired source before seeking", async ({
   page,
 }) => {
   const now = Date.now();
@@ -93,26 +278,18 @@ test("recommendation playback survives account-data failure and renews an expire
     durationMs: 40_000,
     providerData: {},
   };
-  await page.route("**/api/v1/me/library", (route) =>
-    route.fulfill({ status: 503 }),
-  );
-  await page.route("**/api/v1/me/library/tracks/**", (route) =>
-    route.fulfill({ status: 503 }),
-  );
-  for (const path of ["playback-state", "ui-state"]) {
-    await page.route("**/api/v1/me/" + path, (route) =>
-      route.request().method() === "GET"
-        ? route.fallback()
-        : route.fulfill({ json: { version: 1, data: null } }),
-    );
-  }
+  const oldEndpoints: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().match(/me\/(?:playback-state|ui-state|library\/tracks)/))
+      oldEndpoints.push(req.url());
+  });
   await page.route("**/api/v1/history/events/**", (route) =>
     route.fulfill({ status: 204 }),
   );
   await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
     route.fulfill({ json: { lines: [] } }),
   );
-  await page.route("**/api/v1/music/recommendations", (route) =>
+  await page.route("**/api/v1/music/recommendations**", (route) =>
     route.fulfill({
       json: { sections: [{ key: "treasure", items: [track] }] },
     }),
@@ -127,58 +304,20 @@ test("recommendation playback survives account-data failure and renews an expire
       },
     }),
   );
-  const samples = 8_000 * 40;
-  const wav = Buffer.alloc(44 + samples * 2);
-  wav.write("RIFF", 0);
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8_000, 24);
-  wav.writeUInt32LE(16_000, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(samples * 2, 40);
-  await page.route("**/api/v1/media/audio/**", (route) => {
-    const range = /^bytes=(\d+)-(\d*)$/.exec(
-      route.request().headers()["range"] ?? "",
-    );
-    if (!range)
-      return route.fulfill({
-        contentType: "audio/wav",
-        headers: { "Accept-Ranges": "bytes" },
-        body: wav,
-      });
-    const start = Number(range[1]);
-    const end = range[2]
-      ? Math.min(Number(range[2]), wav.length - 1)
-      : wav.length - 1;
-    return route.fulfill({
-      status: 206,
-      contentType: "audio/wav",
-      headers: {
-        "Accept-Ranges": "bytes",
-        "Content-Range": `bytes ${start}-${end}/${wav.length}`,
-      },
-      body: wav.subarray(start, end + 1),
-    });
-  });
-
+  await interceptSilentAudio(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "Play track", exact: true }).click();
+  await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
   const audio = page.locator("audio");
   await expect
     .poll(() =>
       audio.evaluate((node) => (node as HTMLAudioElement).currentTime),
     )
     .toBeGreaterThan(0.1);
-  await expect(page.getByText("当前歌曲写入本站曲库失败。")).toBeVisible();
+  expect(oldEndpoints).toEqual([]);
   expect(sources).toBe(1);
 
   await page.getByRole("link", { name: "打开全屏播放器" }).click();
-  const progress = page.getByRole("button", { name: "拖动播放进度" });
+  const progress = page.getByRole("slider", { name: "拖动播放进度" });
   await expect(progress).toBeVisible();
   await audio.evaluate((node) =>
     Object.defineProperty(node, "buffered", { get: () => ({ length: 0 }) }),
@@ -199,6 +338,54 @@ test("recommendation playback survives account-data failure and renews an expire
       }),
     )
     .toBeGreaterThan(20);
+});
+
+test("audio download failures explain the proxy error after a source refresh", async ({
+  page,
+}) => {
+  await useSignedInFixture(page);
+  const track: Track = {
+    id: "netease:MTIz",
+    provider: "netease",
+    providerTrackKey: "123",
+    title: "普通曲目",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: 40_000,
+    providerData: {},
+  };
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: { sections: [{ key: "treasure", items: [track] }] },
+    }),
+  );
+  let sources = 0;
+  const message = "平台音频服务器拒绝了这次请求，请重试。";
+  await page.route("**/api/v1/music/tracks/**/source", (route) =>
+    route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/failing-" + ++sources,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        durationMs: 40_000,
+      },
+    }),
+  );
+  const ranges: string[] = [];
+  await page.route("**/api/v1/media/audio/**", (route) => {
+    ranges.push(route.request().headers()["range"] ?? "");
+    return route.fulfill({
+      status: 502,
+      json: { code: "MEDIA_ACCESS_DENIED", message, requestId: "test" },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
+  const notice = page.getByRole("region", { name: "操作提示" });
+  await expect(notice.getByText(message)).toBeVisible();
+  await expect(notice.getByRole("button", { name: "重试播放" })).toBeVisible();
+  expect(sources).toBe(2);
+  expect(ranges.at(-1)).toBe("bytes=0-0");
 });
 
 test("the public version endpoint uses the rendered build and prompts for a newer build", async ({
@@ -239,11 +426,7 @@ test("signed-in account can search and close and reopen the result panel", async
   const context = await browser.newContext({ storageState, baseURL });
   try {
     const page = await context.newPage();
-    const accountReady = page.waitForRequest((request) =>
-      request.url().includes("/api/v1/music/recommendations"),
-    );
     await page.goto("/");
-    await accountReady;
     const banner = page.getByRole("banner");
     const search = banner.getByRole("searchbox", { name: "搜索音乐" });
     const playResult = banner.getByRole("button", { name: "播放歌曲" }).first();
@@ -260,4 +443,137 @@ test("signed-in account can search and close and reopen the result panel", async
   } finally {
     await context.close();
   }
+});
+
+test("duplicate queue positions, unavailable source, keyboard navigation and local sound state", async ({
+  page,
+}, testInfo) => {
+  await useSignedInFixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/v1/music/tracks/**/lyrics", (r) =>
+    r.fulfill({ json: { lines: [] } }),
+  );
+  await page.goto("/profile");
+  await expect(page.getByLabel("显示昵称")).toHaveValue("fixture_user");
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const db = indexedDB.open("LunarChant.device", 1);
+        db.onupgradeneeded = () => db.result.createObjectStore("snapshots");
+        db.onsuccess = () => {
+          const tx = db.result.transaction("snapshots", "readwrite");
+          const one = {
+            id: "netease:MTIz",
+            provider: "netease",
+            providerTrackKey: "123",
+            title: "第一首",
+            artists: ["甲"],
+            album: null,
+            coverUrl: null,
+            durationMs: 120000,
+            providerData: {},
+          };
+          const two = {
+            ...one,
+            id: "kugou:YWJj",
+            provider: "kugou",
+            providerTrackKey: "abc",
+            title: "第二首",
+          };
+          tx.objectStore("snapshots").put(
+            {
+              version: 1,
+              data: {
+                currentTrack: one,
+                queue: [one, two, one],
+                queueIndex: 2,
+                currentTimeMs: 7340,
+                volume: 0.4,
+                mode: "shuffle",
+                muted: true,
+              },
+            },
+            [1, "fe364453-f2ca-474c-b575-07dd6909ad9f", "1", "playback"],
+          );
+          tx.oncomplete = () => {
+            db.result.close();
+            resolve();
+          };
+          tx.onabort = () => reject(tx.error);
+        };
+      }),
+  );
+  await page.reload();
+  await page.getByRole("link", { name: "打开全屏播放器" }).press("Enter");
+  await expect(
+    page.getByRole("slider", { name: "拖动播放进度" }),
+  ).toHaveAttribute("aria-valuenow", "7");
+  await page.getByRole("button", { name: "取消静音" }).click();
+  await page.getByRole("button", { name: "打开播放列表" }).click();
+  const queue = page.getByRole("complementary", { name: "播放列表" });
+  await expect(queue.getByRole("button", { name: "随机" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(
+    queue.getByRole("button", { name: /第一首/ }).last(),
+  ).toHaveAttribute("aria-current", "true");
+  await expect(queue.locator("button[aria-current]")).toHaveCount(1);
+  await queue.getByRole("button", { name: /第二首.*未绑定/ }).click();
+  const notice = page.getByRole("region", { name: "操作提示" });
+  await expect(notice).toContainText("绑定酷狗音乐后即可播放");
+  await page.screenshot({
+    animations: "disabled",
+    path: testInfo.outputPath("queue-notice.png"),
+  });
+  await page.keyboard.press("Escape");
+  await expect(queue).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "打开播放列表" }),
+  ).toBeFocused();
+  await notice.getByRole("button", { name: "去绑定" }).click();
+  await expect(page).toHaveURL(/profile#music-accounts$/);
+});
+
+test("notices merge, stay above the mini player and invoke an action once", async ({
+  page,
+}) => {
+  await useSignedInFixture(page);
+  await page.goto("/profile");
+  const stack = page.getByRole("region", { name: "操作提示" });
+  await expect(page.getByLabel("显示昵称")).toHaveValue("fixture_user");
+  await page.evaluate(() => {
+    for (const message of ["第一条", "第二条", "第三条", "第四条", "第四条"])
+      window.dispatchEvent(
+        new CustomEvent("lunarchant:notice", {
+          detail: {
+            message,
+            action: {
+              label: "撤销",
+              run() {
+                document.body.dataset.clicks = String(
+                  Number(document.body.dataset.clicks || 0) + 1,
+                );
+              },
+            },
+          },
+        }),
+      );
+  });
+  await expect(stack.getByRole("status")).toHaveCount(3);
+  const last = stack.getByRole("status").filter({ hasText: "第四条" });
+  await expect(last).toHaveCount(1);
+  const mini = await page
+    .getByRole("link", { name: "打开全屏播放器" })
+    .boundingBox();
+  const bounds = await last.boundingBox();
+  expect(bounds!.y + bounds!.height).toBeLessThan(mini!.y);
+  await last.getByRole("button", { name: "撤销" }).evaluate((button) => {
+    (button as HTMLElement).click();
+    (button as HTMLElement).click();
+  });
+  await expect(page.locator("body")).toHaveAttribute("data-clicks", "1");
+  await expect(last).toHaveCount(0);
+  await stack.getByRole("button", { name: "关闭提示" }).first().press("Enter");
+  await expect(stack.getByRole("status")).toHaveCount(1);
 });

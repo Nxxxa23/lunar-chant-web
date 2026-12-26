@@ -15,9 +15,9 @@ import {
   normalizeCloudSettings,
   settingsForDisplay,
 } from "@/shared/lib/settingsState";
-import { defaultUiState } from "@/shared/lib/uiState";
+import { defaultRecommendActiveIndexes } from "@/shared/lib/uiState";
 
-const activeAccount: AccountSummary = {
+const binding: AccountSummary = {
   id: "11",
   provider: "kugou",
   providerUserId: "100",
@@ -25,18 +25,22 @@ const activeAccount: AccountSummary = {
   avatarUrl: null,
   vip: false,
   authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
-const account = { accountId: activeAccount.id, revision: 1 };
+const account = { accountId: "1", revision: 1 };
 const globalBackground = "4076db32-210f-4631-9e3e-55fd89b10ca6";
 const playerBackground = "4dd26cc8-a58c-484d-ba43-dda12d4e2960";
 
 function initialize() {
   accountStore.setState({
     session: {
-      user: { id: "1", username: "fixture_user" },
+      user: {
+        id: "1",
+        username: "fixture_user",
+        storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+      },
       bindingRevision: 1,
-      activeAccount,
-      accounts: [activeAccount],
+      accounts: [binding],
       revision: 1,
     },
     generation: new AbortController().signal,
@@ -73,10 +77,7 @@ test("serializes settings and applies field changes after a version conflict", a
     "fetch",
     async (path: string, init: RequestInit) => {
       assert.equal(path, "/api/v1/me/settings");
-      assert.equal(
-        new Headers(init.headers).get("X-Account-Id"),
-        activeAccount.id,
-      );
+      assert.equal(new Headers(init.headers).get("X-Account-Id"), "1");
       if (init.method !== "PUT")
         return Response.json({ version, data: remoteSettings });
       const { data, version: requestVersion } = JSON.parse(String(init.body));
@@ -118,51 +119,28 @@ test("serializes settings and applies field changes after a version conflict", a
   assert.equal(latest.data?.player.lyricFontSize, 49);
 });
 
-test("preserves remote scroll positions when the recommendation page sends its full view", async (t) => {
+test("unavailable device storage keeps page state in memory without cloud writes", async (t) => {
   initialize();
-  let version = 1;
-  let data: UiStateData = {
-    ...defaultUiState,
-    scrollMemory: { "page:/local": 250 },
-  };
-  t.mock.method(
-    globalThis,
-    "fetch",
-    async (path: string, init: RequestInit) => {
-      assert.equal(path, "/api/v1/me/ui-state");
-      if (init.method !== "PUT") return Response.json({ version, data });
-      const submitted = JSON.parse(String(init.body));
-      if (submitted.version !== version) {
-        return Response.json(
-          {
-            code: "STATE_VERSION_CONFLICT",
-            message: "conflict",
-            requestId: "fixture",
-          },
-          { status: 409 },
-        );
-      }
-      data = submitted.data;
-      return Response.json({ version: ++version, data });
-    },
-  );
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("unexpected request");
+  });
   const scroll = saveUiStatePatch(account, (current) => ({
     ...current,
     scrollMemory: { ...current.scrollMemory, "page:/profile": 125 },
   }));
-  const focus = saveUiStatePatch(account, {
-    ...defaultUiState,
-    recommendActiveIndexes: {
-      ...defaultUiState.recommendActiveIndexes,
-      vip: 3,
+  const focus = saveUiStatePatch(account, (current) => ({
+    ...current,
+    recommendIndexesByProvider: {
+      netease: { ...defaultRecommendActiveIndexes, vip: 3 },
     },
-  });
+  }));
   await Promise.all([scroll, focus]);
+  assert.equal(fetch.mock.callCount(), 0);
+  const data: UiStateData = accountStore.getState().playerData!.uiState.data!;
   assert.deepEqual(data.scrollMemory, {
-    "page:/local": 250,
     "page:/profile": 125,
   });
-  assert.equal(data.recommendActiveIndexes.vip, 3);
+  assert.equal(data.recommendIndexesByProvider?.netease?.vip, 3);
 });
 
 test("normalizes old video backgrounds and maps only owned asset references to display URLs", () => {

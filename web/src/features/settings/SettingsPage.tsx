@@ -2,8 +2,7 @@
 
 import Link from 'next/link'
 import { MUSIC_ACCOUNTS_PATH } from '@/app/navigation'
-import { MusicAccountNotice } from '@/features/auth/MusicAccountNotice'
-import { ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
+import { Headphones, ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { normalizeColorInput } from '@/shared/lib/color'
 import { Button } from '@/shared/ui/button'
@@ -12,6 +11,7 @@ import { uploadAccountAsset } from '@/features/auth/accountPreferenceApi'
 import { accountGeneration, getAccountContext, useAccountState } from '@/features/auth/useAccountState'
 import { getErrorMessage } from '@/shared/lib/error'
 import { useSettingsStore } from './settingsStore'
+import { PlaybackQualitySettings } from './PlaybackQualitySettings'
 
 type ColorFieldKey = 'text' | 'muted' | 'accent'
 
@@ -27,7 +27,7 @@ const colorFields: Array<{
 
 export function SettingsPage() {
   const { generation, session, isHydrated, isSwitching, playerData } = useAccountState()
-  return <SettingsForm key={`${session.activeAccount?.id}:${session.revision}:${isHydrated && !isSwitching}`}
+  return <SettingsForm key={`${session.user?.id}:${session.revision}:${isHydrated && !isSwitching}`}
     enabled={isHydrated && !isSwitching && !generation.aborted && playerData !== null} />
 }
 
@@ -100,8 +100,8 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
   }
 
   return (
-    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-start pt-10">
-      <div className="flex items-start justify-between gap-4">
+    <section className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-start pb-40 pt-10">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-xs uppercase tracking-[0.28em] text-app-muted">LunarChant Settings</p>
           <h2 className="mt-3 text-4xl font-semibold tracking-[-0.04em]">设置</h2>
@@ -117,7 +117,6 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
         <Button asChild variant="subtle" className="rounded-app-pill">
           <Link href={MUSIC_ACCOUNTS_PATH} transitionTypes={['browse-page']}>账号与音乐平台</Link>
         </Button>
-        {!enabled ? <MusicAccountNotice compact /> : null}
       </div>
 
       {uploadError || saveError ? (
@@ -125,7 +124,12 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
           {uploadError || saveError}
         </p>
       ) : null}
-      <fieldset disabled={!enabled} className="mt-8 grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+      <fieldset disabled={!enabled} className="mt-8 grid min-w-0 gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+        <div className="lg:col-span-2">
+          <GlassPanel title="播放音质" icon={<Headphones className="size-5" />}>
+            <PlaybackQualitySettings />
+          </GlassPanel>
+        </div>
         <GlassPanel title="应用背景" icon={<Upload className="size-5" />}>
           <div className="grid gap-3 sm:grid-cols-2">
             <BackgroundPickerButton
@@ -220,7 +224,7 @@ function getBackgroundChoiceClass(active: boolean) {
 
 function GlassPanel({ title, icon, children }: { title: string; icon: ReactNode; children: ReactNode }) {
   return (
-    <section className="rounded-app-3xl border border-app-border bg-app-panel p-6 shadow-app-panel">
+    <section className="min-w-0 rounded-app-2xl border border-app-border bg-app-panel p-4 sm:p-6 shadow-app-panel">
       <div className="mb-5 flex items-center gap-3 text-app-text">
         <span className="flex size-10 items-center justify-center rounded-app-xl bg-app-panel-strong">{icon}</span>
         <h3 className="text-lg font-semibold">{title}</h3>
@@ -234,7 +238,7 @@ function ThemeButton({ active, icon, label, onClick }: { active: boolean; icon: 
   return (
     <Button
       type="button"
-      variant={active ? 'default' : 'ghost'}
+      variant={active ? 'default' : 'ghost'} aria-pressed={active}
       className={[
         'h-20 flex-col rounded-app-2xl border shadow-app-panel [&_svg]:stroke-current [&_svg]:text-current',
         active

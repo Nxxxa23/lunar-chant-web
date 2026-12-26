@@ -6,6 +6,7 @@ import type {
 } from "@/shared/types";
 
 export type MusicProvider = "netease" | "kugou" | "qq";
+/** accountId is the site user ID. Platform IDs belong to AccountSummary only. */
 export type AccountContext = { accountId: string; revision: number };
 export type ApiErrorBody = { code: string; message: string; requestId: string };
 export type Versioned<T> = { version: number; data: T | null };
@@ -20,12 +21,12 @@ export interface AccountSummary {
   avatarUrl: string | null;
   vip: boolean;
   authorizationStatus: AuthorizationStatus;
+  credentialVersion: string;
 }
 
 export interface SessionView {
-  user: { id: string; username: string } | null;
+  user: { id: string; username: string; storageKey: string } | null;
   bindingRevision: number;
-  activeAccount: AccountSummary | null;
   accounts: AccountSummary[];
   revision: number;
 }
@@ -79,20 +80,45 @@ export interface PlatformPlaylist {
   members: PlaylistMember[];
 }
 
-export interface Playlist extends PlatformPlaylist {
+export interface Playlist extends Omit<
+  PlatformPlaylist,
+  "provider" | "providerPlaylistId" | "members"
+> {
   id: string;
+  provider: MusicProvider | null;
+  providerPlaylistId: string | null;
+  members: (PlaylistMember & { memberId: string })[];
   syncedAt: string;
 }
 
-export interface PlaylistItemResult {
-  trackId: string;
-  present: boolean;
-  errorCode?: string;
+export interface RemoteList extends Omit<PlatformPlaylist, "members"> {
+  trackCount: number;
+  isFavorite: boolean;
+}
+export interface PlaylistImport {
+  provider: MusicProvider;
+  providerPlaylistId: string;
+  requestId: string;
+  includeFavorites: boolean;
+}
+export interface ImportReceiptQuery extends PlaylistImport {
+  accountId: string;
+  credentialVersion: string;
+}
+export interface ImportedPlaylist {
+  playlist: Playlist;
+  favoriteTrackIds: string[];
+}
+export interface SiteFavorites {
+  trackIds: string[];
+  items: Track[];
 }
 
 export interface PlaybackStateData {
   currentTrack: Track | null;
   queue: Track[];
+  queueIndex: number;
+  muted: boolean;
   currentTimeMs: number;
   volume: number;
   mode: "sequence" | "shuffle" | "repeat-one";
@@ -118,7 +144,19 @@ export type PlaybackState = Versioned<PlaybackStateData>;
 export type Settings = Versioned<SettingsData>;
 export type UiState = Versioned<UiStateData>;
 
+export interface HistoryItem {
+  eventId: string;
+  track: Track;
+  playedAt: string;
+  sourceName: string;
+}
+export interface HistoryPage {
+  items: HistoryItem[];
+  nextCursor: string | null;
+}
 export interface HistoryEvent {
+  /** Only sent to Next.js for seq=0. */
+  mediaUrl?: string;
   track: Track;
   playedAt: string;
   listenedMs: number;
@@ -160,7 +198,7 @@ export interface PlatformAuthResult {
   context: PlatformAuthContext;
   confirmed?: Omit<
     AccountSummary,
-    "id" | "provider" | "authorizationStatus"
+    "id" | "provider" | "authorizationStatus" | "credentialVersion"
   > & { credential: string };
 }
 
@@ -184,12 +222,58 @@ export interface LyricsResult {
 
 export interface PlatformSource {
   url: string;
+  backupUrls?: string[];
   headers: Record<string, string>;
   expiresAt: string;
   durationMs: number | null;
+  quality?: import("../lib/playbackQuality").PlaybackQuality;
 }
 
-export type MediaSource = Omit<PlatformSource, "url" | "headers"> & {
+export type MediaSource = Omit<
+  PlatformSource,
+  "url" | "backupUrls" | "headers"
+> & {
   mediaUrl: string;
 };
 export type { TimedLyricLine };
+
+export interface AvatarCrop {
+  x: number;
+  y: number;
+  zoom: number;
+  rotation: number;
+}
+export interface SiteProfile {
+  accountId: string;
+  nickname: string | null;
+  avatarUrl: string | null;
+  avatarAssetId: string | null;
+  avatarOriginalAssetId: string | null;
+  avatarCrop: AvatarCrop | null;
+}
+export type ProfilePatch = Partial<
+  Pick<
+    SiteProfile,
+    "nickname" | "avatarAssetId" | "avatarOriginalAssetId" | "avatarCrop"
+  >
+>;
+export interface ProfileImport {
+  provider: MusicProvider;
+  nickname: boolean;
+  avatar: boolean;
+}
+
+export interface Notice {
+  message: string;
+  tone?: "info" | "warning" | "error";
+  action?: { label: string; run: () => void };
+}
+
+export type DiscoveryProvider = "netease" | "kugou";
+export type SearchHistory = { items: string[] };
+export interface SearchQuery {
+  provider: DiscoveryProvider;
+  q: string;
+  limit?: number;
+  cursor?: string | null;
+}

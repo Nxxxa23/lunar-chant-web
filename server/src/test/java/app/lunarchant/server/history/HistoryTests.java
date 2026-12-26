@@ -69,7 +69,9 @@ class HistoryTests {
         "V2__session_confirmation_and_account_order.sql",
         "V3__account_library_and_playlist_snapshots.sql",
         "V4__play_history.sql",
-        "V6__site_users_and_platform_bindings.sql");
+        "V6__site_users_and_platform_bindings.sql",
+        "V7__site_ownership.sql",
+        "V12__play_event_source.sql");
   }
 
   @Test
@@ -89,7 +91,8 @@ class HistoryTests {
 
     UUID event = UUID.randomUUID();
     assertThat(write(scope, event, played, 0, 0)).isEqualTo(new SavedEvent(event, 0, false, 0));
-    assertThat(page(scope).items()).containsExactly(new Item(played, Instant.parse(PLAYED_AT)));
+    assertThat(page(scope).items())
+        .containsExactly(new Item(event, played, Instant.parse(PLAYED_AT), "平台昵称"));
     assertThat(summary(scope, "UTC").playCount()).isZero();
 
     assertThat(write(scope, event, played, 29_999, 1).counted()).isFalse();
@@ -108,7 +111,7 @@ class HistoryTests {
     assertThat(summary.listenedMs()).isEqualTo(33_500);
     assertThat(summary.playCount()).isEqualTo(1);
     assertThat(summary.topTracks()).containsExactly(new TrackStats(played, 1, 33_500));
-    assertThat(page(scope).items()).hasSize(1);
+    assertThat(page(scope).items()).hasSize(2);
   }
 
   @Test
@@ -141,22 +144,25 @@ class HistoryTests {
     UUID event = UUID.randomUUID();
     Track played = track("301", 60_000L);
     write(old, event, played, 0, 0);
-    performWrite(old, event, new EventWrite(track("302", null), PLAYED_AT, 1L, 1))
+    performWrite(old, event, new EventWrite(track("302", null), PLAYED_AT, 1L, 1, null, null))
         .andExpect(status().isBadRequest());
-    performWrite(old, event, new EventWrite(played, "2026-12-21T08:00:00.124Z", 1L, 1))
+    performWrite(old, event, new EventWrite(played, "2026-12-21T08:00:00.124Z", 1L, 1, null, null))
         .andExpect(status().isBadRequest());
-    performWrite(old, UUID.randomUUID(), new EventWrite(played, PLAYED_AT, 1L, 1))
+    performWrite(old, UUID.randomUUID(), new EventWrite(played, PLAYED_AT, 1L, 1, null, null))
         .andExpect(status().isBadRequest());
-    performWrite(old, UUID.randomUUID(), new EventWrite(played, PLAYED_AT, 1L, 0))
+    performWrite(
+            old, UUID.randomUUID(), new EventWrite(played, PLAYED_AT, 1L, 0, old.binding(), "1"))
         .andExpect(status().isBadRequest());
 
-    Scope changed = confirm(old.token(), UUID.randomUUID().toString(), old);
-    performWrite(old, event, new EventWrite(played, PLAYED_AT, 1L, 1))
+    Scope changed = login();
+    performWrite(
+            old, UUID.randomUUID(), new EventWrite(played, PLAYED_AT, 0L, 0, old.binding(), "99"))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("ACCOUNT_CHANGED"));
-    performWrite(changed, event, new EventWrite(played, PLAYED_AT, 0L, 0))
+    performWrite(changed, event, new EventWrite(played, PLAYED_AT, 1L, 1, null, null))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("ACCOUNT_CHANGED"));
+    assertThat(write(old, event, track("301", 1L), 12000, 1).counted()).isFalse();
     assertThat(page(changed).items()).isEmpty();
     assertThat(summary(changed, "UTC").playCount()).isZero();
   }
@@ -209,22 +215,38 @@ class HistoryTests {
     start(scope, "00000000-0000-0000-0000-000000000503", second, previous);
 
     Page newest = page(scope, "1", null);
-    assertThat(newest.items()).containsExactly(new Item(second, Instant.parse(time)));
+    assertThat(newest.items())
+        .containsExactly(
+            new Item(
+                UUID.fromString("00000000-0000-0000-0000-000000000502"),
+                second,
+                Instant.parse(time),
+                "平台昵称"));
     assertThat(newest.nextCursor()).isNotBlank();
     Page older = page(scope, "1", newest.nextCursor());
-    assertThat(older.items()).containsExactly(new Item(first, Instant.parse(time)));
-    assertThat(older.nextCursor()).isNull();
+    assertThat(older.items())
+        .containsExactly(
+            new Item(
+                UUID.fromString("00000000-0000-0000-0000-000000000501"),
+                first,
+                Instant.parse(time),
+                "平台昵称"));
+    assertThat(page(scope, "1", older.nextCursor()).items().get(0).playedAt())
+        .isEqualTo(Instant.parse(previous));
 
     var utcDays = summary(scope, "UTC").days();
     assertThat(utcDays).hasSize(371);
     assertThat(utcDays.get(0).date()).isEqualTo(LocalDate.now(ZoneOffset.UTC).minusDays(370));
     assertThat(utcDays.get(370).date()).isEqualTo(LocalDate.now(ZoneOffset.UTC));
     assertThat(utcDays.stream().filter(day -> day.count() > 0))
-        .containsExactly(new HistoryModels.Day(utcDate, 2));
+        .containsExactly(
+            new HistoryModels.Day(utcDate.minusDays(1), 1), new HistoryModels.Day(utcDate, 2));
     var westDays = summary(scope, "America/Los_Angeles").days();
     assertThat(westDays.get(370).date()).isEqualTo(LocalDate.now(ZoneId.of("America/Los_Angeles")));
     assertThat(westDays.stream().filter(day -> day.count() > 0))
-        .containsExactly(new HistoryModels.Day(utcDate.minusDays(1), 2));
+        .containsExactly(
+            new HistoryModels.Day(utcDate.minusDays(2), 1),
+            new HistoryModels.Day(utcDate.minusDays(1), 2));
 
     mvc.perform(scoped(get(BASE).param("cursor", "broken"), scope))
         .andExpect(status().isBadRequest());
@@ -234,7 +256,7 @@ class HistoryTests {
   }
 
   @Test
-  void recentAndHeatmapStopAtFiveHundredButRankingUsesAllCountedTracks() throws Exception {
+  void recentAndHeatmapIncludeAllCountedEvents() throws Exception {
     Scope scope = login();
     var jdbc = new JdbcTemplate(dataSource);
     LocalDate date = LocalDate.now(ZoneOffset.UTC).minusDays(1);
@@ -248,6 +270,7 @@ class HistoryTests {
             scope.accountId(),
             UUID.randomUUID().toString(),
             date.atStartOfDay().plusSeconds(index),
+            scope.binding(),
             track.id()
           });
     }
@@ -259,24 +282,36 @@ class HistoryTests {
         trackRows);
     jdbc.batchUpdate(
         """
-        INSERT INTO lunarchant.play_event (account_id, event_id, track_id, played_at, listened_ms, counted, seq)
-        SELECT CAST(? AS bigint), CAST(? AS uniqueidentifier), id, CAST(? AS datetime2), 15000, 1, 1
+        INSERT INTO lunarchant.play_event (account_id, event_id, track_id, played_at, listened_ms, counted, seq,source_account_id,source_provider,source_user_id,source_name,credential_version,threshold_ms)
+        SELECT CAST(? AS bigint), CAST(? AS uniqueidentifier), id, CAST(? AS datetime2), 15000, 1, 1,?,'netease','test','test',1,15000
         FROM lunarchant.track WHERE public_id = ?
         """,
         eventRows);
 
-    assertThat(page(scope).items()).hasSize(100);
+    assertThat(page(scope).items()).hasSize(50);
     Page first = page(scope, "499", null);
     assertThat(first.items()).hasSize(499);
     Page last = page(scope, "2", first.nextCursor());
-    assertThat(last.items()).hasSize(1);
+    assertThat(last.items()).hasSize(2);
     assertThat(last.items().get(0).track().providerTrackKey()).isEqualTo("80001");
     assertThat(last.nextCursor()).isNull();
     Summary summary = summary(scope, "UTC");
     assertThat(summary.days().stream().filter(day -> day.count() > 0))
-        .containsExactly(new HistoryModels.Day(date, 500));
+        .containsExactly(new HistoryModels.Day(date, 501));
     assertThat(summary.playCount()).isEqualTo(501);
     assertThat(summary.topTracks()).hasSize(501);
+  }
+
+  @Test
+  void rejectsInvalidProviderAndStartsWithoutValidTickets() throws Exception {
+    Scope scope = login();
+    mvc.perform(scoped(get(BASE + "/summary").param("tz", "UTC").param("provider", "other"), scope))
+        .andExpect(status().isBadRequest());
+    performWrite(
+            scope,
+            UUID.randomUUID(),
+            new EventWrite(track("990", 1000L), PLAYED_AT, 0L, 0, null, null))
+        .andExpect(status().isBadRequest());
   }
 
   private Scope login() throws Exception {
@@ -287,7 +322,8 @@ class HistoryTests {
     if (previous == null) token = AccountTestClient.newToken();
     var session =
         new AccountTestClient(mvc, json, TOKEN).fixture(token, "netease", user, UUID.randomUUID());
-    return new Scope(token, session.activeAccount().id(), session.revision());
+    return new Scope(
+        token, session.user().id(), session.revision(), session.accounts().get(0).id());
   }
 
   private Page page(Scope scope) throws Exception {
@@ -310,14 +346,27 @@ class HistoryTests {
   }
 
   private void start(Scope scope, String event, Track track, String time) throws Exception {
-    performWrite(scope, UUID.fromString(event), new EventWrite(track, time, 0L, 0))
+    performWrite(
+            scope, UUID.fromString(event), new EventWrite(track, time, 0L, 0, scope.binding(), "1"))
+        .andExpect(status().isOk());
+    performWrite(scope, UUID.fromString(event), new EventWrite(track, time, 15000L, 1, null, null))
         .andExpect(status().isOk());
   }
 
   private SavedEvent write(Scope scope, UUID event, Track track, long ms, int seq)
       throws Exception {
     return read(
-        performWrite(scope, event, new EventWrite(track, PLAYED_AT, ms, seq)), SavedEvent.class);
+        performWrite(
+            scope,
+            event,
+            new EventWrite(
+                track,
+                PLAYED_AT,
+                ms,
+                seq,
+                seq == 0 ? scope.binding() : null,
+                seq == 0 ? "1" : null)),
+        SavedEvent.class);
   }
 
   private ResultActions performWrite(Scope scope, UUID event, EventWrite input) throws Exception {
@@ -356,5 +405,5 @@ class HistoryTests {
         id, "netease", key, "曲目 " + key, List.of("测试歌手"), null, null, durationMs, Map.of());
   }
 
-  private record Scope(String token, String accountId, long revision) {}
+  private record Scope(String token, String accountId, long revision, String binding) {}
 }

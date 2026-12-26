@@ -5,7 +5,7 @@ import { ArrowRight } from 'lucide-react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useState, ViewTransition, type FormEvent } from 'react'
-import { loadRecommendSections } from '@/features/recommend/recommendStore'
+import { loadRecommendSections, preferredProvider } from '@/features/recommend/recommendStore'
 import { ApiError, requestJson } from '@/shared/api/browser'
 import type { SessionView } from '@/shared/contracts'
 import { Button } from '@/shared/ui/button'
@@ -15,7 +15,7 @@ import { useAccountState } from './useAccountState'
 
 export function LoginPage({ register = false }: { register?: boolean }) {
   const router = useRouter()
-  const { session, generation, acceptLogin, refreshAccount } = useAccountState()
+  const { session, generation, acceptLogin, refreshAccount, playerData } = useAccountState()
   const [username, setUsername] = useState('')
   const [pending, setPending] = useState(false)
   const [submitted, setSubmitted] = useState(false)
@@ -36,7 +36,8 @@ export function LoginPage({ register = false }: { register?: boolean }) {
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const navigate = () => router.replace(returnTo, reducedMotion ? undefined : { transitionTypes: ['auth-enter'] })
-    const account = session.activeAccount
+    const provider = preferredProvider(session.accounts, playerData?.uiState.data?.recommendProvider)
+    const account = session.accounts.find((item) => item.provider === provider)
     if (returnTo.split(/[?#]/, 1)[0] !== '/' || account?.authorizationStatus !== 'AUTHORIZED') {
       navigate()
       return
@@ -51,12 +52,12 @@ export function LoginPage({ register = false }: { register?: boolean }) {
       window.clearTimeout(timer)
       navigate()
     }
-    void loadRecommendSections({ accountId: account.id, revision: session.revision }, generation).then(finish)
+    void loadRecommendSections({ accountId: session.user.id, revision: session.revision }, generation, account).then(finish)
     return () => {
       finished = true
       window.clearTimeout(timer)
     }
-  }, [session, generation, pending, submitted, router, returnTo])
+  }, [session, generation, pending, submitted, router, returnTo, playerData])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

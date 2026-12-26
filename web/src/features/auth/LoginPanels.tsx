@@ -93,7 +93,7 @@ function NeteaseQrLoginPanel({
   qrLogin: ReturnType<typeof useNeteaseLoginFlow>
 }) {
   return (
-    <div className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-5 shadow-app-panel backdrop-blur-app-panel">
+    <div className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-3 sm:p-5 shadow-app-panel backdrop-blur-app-panel">
       <div>
         <p className="text-xs text-app-muted">网易云音乐</p>
         <h4 className="mt-2 text-lg font-semibold text-app-text">网易云扫码授权</h4>
@@ -140,7 +140,7 @@ export function KugouLoginPanel({
 }) {
   return (
     <form
-      className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-5 shadow-app-panel backdrop-blur-app-panel"
+      className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-3 sm:p-5 shadow-app-panel backdrop-blur-app-panel"
       onSubmit={login.handleLogin}
     >
       <div>
@@ -165,12 +165,11 @@ export function KugouLoginPanel({
 
       {login.verification ? (
         <div className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-4 text-sm text-app-text">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="font-medium">需要安全验证</p>
               <p className="mt-1 text-xs text-app-muted">
-                vType: {login.verification.vType} / txAppId:{' '}
-                {login.verification.txAppId ? '已获取' : '未获取'}
+                完成滑块验证后，我们会重新发送验证码。
               </p>
             </div>
             <Button
@@ -230,7 +229,7 @@ function CaptchaLoginPanel({
 }) {
   return (
     <form
-      className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-5 shadow-app-panel backdrop-blur-app-panel"
+      className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-3 sm:p-5 shadow-app-panel backdrop-blur-app-panel"
       onSubmit={onLogin}
     >
       <div>
@@ -290,7 +289,7 @@ function CaptchaFields({
     <>
       <label className="mt-5 block">
         <span className="text-xs text-app-muted">手机号</span>
-        <div className="mt-2 grid grid-cols-[minmax(0,1fr)_8.75rem] gap-3">
+        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_8.75rem]">
           <input
             className={`${glassInputClass} min-w-0`}
             inputMode="tel"
@@ -303,12 +302,15 @@ function CaptchaFields({
           <Button
             type="button"
             size="lg"
-            className={`${glassButtonClass} w-[8.75rem]`}
+            className={`${glassButtonClass} w-full sm:w-[8.75rem]`}
             disabled={busy || mobile.length !== 11}
+            aria-busy={isSendingCode}
             onClick={onSendCode}
           >
-            {isSendingCode ? <Loader2 className="animate-spin" /> : null}
-            <span className="inline-block w-[4.5rem] text-center">{sendButtonLabel}</span>
+            <span className="relative">
+              {isSendingCode && <Loader2 aria-hidden="true" className="absolute top-1/2 right-full mr-1.5 -translate-y-1/2 animate-spin" />}
+              {sendButtonLabel}
+            </span>
           </Button>
         </div>
       </label>

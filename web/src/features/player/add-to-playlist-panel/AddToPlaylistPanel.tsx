@@ -41,7 +41,7 @@ export function AddToPlaylistPanel({
   const filteredPlaylists = playlists.filter((playlist) => matchPlaylistKeyword(playlist, playlistQuery))
 
   return (
-    <aside className={cn(playerPanelClass, isOpen ? 'player-side-panel-open' : 'player-side-panel-closed')}>
+    <aside aria-hidden={!isOpen} inert={!isOpen} className={cn(playerPanelClass, isOpen ? 'player-side-panel-open' : 'player-side-panel-closed')}>
       <PlayerPanelHeader title="加入歌单" onClose={onClose} />
 
       <div className="mb-4 rounded-app-xl border border-player-panel-border bg-player-panel-surface p-3">

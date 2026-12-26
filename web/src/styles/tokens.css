@@ -78,7 +78,7 @@
   --blur-panel: 18px;
 
   /* 背景遮罩透明度：默认/自定义背景上叠加的黑色遮罩，白天/夜间主题会覆盖。 */
-  --background-overlay-opacity: 0.48;
+  --custom-background-overlay: rgba(7, 10, 16, 0.83);
 
   /* 播放页控制底色：退出、右上角、底部播放控制按钮的透明玻璃背景。 */
   --player-control-bg: rgba(7, 10, 16, 0.42);

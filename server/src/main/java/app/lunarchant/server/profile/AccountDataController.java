@@ -3,7 +3,6 @@ package app.lunarchant.server.profile;
 import app.lunarchant.server.account.SessionHeaders;
 import app.lunarchant.server.internal.ApiFailure;
 import app.lunarchant.server.profile.AccountDataRepository.Snapshot;
-import app.lunarchant.server.profile.AccountDataRepository.SnapshotKind;
 import app.lunarchant.server.profile.AccountDataService.Profile;
 import app.lunarchant.server.profile.AccountDataService.UploadedAsset;
 import java.io.IOException;
@@ -36,17 +35,14 @@ class AccountDataController {
     this.accountData = accountData;
   }
 
-  @GetMapping("/{resource:playback-state|settings|ui-state}")
-  Snapshot snapshot(@RequestHeader HttpHeaders headers, @PathVariable String resource) {
-    return accountData.snapshot(SessionHeaders.from(headers), kind(resource));
+  @GetMapping("/settings")
+  Snapshot settings(@RequestHeader HttpHeaders headers) {
+    return accountData.settings(SessionHeaders.from(headers));
   }
 
-  @PutMapping("/{resource:playback-state|settings|ui-state}")
-  Snapshot saveSnapshot(
-      @RequestHeader HttpHeaders headers,
-      @PathVariable String resource,
-      @RequestBody JsonNode input) {
-    return accountData.saveSnapshot(SessionHeaders.from(headers), kind(resource), input);
+  @PutMapping("/settings")
+  Snapshot saveSettings(@RequestHeader HttpHeaders headers, @RequestBody JsonNode input) {
+    return accountData.saveSettings(SessionHeaders.from(headers), input);
   }
 
   @GetMapping("/profile")
@@ -56,7 +52,8 @@ class AccountDataController {
 
   @PatchMapping("/profile")
   Profile patchProfile(@RequestHeader HttpHeaders headers, @RequestBody JsonNode input) {
-    return accountData.patchProfile(SessionHeaders.from(headers), input);
+    return accountData.patchProfile(
+        SessionHeaders.from(headers), input, headers.getFirst("X-Binding-Revision"));
   }
 
   @PostMapping(path = "/assets/{kind}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -81,14 +78,5 @@ class AccountDataController {
         .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
         .header("X-Content-Type-Options", "nosniff")
         .body(asset.content());
-  }
-
-  private static SnapshotKind kind(String resource) {
-    return switch (resource) {
-      case "playback-state" -> SnapshotKind.PLAYBACK;
-      case "settings" -> SnapshotKind.SETTINGS;
-      case "ui-state" -> SnapshotKind.UI;
-      default -> throw ApiFailure.notFound();
-    };
   }
 }

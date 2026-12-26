@@ -7,4 +7,5 @@ public record AccountSummary(
     String nickname,
     String avatarUrl,
     boolean vip,
-    String authorizationStatus) {}
+    String authorizationStatus,
+    String credentialVersion) {}

@@ -1,8 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
-import { interceptAccountData } from "./account-data-fixtures";
+import { defaultCloudSettings, themePresets } from "@/shared/lib/settingsState";
+import {
+  interceptAccountData,
+  localPlayback,
+  interceptSilentAudio,
+} from "./account-data-fixtures";
 import type {
   AccountSummary,
-  PlaybackStateData,
+  PlaylistImport,
   Playlist,
   Track,
 } from "@/shared/contracts";
@@ -15,6 +20,7 @@ const account: AccountSummary = {
   avatarUrl: null,
   vip: false,
   authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
 const syncedAt = "2026-12-21T00:00:00Z";
 
@@ -33,7 +39,8 @@ function song(key: string, title = `测试曲目 ${key}`): Track {
 }
 
 function members(tracks: Track[]): Playlist["members"] {
-  return tracks.map((track) => ({
+  return tracks.map((track, i) => ({
+    memberId: String(i + 1),
     track,
     origin: "REMOTE",
     providerEntryId: null,
@@ -55,284 +62,566 @@ function playlist(id: string, title: string, tracks: Track[] = []): Playlist {
   };
 }
 
-async function interceptFavorites(
+const one = song("1", "晴天");
+const two: Track = {
+  ...song("abc", "青花瓷"),
+  id: "kugou:YWJj",
+  provider: "kugou",
+};
+const mainList = playlist("1", "周杰伦精选", [one, two, one]);
+const user = {
+  id: "1",
+  username: "fixture_user",
+  storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+};
+async function setup(
   page: Page,
-  tracks: Track[],
-  initial: Playlist[],
+  items: Playlist[] = [],
+  accounts: AccountSummary[] = [account],
 ) {
-  const state = { playlists: initial, favorites: [] as string[] };
   await interceptAccountData(page);
-  await page.route("**/api/v1/music/recommendations", (route) =>
-    route.fulfill({ json: { sections: [] } }),
+  const state = { items, favorites: [] as Track[] };
+  await page.route("**/api/v1/session", (route) =>
+    route.fulfill({
+      json: { user, revision: 5, bindingRevision: 1, accounts },
+    }),
   );
-  await page.route(
-    /\/api\/v1\/(?:session|favorites|me\/library|playlists)$/,
-    async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("/session"))
-        return route.fulfill({
-          json: {
-            user: { id: "1", username: "fixture_user" },
-            bindingRevision: 1,
-            activeAccount: account,
-            accounts: [account],
-            revision: 5,
-          },
+  await page.route("**/api/v1/playlists", (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: { items: state.items } });
+    const { title, tracks } = route.request().postDataJSON();
+    const list = playlist("102", title, tracks);
+    list.provider = null;
+    list.providerPlaylistId = null;
+    state.items.push(list);
+    return route.fulfill({ status: 201, json: list });
+  });
+  await page.route("**/api/v1/favorites", (route) =>
+    route.fulfill({
+      json: {
+        items: state.favorites,
+        trackIds: state.favorites.map((t) => t.id),
+      },
+    }),
+  );
+  await page.route("**/api/v1/favorites/*", (route) => {
+    const { track, present } = route.request().postDataJSON();
+    if (present) state.favorites.unshift(track);
+    else state.favorites = state.favorites.filter((t) => t.id !== track.id);
+    return route.fulfill({ json: { trackId: track.id, present } });
+  });
+  await page.route("**/api/v1/playlists/102**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const list = state.items.find((item) => item.id === "102")!;
+    if (path.endsWith("/members")) {
+      const { tracks, track } = route.request().postDataJSON();
+      for (const entry of tracks ?? [track]) {
+        list.members.push({
+          memberId: String(list.members.length + 1),
+          origin: "LOCAL",
+          track: entry,
+          providerEntryId: null,
         });
-      expect(route.request().headers()["x-account-id"]).toBe(account.id);
-      expect(route.request().headers()["x-session-revision"]).toBe("5");
-      if (path.endsWith("/favorites"))
-        return route.fulfill({ json: { trackIds: state.favorites } });
-      return route.fulfill({
-        json: { items: path.endsWith("/library") ? tracks : state.playlists },
-      });
-    },
-  );
+      }
+    } else if (path.includes("/members/"))
+      list.members = list.members.filter(
+        (m) => m.memberId !== path.split("/").pop(),
+      );
+    else if (route.request().method() === "PATCH")
+      list.title = route.request().postDataJSON().title;
+    else if (route.request().method() === "DELETE") {
+      state.items = state.items.filter((item) => item.id !== list.id);
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: list });
+  });
   return state;
 }
 
-test("create with songs in library order, keep the created playlist after a partial failure, then retry only the failed item", async ({
+test("unbound users can create, rename, append duplicate entries, remove one member and confirm deletion", async ({
   page,
-}) => {
-  const first = song("1", "已入库第一首");
-  const second = song("2", "已入库第二首");
-  const state = await interceptFavorites(page, [first, second], []);
-  let creates = 0;
-  let additions = 0;
-  await page.route("**/api/v1/playlists", async (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    creates++;
-    expect(route.request().postDataJSON()).toEqual({
-      title: "新建歌单",
-      tracks: [first, second],
-    });
-    state.playlists = [playlist("77", "新建歌单", [first])];
-    await route.fulfill({
-      status: 201,
-      json: {
-        playlist: state.playlists[0],
-        itemResults: [
-          { trackId: first.id, present: true },
-          {
-            trackId: second.id,
-            present: false,
-            errorCode: "UPSTREAM_UNAVAILABLE",
+}, testInfo) => {
+  const state = await setup(page, [], []);
+  state.favorites = [one, two];
+  await page.goto("/favorites");
+  const main = page.getByRole("main");
+  const button = (name: string) =>
+    main.getByRole("button", { name, exact: true });
+  await button("新建歌单").click();
+  await page.getByLabel("歌单名称").fill("通勤");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: "晴天" }).check();
+  await dialog.getByRole("checkbox", { name: "青花瓷" }).check();
+  await page.screenshot({
+    path: testInfo.outputPath("create.png"),
+    animations: "disabled",
+  });
+  await button("创建歌单").click();
+  await expect(page).toHaveURL(/favorites\?id=102$/);
+  await button("重命名歌单").click();
+  await page.getByLabel("歌单名称").fill("夜间通勤");
+  await button("保存").click();
+  await expect(main.getByRole("heading", { name: "夜间通勤" })).toBeVisible();
+  await button("添加歌曲").click();
+  await dialog.getByRole("button", { name: /夜间通勤/ }).click();
+  await dialog.getByRole("checkbox", { name: "晴天" }).check();
+  await button("添加到歌单").click();
+  await expect(main.getByText("晴天", { exact: true })).toHaveCount(2);
+  await button("播放歌曲").first().click();
+  await expect(page.getByRole("region", { name: "操作提示" })).toContainText(
+    "绑定网易云音乐后即可播放",
+  );
+  await button("移出歌单").first().click();
+  await expect(main.getByText("晴天", { exact: true })).toHaveCount(1);
+  expect(state.items[0].members.map((m) => m.memberId)).toEqual(["2", "3"]);
+  await button("删除歌单").click();
+  await button("取消").click();
+  expect(state.items.length).toBe(1);
+  await button("删除歌单").click();
+  await button("确认删除").click();
+  await expect(button("新建歌单")).toBeVisible();
+  expect(state.items).toEqual([]);
+  expect(state.favorites).toEqual([one, two]);
+});
+
+for (const { themeMode, viewport } of [
+  { themeMode: "night", viewport: { width: 1440, height: 900 } },
+  { themeMode: "day", viewport: { width: 390, height: 844 } },
+] as const) {
+  test.describe(themeMode + " grouped playlist picker", () => {
+    test.use({ viewport, hasTouch: themeMode === "day" });
+
+    test("bulk selection follows sources, survives filtering and submits unique tracks", async ({
+      page,
+    }, testInfo) => {
+      const extra = Array.from({ length: 45 }, (_, i) => song(String(200 + i)));
+      const longTitle = "收藏的现场和翻唱版本 · 周末从头听到尾的歌单";
+      const state = await setup(page, [
+        mainList,
+        playlist("7", longTitle, extra),
+      ]);
+      state.favorites = [one];
+      if (themeMode === "day") {
+        await page.route("**/api/v1/me/assets/picker-background", (route) =>
+          route.fulfill({
+            status: 302,
+            headers: { Location: "/auth-moon.webp" },
+          }),
+        );
+      }
+      await page.route("**/api/v1/me/settings", (route) =>
+        route.fulfill({
+          json: {
+            version: 0,
+            data: {
+              ...defaultCloudSettings,
+              appearance: {
+                ...defaultCloudSettings.appearance,
+                ...themePresets[themeMode],
+                themeMode,
+                ...(themeMode === "day"
+                  ? {
+                      accentColor: "#6c337d",
+                      background: {
+                        ...defaultCloudSettings.appearance.background,
+                        mode: "image",
+                        assetId: "picker-background",
+                      },
+                    }
+                  : {}),
+              },
+            },
           },
-        ],
+        }),
+      );
+      await page.goto("/favorites");
+      await page.getByRole("button", { name: "新建歌单" }).click();
+      const dialog = page.getByRole("dialog");
+      const selected = dialog.getByRole("status");
+      const favorites = dialog.getByRole("checkbox", {
+        name: "全选「本站喜欢的歌曲」",
+      });
+      const jay = dialog.getByRole("checkbox", { name: "全选「周杰伦精选」" });
+      const jayHeader = dialog.getByRole("button", { name: /周杰伦精选/ });
+      await expect(jayHeader).toHaveAttribute("aria-expanded", "false");
+      if (themeMode === "day") await favorites.tap();
+      else await favorites.press("Space");
+      await expect(jay).toBeChecked({ indeterminate: true });
+      await expect(selected).toHaveText("已选 1 首");
+      await jayHeader.click();
+      await expect(
+        dialog.getByRole("checkbox", { name: "晴天" }),
+      ).toBeChecked();
+      await expect(dialog.getByRole("checkbox", { name: "晴天" })).toHaveCount(
+        1,
+      );
+      await dialog.getByLabel("歌单名称").fill("周末歌单");
+      await page.screenshot({
+        path: testInfo.outputPath("create-grouped.png"),
+        animations: "disabled",
+      });
+      const filter = dialog.getByRole("searchbox", { name: "筛选歌曲" });
+      await filter.fill("晴天");
+      await expect(jayHeader).toContainText("1 首匹配 · 共 2 首");
+      await jay.click();
+      await expect(selected).toHaveText("已选 2 首");
+      await jay.click();
+      await expect(favorites).not.toBeChecked();
+      await expect(selected).toHaveText("已选 0 首");
+      await jay.click();
+      await filter.fill("");
+      await dialog.getByRole("button", { name: new RegExp(longTitle) }).click();
+      await expect(
+        dialog.getByRole("checkbox", { name: "测试曲目 244" }),
+      ).toHaveCount(0);
+      await dialog
+        .getByRole("checkbox", { name: "全选「" + longTitle + "」" })
+        .click();
+      await expect(selected).toHaveText("已选 47 首");
+      await dialog.getByRole("button", { name: "创建歌单" }).click();
+      await expect(page).toHaveURL(/favorites\?id=102$/);
+      expect(state.items.at(-1)?.members.map(({ track }) => track.id)).toEqual(
+        [one, two, ...extra].map(({ id }) => id),
+      );
+
+      await page.getByRole("button", { name: "添加歌曲" }).click();
+      await jay.click();
+      await expect(selected).toHaveText("已选 2 首");
+      const add = dialog.getByRole("button", { name: "添加到歌单" });
+      await expect(add).toBeInViewport();
+      await page.screenshot({
+        path: testInfo.outputPath("add-grouped.png"),
+        animations: "disabled",
+      });
+      const response = page.waitForResponse("**/api/v1/playlists/102/members");
+      await add.click();
+      expect((await response).request().postDataJSON()).toEqual({
+        tracks: [one, two],
+      });
+      await expect(dialog).toHaveCount(0);
+      expect(
+        state.items
+          .at(-1)
+          ?.members.slice(-2)
+          .map(({ track }) => track.id),
+      ).toEqual([one.id, two.id]);
+    });
+  });
+}
+
+test("selective import keeps retry keys and uses a fresh key for a second copy", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await setup(page);
+  const inputs: PlaylistImport[] = [];
+  const lists = [
+    playlist("1", "周杰伦精选", [one, one]),
+    playlist("2", "我喜欢的音乐", [one]),
+  ];
+  await page.route("**/api/v1/playlists/remote?*", (route) =>
+    route.fulfill({
+      json: {
+        items: lists.map(({ members, ...item }, i) => ({
+          ...item,
+          isFavorite: i === 1,
+          trackCount: members.length,
+        })),
+      },
+    }),
+  );
+  await page.route("**/api/v1/playlists/import", async (route) => {
+    const input: PlaylistImport = route.request().postDataJSON();
+    inputs.push(input);
+    if (inputs.length === 2)
+      return route.fulfill({
+        status: 503,
+        json: {
+          code: "UPSTREAM_UNAVAILABLE",
+          message: "平台暂时不可用",
+          requestId: "1",
+        },
+      });
+    const item = lists.find(
+      (l) => l.providerPlaylistId === input.providerPlaylistId,
+    )!;
+    const created = {
+      ...item,
+      id: String(inputs.length),
+      title:
+        item.title +
+        (state.items.some((l) => l.title === item.title) ? "（2）" : ""),
+    };
+    state.items.push(created);
+    if (input.includeFavorites) state.favorites = [one];
+    await route.fulfill({
+      json: {
+        playlist: created,
+        favoriteTrackIds: state.favorites.map((t) => t.id),
       },
     });
   });
-  await page.route("**/api/v1/playlists/77/tracks/*", async (route) => {
-    const { present, track } = route.request().postDataJSON();
-    expect(track).toEqual(second);
-    expect(route.request().headers()["x-session-revision"]).toBe("5");
-    if (present && ++additions === 1) {
-      await route.fulfill({
-        status: 409,
-        json: {
-          code: "PLAYLIST_STATE_UNKNOWN",
-          message: "请先同步歌单再重试",
-          requestId: "fixture",
-        },
-      });
-      return;
-    }
-    state.playlists = [
-      playlist("77", "新建歌单", present ? [first, second] : [first]),
-    ];
-    await route.fulfill({ json: { present, playlist: state.playlists[0] } });
-  });
-  let deletes = 0;
-  await page.route("**/api/v1/playlists/77", async (route) => {
-    expect(route.request().method()).toBe("DELETE");
-    deletes++;
-    state.playlists = [];
-    await route.fulfill({ status: 204 });
-  });
-
   await page.goto("/favorites");
-  await page.getByRole("button", { name: /新建歌单/ }).click();
-  const create = page.getByRole("dialog", { name: "新建歌单" });
-  const search = create.getByPlaceholder("搜索歌曲");
-  await search.fill(second.title);
-  await expect(create.getByRole("button", { name: /第一首/ })).toHaveCount(0);
-  await create.getByRole("button", { name: /第二首/ }).click();
-  await search.fill("");
-  await create.getByRole("button", { name: /第一首/ }).click();
-  await create.getByRole("button", { name: "创建歌单" }).click();
-
-  const add = page.getByRole("dialog", { name: "添加歌曲" });
-  await expect(add.getByRole("alert")).toContainText("歌单已创建");
-  await expect(
-    add.getByRole("button", { name: /第二首/, pressed: true }),
-  ).toBeVisible();
-  await expect(
-    add.getByRole("button", { name: /第一首/, pressed: false }),
-  ).toBeVisible();
-  await add.getByRole("button", { name: "添加到歌单" }).click();
-  await expect(add.getByRole("alert")).toContainText("请先同步歌单再重试");
-  await add.getByRole("button", { name: "添加到歌单" }).click();
-  await expect(add).toHaveCount(0);
-  await expect(page.getByText("2 首歌曲")).toBeVisible();
-  expect(creates).toBe(1);
-
-  await page.getByRole("button", { name: "返回歌单" }).click();
-  await page.reload();
-  await page.getByRole("button", { name: /新建歌单 2 首歌曲/ }).click();
-  await page
-    .getByRole("button", { name: /第二首/ })
-    .getByRole("button", { name: "删除歌曲" })
-    .click();
-  await expect(page.getByText("1 首歌曲")).toBeVisible();
-  await page.getByRole("button", { name: "返回歌单" }).click();
-  page.once("dialog", (dialog) => dialog.dismiss());
-  await page.getByRole("button", { name: "删除歌单" }).click();
-  expect(deletes).toBe(0);
-  page.once("dialog", async (dialog) => {
-    expect(dialog.message()).toContain("确定删除歌单「新建歌单」吗");
-    await dialog.accept();
+  const dialog = page.getByRole("dialog");
+  const button = (name: string) =>
+    dialog.getByRole("button", { name, exact: true });
+  const open = page.getByRole("button", { name: "导入歌单", exact: true });
+  await open.click();
+  await button("全选").click();
+  await expect(dialog).toContainText("已选 2 张歌单 · 3 首");
+  await button("酷狗").click();
+  await expect(dialog.getByRole("link", { name: "去绑定" })).toBeVisible();
+  await button("网易云").click();
+  await expect(button("确认导入")).toBeDisabled();
+  await button("全选").click();
+  await button("取消全选").click();
+  await button("全选").click();
+  const likes = dialog.getByLabel("同时添加到本站我喜欢的音乐");
+  await expect(likes).not.toBeChecked();
+  await page.screenshot({
+    path: testInfo.outputPath("import-mobile.png"),
+    animations: "disabled",
   });
-  await page.getByRole("button", { name: "删除歌单" }).click();
-  await expect(page.getByRole("button", { name: "删除歌单" })).toHaveCount(0);
-  expect(deletes).toBe(1);
+  await button("确认导入").evaluate((el) => {
+    (el as HTMLButtonElement).click();
+    (el as HTMLButtonElement).click();
+  });
+  await expect(dialog).toContainText("平台暂时不可用");
+  expect(inputs).toHaveLength(2);
+  await button("重试").click();
+  await button("完成").click();
+  expect(inputs[2]).toEqual(inputs[1]);
+  expect(inputs[2].includeFavorites).toBe(false);
+  expect(state.favorites).toEqual([]);
+  await open.click();
+  await dialog.getByRole("checkbox", { name: /我喜欢的音乐/ }).check();
+  await likes.check();
+  await button("确认导入").click();
+  await button("完成").click();
+  expect(inputs[3].requestId).not.toEqual(inputs[2].requestId);
+  expect(inputs[3].includeFavorites).toBe(true);
+  expect(state.favorites).toEqual([one]);
+  await expect(
+    page.getByRole("heading", { name: "我喜欢的音乐（2）" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("playlists-mobile.png"),
+    animations: "disabled",
+  });
+  await page.getByRole("link", { name: "喜欢", exact: true }).click();
+  await expect(page.getByText("晴天", { exact: true })).toBeVisible();
 });
 
-test("filter before paging and play the full ordered playlist, including repeated members", async ({
+test("10,000 members support scrolling and filtering without mounting all rows", async ({
   page,
 }) => {
-  const tracks = Array.from({ length: 122 }, (_, index) =>
-    song(String(index + 1)),
-  );
-  const hiddenTrack = tracks.at(-1)!;
-  const ordered = [...tracks, tracks[0]];
-  const initial = playlist("88", "分段歌单", ordered);
-  await interceptFavorites(page, tracks, [initial]);
-  let fail = true;
-  await page.route("**/api/v1/music/tracks/*/source", async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ track: hiddenTrack });
-    if (fail) {
-      fail = false;
-      return route.fulfill({
-        status: 502,
-        json: {
-          code: "UPSTREAM_UNAVAILABLE",
-          message: "音源暂不可用",
-          requestId: "fixture",
-        },
+  const items = Array.from({ length: 10000 }, (_, i) => song(String(i + 1)));
+  await setup(page, [playlist("7", "万首", items)]);
+  await page.goto("/favorites?id=7");
+  const main = page.getByRole("main");
+  await expect(main.getByText("10000 首歌曲", { exact: false })).toBeVisible();
+  await main.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect(
+    main.getByText("测试曲目 10000", { exact: true }),
+  ).toBeInViewport();
+  expect(
+    await main.getByRole("button", { name: "播放歌曲", exact: true }).count(),
+  ).toBeLessThan(90);
+  await main.getByLabel("筛选歌曲").fill("9999");
+  await expect(main.getByText("测试曲目 9999", { exact: true })).toBeVisible();
+});
+
+for (const { themeMode, hasTouch, viewport } of [
+  {
+    themeMode: "night",
+    hasTouch: false,
+    viewport: { width: 1440, height: 900 },
+  },
+  { themeMode: "day", hasTouch: true, viewport: { width: 390, height: 844 } },
+] as const) {
+  test.describe(themeMode + " player overlay", () => {
+    test.use({ hasTouch, viewport });
+
+    test("the full-screen player keeps the playlist detail and its scroll position underneath", async ({
+      page,
+    }) => {
+      const tracks = Array.from({ length: 60 }, (_, i) => song(String(i + 1)));
+      await setup(page, [playlist("7", "通勤歌单", tracks)]);
+      await page.route("**/api/v1/me/settings", (route) =>
+        route.fulfill({
+          json: {
+            version: 0,
+            data: {
+              ...defaultCloudSettings,
+              appearance: {
+                ...defaultCloudSettings.appearance,
+                ...themePresets[themeMode],
+                themeMode,
+              },
+            },
+          },
+        }),
+      );
+      await page.goto("/favorites");
+      await page.getByRole("button", { name: /通勤歌单/ }).click();
+      await expect(page).toHaveURL(/\/favorites\?id=7$/);
+
+      await expect(page.locator("[data-theme]").first()).toHaveAttribute(
+        "data-theme",
+        themeMode,
+      );
+      const browse = page.locator("main.auth-entry-content");
+      const heading = browse.getByRole("heading", {
+        name: "通勤歌单",
+        level: 2,
       });
-    }
+      const filter = browse.getByLabel("筛选歌曲");
+      await filter.fill("测试曲目");
+      await browse.evaluate((main) => {
+        main.scrollTop = 1200;
+      });
+      expect(await browse.evaluate((main) => main.scrollTop)).toBe(1200);
+      const open = page.getByRole("link", { name: "打开全屏播放器" });
+      const close = page.getByRole("button", { name: "退出全屏播放器" });
+
+      if (hasTouch) {
+        const devBadge = page.getByRole("button", { name: "Collapse badge" });
+        if (await devBadge.isVisible()) await devBadge.click();
+        await open.tap();
+      } else {
+        await open.press("Enter");
+      }
+      await expect(close).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "打开播放列表" }),
+      ).toBeInViewport();
+      await expect(page).toHaveURL(/\/player$/);
+      await expect(heading).toBeAttached();
+      await expect(
+        page.getByRole("link", { name: "歌单", exact: true }),
+      ).toHaveAttribute("aria-current", "page");
+      expect(await browse.evaluate((main) => main.scrollTop)).toBe(1200);
+
+      if (hasTouch) await close.tap();
+      else await close.click();
+      await expect(page).toHaveURL(/\/favorites\?id=7$/);
+      await expect(filter).toHaveValue("测试曲目");
+      expect(await browse.evaluate((main) => main.scrollTop)).toBe(1200);
+
+      await page.goForward();
+      await expect(close).toBeVisible();
+      await expect(heading).toBeAttached();
+      await page.goBack();
+      await expect(page).toHaveURL(/\/favorites\?id=7$/);
+      await expect(filter).toHaveValue("测试曲目");
+    });
+  });
+}
+
+test("mixed playlist plays an exact duplicate and shares likes with both players", async ({
+  page,
+}, testInfo) => {
+  const state = await setup(
+    page,
+    [mainList],
+    [account, { ...account, id: "12", provider: "kugou" }],
+  );
+  await interceptSilentAudio(page);
+  await page.route("**/api/v1/history/events/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/v1/music/tracks/*/lyrics", (route) =>
+    route.fulfill({ json: { lines: [] } }),
+  );
+  await page.route("**/api/v1/music/tracks/*/source", (route) => {
+    const { track } = route.request().postDataJSON();
+    expect(route.request().headers()["x-platform-account-id"]).toBe(
+      track.provider === "netease" ? "11" : "12",
+    );
     return route.fulfill({
       json: {
-        url: "/api/v1/media/fixture",
-        durationMs: hiddenTrack.durationMs,
+        mediaUrl: "/api/v1/media/audio/" + track.provider,
+        durationMs: 40000,
         expiresAt: "2099-01-01T00:00:00Z",
       },
     });
   });
-  await page.route("**/api/v1/me/library/tracks/*", (route) =>
-    route.fulfill({ json: hiddenTrack }),
-  );
-  await page.route("**/api/v1/me/playback-state", (route) =>
-    route.fulfill({ json: { version: 1, data: null } }),
-  );
-
-  await page.goto("/favorites");
-  await page.getByRole("button", { name: /分段歌单/ }).click();
-  const play = page.getByRole("button", { name: "Play track", exact: true });
-  await expect(play).toHaveCount(120);
-  await page.getByRole("button", { name: "加载", exact: true }).click();
-  await expect(play).toHaveCount(123);
-  const filter = page.getByPlaceholder("筛选歌曲");
-  await filter.fill(hiddenTrack.title);
-  await expect(play).toHaveCount(1);
-  await play.click();
+  await page.goto("/favorites?id=1");
+  const main = page.getByRole("main");
+  await main
+    .getByRole("button", { name: "播放歌曲", exact: true })
+    .last()
+    .click();
+  await expect
+    .poll(async () => (await localPlayback(page))?.queueIndex)
+    .toBe(2);
+  expect((await localPlayback(page))?.queue.map((t) => t.provider)).toEqual([
+    "netease",
+    "kugou",
+    "netease",
+  ]);
+  await main
+    .getByRole("button", { name: "喜欢歌曲", exact: true })
+    .first()
+    .click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "音源暂不可用" }),
-  ).toBeVisible();
-  const playback = page.waitForRequest(
-    (request) =>
-      request.url().endsWith("/me/playback-state") &&
-      request.method() === "PUT",
-  );
-  await play.click();
-  const { data } = (await playback).postDataJSON() as {
-    data: PlaybackStateData;
-  };
-  expect(data.currentTrack?.id).toBe(hiddenTrack.id);
-  expect(data.queue.map(({ id }) => id)).toEqual(ordered.map(({ id }) => id));
-  await expect(page.locator(".music-row-selected-jelly")).toHaveCount(1);
-  await filter.fill("");
-  await expect(play).toHaveCount(120);
-});
-
-test("restore detail and list scroll positions and keep the selected playlist on sync", async ({
-  page,
-}) => {
-  const tracks = Array.from({ length: 36 }, (_, index) =>
-    song(String(index + 1)),
-  );
-  const lists = [
-    playlist("1", "滚动歌单", tracks),
-    ...Array.from({ length: 25 }, (_, index) =>
-      playlist(String(index + 2), `其他歌单 ${index + 1}`),
-    ),
-  ];
-  const state = await interceptFavorites(page, tracks, lists);
-  let syncs = 0;
-  await page.route("**/api/v1/playlists/sync", async (route) => {
-    if (++syncs === 1)
-      return route.fulfill({
-        status: 502,
-        json: {
-          code: "UPSTREAM_UNAVAILABLE",
-          message: "暂时无法同步",
-          requestId: "fixture",
-        },
-      });
-    if (syncs === 3) state.playlists = [];
-    return route.fulfill({
-      json: { items: state.playlists, favoriteTrackIds: [], syncedAt },
-    });
+    main.getByRole("button", { name: "取消喜欢", exact: true }),
+  ).toHaveCount(2);
+  const mini = page.locator(".auth-entry-player");
+  await expect(mini.getByRole("button", { name: "取消喜欢" })).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("mixed-list.png"),
+    animations: "disabled",
   });
-
-  await page.goto("/favorites");
-  const main = page.locator("main");
-  const scrollTop = () => main.evaluate((element) => element.scrollTop);
-  const setScrollTop = (top: number) =>
-    main.evaluate((element, y) => {
-      element.scrollTop = y;
-    }, top);
-  const card = page.getByRole("button", { name: /滚动歌单/ });
-  const sync = page.getByRole("button", { name: "同步网易云歌单" });
-  await expect(card).toBeVisible();
-  await setScrollTop(140);
-  await expect.poll(scrollTop).toBe(140);
-  await card.click();
-  await expect.poll(scrollTop).toBe(0);
-  const savedDetailScroll = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/me/ui-state") &&
-      response.request().method() === "PUT" &&
-      response.request().postDataJSON().data.scrollMemory["playlist:1"] === 380,
-  );
-  await setScrollTop(380);
-  expect((await savedDetailScroll).ok()).toBe(true);
-  await page.getByRole("button", { name: "返回歌单" }).click();
-  await expect.poll(scrollTop).toBe(140);
-  await card.click();
-  await expect.poll(scrollTop).toBe(380);
-  await sync.click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "暂时无法同步" }),
-  ).toBeVisible();
-  await expect(page.getByRole("heading", { name: "滚动歌单" })).toBeVisible();
-  await sync.click();
-  await expect(page.getByRole("status")).toContainText("26 个歌单，36 首歌曲");
-  await expect(page.getByPlaceholder("筛选歌曲")).toBeVisible();
-  await sync.click();
-  await expect(page.getByRole("status")).toContainText(
-    "当前账号没有返回远程歌单",
-  );
-  await expect(page.getByPlaceholder("筛选歌曲")).toHaveCount(0);
+  await mini.getByRole("link").click();
+  const full = page.locator("[data-fullscreen-player]");
+  await full.getByRole("button", { name: "取消喜欢", exact: true }).click();
+  await expect.poll(() => state.favorites).toEqual([]);
+  await full.getByRole("button", { name: "打开播放列表" }).click();
+  await full.getByRole("button", { name: /青花瓷/ }).click();
+  await expect
+    .poll(async () => (await localPlayback(page))?.queueIndex)
+    .toBe(1);
 });
+
+for (const path of ["/favorites", "/local"]) {
+  test(
+    path +
+      " has an in-page loading status and persistent retry after a failed initial request",
+    async ({ page }) => {
+      await setup(page, [mainList]);
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => (release = resolve));
+      let fail = true;
+      await page.route("**/api/v1/playlists", async (route) => {
+        if (!fail) return route.fallback();
+        await hold;
+        return route.fulfill({
+          status: 503,
+          json: {
+            code: "UPSTREAM_ERROR",
+            message: "暂时无法读取",
+            requestId: "test",
+          },
+        });
+      });
+      await page.goto(path);
+      const main = page.getByRole("main");
+      try {
+        await expect(main.getByRole("status")).toContainText("正在加载");
+      } finally {
+        release();
+      }
+      await page.getByRole("button", { name: "关闭提示", exact: true }).click();
+      await expect(main.getByRole("alert")).toContainText("暂时无法读取");
+      fail = false;
+      await main.getByRole("button", { name: "重新加载" }).click();
+      await expect(
+        main.getByText(
+          path === "/favorites" ? "周杰伦精选" : "还没有喜欢的歌曲。",
+          { exact: true },
+        ),
+      ).toBeVisible();
+    },
+  );
+}

@@ -1,9 +1,11 @@
 package app.lunarchant.server.profile;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -63,7 +65,11 @@ class AccountDataTests {
         "V1__account_session_and_track.sql",
         "V2__session_confirmation_and_account_order.sql",
         "V5__account_preferences_and_assets.sql",
-        "V6__site_users_and_platform_bindings.sql");
+        "V6__site_users_and_platform_bindings.sql",
+        "V7__site_ownership.sql",
+        "V8__avatar_crop.sql",
+        "V9__browser_owned_state.sql",
+        "V11__search_history.sql");
   }
 
   @Test
@@ -89,17 +95,10 @@ class AccountDataTests {
     write(second, "/settings", 1, Map.of("appearance", Map.of("themeMode", "night")))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.version").value(2));
-    write(second, "/ui-state", 0, Map.of("scrollMemory", Map.of("page:/local", 125)))
-        .andExpect(jsonPath("$.version").value(1));
-    read(first, "/ui-state").andExpect(jsonPath("$.data.scrollMemory['page:/local']").value(125));
-    var playback =
-        json.readTree(
-            """
-        {"currentTrack":null,"queue":[],"currentTimeMs":1250,"volume":0.25,"mode":"shuffle"}
-        """);
-    write(first, "/playback-state", 0, playback).andExpect(status().isOk());
-    read(second, "/playback-state").andExpect(jsonPath("$.data.currentTimeMs").value(1250));
-    write(first, "/playback-state", 1, Map.of()).andExpect(status().isBadRequest());
+    for (String retired : new String[] {"/ui-state", "/playback-state"}) {
+      read(first, retired).andExpect(status().isNotFound());
+      write(first, retired, 0, Map.of()).andExpect(status().isNotFound());
+    }
     write(new Scope(first.session(), first.accountId(), 0), "/settings", 2, Map.of())
         .andExpect(jsonPath("$.code").value("ACCOUNT_CHANGED"));
     read(login("netease", user), "/settings").andExpect(jsonPath("$.version").value(0));
@@ -117,7 +116,7 @@ class AccountDataTests {
           executor.submit(
               () -> {
                 barrier.await(5, TimeUnit.SECONDS);
-                return write(first, "/ui-state", 0, Map.of("scrollMemory", Map.of("first", 1)))
+                return write(first, "/settings", 0, Map.of("player", Map.of("fontsize", 28)))
                     .andReturn()
                     .getResponse();
               });
@@ -125,7 +124,7 @@ class AccountDataTests {
           executor.submit(
               () -> {
                 barrier.await(5, TimeUnit.SECONDS);
-                return write(second, "/ui-state", 0, Map.of("scrollMemory", Map.of("second", 2)))
+                return write(second, "/settings", 0, Map.of("player", Map.of("fontsize", 36)))
                     .andReturn()
                     .getResponse();
               });
@@ -136,7 +135,7 @@ class AccountDataTests {
       var conflict = firstResult.getStatus() == 409 ? firstResult : secondResult;
       assertThat(json.readTree(conflict.getContentAsByteArray()).path("code").asString())
           .isEqualTo("STATE_VERSION_CONFLICT");
-      read(first, "/ui-state").andExpect(jsonPath("$.version").value(1));
+      read(first, "/settings").andExpect(jsonPath("$.version").value(1));
     } finally {
       executor.shutdownNow();
     }
@@ -149,8 +148,8 @@ class AccountDataTests {
     Scope anotherDevice = login("kugou", user);
     Scope differentAccount = login("netease", user);
 
-    read(owner, "/profile").andExpect(jsonPath("$.nickname").value("平台昵称"));
-    upload(differentAccount, "avatar", PNG).andExpect(status().isForbidden());
+    read(owner, "/profile").andExpect(jsonPath("$.nickname").isNotEmpty());
+    upload(differentAccount, "avatar", PNG).andExpect(status().isCreated());
     upload(owner, "background", new byte[] {1, 2, 3}).andExpect(status().isBadRequest());
     upload(owner, "background", new byte[1025]).andExpect(status().is(413));
 
@@ -196,11 +195,112 @@ class AccountDataTests {
         .andExpect(status().isBadRequest());
   }
 
+  @Test
+  void unboundProfileRetainsOriginalUntilReplacementCommits() throws Exception {
+    var client = new AccountTestClient(mvc, json, TOKEN);
+    String t1 = AccountTestClient.newToken(), t2 = AccountTestClient.newToken();
+    var first = client.register(t1, "UnboundProfile");
+    var second = client.login(t2, "UnboundProfile");
+    Scope owner = new Scope(t1, first.user().id(), first.revision());
+    Scope other = new Scope(t2, second.user().id(), second.revision());
+    read(owner, "/profile").andExpect(jsonPath("$.nickname").value("UnboundProfile"));
+    mvc.perform(
+            scoped(patch(BASE + "/profile"), owner)
+                .header("X-Binding-Revision", "1")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("nickname", "旧授权"))))
+        .andExpect(status().isConflict());
+    String original = assetId(upload(owner, "avatar", PNG));
+    String avatar = assetId(upload(owner, "avatar", PNG));
+    var crop = Map.of("x", -8, "y", 4, "zoom", 1.5, "rotation", 90);
+    updateProfile(
+            owner,
+            Map.of("avatarAssetId", avatar, "avatarOriginalAssetId", original, "avatarCrop", crop))
+        .andExpect(status().isOk());
+    updateProfile(
+            owner,
+            Map.of(
+                "avatarAssetId",
+                avatar,
+                "avatarOriginalAssetId",
+                original,
+                "avatarCrop",
+                Map.of("zoom", -4)))
+        .andExpect(status().isBadRequest());
+    updateProfile(other, Map.of("nickname", "夏天"))
+        .andExpect(jsonPath("$.avatarCrop.rotation").value(90));
+    read(other, "/profile").andExpect(jsonPath("$.avatarOriginalAssetId").value(original));
+    read(other, "/assets/" + original).andExpect(content().bytes(PNG));
+    String replacement = assetId(upload(owner, "avatar", PNG));
+    updateProfile(owner, Map.of("avatarAssetId", replacement)).andExpect(status().isOk());
+    read(other, "/assets/" + avatar).andExpect(status().isNotFound());
+    read(other, "/assets/" + original).andExpect(status().isNotFound());
+    read(other, "/assets/" + replacement).andExpect(status().isOk());
+  }
+
+  @Test
+  void searchHistoryIsSharedTrimmedDeduplicatedAndLimited() throws Exception {
+    var client = new AccountTestClient(mvc, json, TOKEN);
+    var t1 = AccountTestClient.newToken();
+    var t2 = AccountTestClient.newToken();
+    var a = client.register(t1, "SearchHistory");
+    var b = client.login(t2, "SearchHistory");
+    var desktop = new Scope(t1, a.user().id(), a.revision());
+    var phone = new Scope(t2, b.user().id(), b.revision());
+    String path = "/search-history";
+    for (int i = 0; i < 31; i++) search(desktop, " 歌曲" + i + " ").andExpect(status().isOk());
+    read(phone, path)
+        .andExpect(jsonPath("$.items.length()").value(30))
+        .andExpect(jsonPath("$.items[29]").value("歌曲1"));
+    search(phone, "歌曲9")
+        .andExpect(jsonPath("$.items[0]").value("歌曲9"))
+        .andExpect(jsonPath("$.items[1]").value("歌曲30"));
+    read(login("netease", "search_isolated"), path).andExpect(jsonPath("$.items").isEmpty());
+    search(phone, " ").andExpect(status().isBadRequest());
+    search(phone, "a".repeat(101)).andExpect(status().isBadRequest());
+    mvc.perform(scoped(delete(BASE + path).param("q", " 歌曲9 "), desktop))
+        .andExpect(jsonPath("$.items.length()").value(29));
+    mvc.perform(scoped(delete(BASE + path), desktop)).andExpect(jsonPath("$.items").isEmpty());
+    read(phone, path).andExpect(jsonPath("$.items").isEmpty());
+  }
+
+  @Test
+  void concurrentSearchAcrossDevicesDoesNotDuplicateTerms() throws Exception {
+    String id = UUID.randomUUID().toString();
+    Scope a = login("netease", id), b = login("netease", id);
+    var barrier = new CyclicBarrier(2);
+    var pool = Executors.newFixedThreadPool(2);
+    try {
+      var tasks =
+          java.util.List.of(a, b).stream()
+              .map(
+                  scope ->
+                      pool.submit(
+                          () -> {
+                            barrier.await(10, TimeUnit.SECONDS);
+                            search(scope, scope == a ? "Blue" : "blue ").andExpect(status().isOk());
+                            return true;
+                          }))
+              .toList();
+      for (var task : tasks) assertThat(task.get(10, TimeUnit.SECONDS)).isTrue();
+      read(a, "/search-history").andExpect(jsonPath("$.items.length()").value(1));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private ResultActions search(Scope user, String q) throws Exception {
+    return mvc.perform(
+        scoped(post(BASE + "/search-history"), user)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(Map.of("q", q))));
+  }
+
   private Scope login(String provider, String user) throws Exception {
     String token = AccountTestClient.newToken();
     var session =
         new AccountTestClient(mvc, json, TOKEN).fixture(token, provider, user, UUID.randomUUID());
-    return new Scope(token, session.activeAccount().id(), session.revision());
+    return new Scope(token, session.user().id(), session.revision());
   }
 
   private static <T extends AbstractMockHttpServletRequestBuilder<T>> T scoped(

@@ -49,7 +49,7 @@ export function usePlayerKeyboardShortcuts({
     }
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (isPageExitingRef.current || shouldIgnorePlayerKeyboardEvent(event.target)) {
+      if (event.defaultPrevented || document.querySelector('dialog[open]') || isPageExitingRef.current || shouldIgnorePlayerKeyboardEvent(event.target)) {
         return
       }
 
@@ -59,6 +59,7 @@ export function usePlayerKeyboardShortcuts({
         return
       }
 
+      if (event.code === 'Space' && event.target instanceof HTMLElement && event.target.closest('button,a,[role=button]')) return
       if (event.code === 'Space') {
         event.preventDefault()
         if (!event.repeat) {

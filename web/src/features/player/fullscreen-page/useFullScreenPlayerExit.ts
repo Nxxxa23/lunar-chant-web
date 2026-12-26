@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-const PLAYER_REVEAL_CLASS_NAME = 'lunarchant-player-reveal'
 const PLAYER_EXIT_NAVIGATION_DELAY_MS = 300
 
 interface UseFullScreenPlayerExitOptions {
@@ -27,10 +26,6 @@ export function useFullScreenPlayerExit({ exit, onExitStart }: UseFullScreenPlay
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
-
-    document.documentElement.classList.remove(PLAYER_REVEAL_CLASS_NAME)
-    void document.documentElement.offsetWidth
-    document.documentElement.classList.add(PLAYER_REVEAL_CLASS_NAME)
 
     exitNavigationTimer.current = window.setTimeout(() => {
       exitNavigationTimer.current = null
@@ -60,9 +55,6 @@ export function useFullScreenPlayerExit({ exit, onExitStart }: UseFullScreenPlay
       isPageExitingRef.current = false
       setIsPageExiting(false)
       setIsPageEntered(false)
-      window.setTimeout(() => {
-        document.documentElement.classList.remove(PLAYER_REVEAL_CLASS_NAME)
-      }, 650)
     }
   }, [])
 

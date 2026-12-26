@@ -15,6 +15,7 @@ const account: AccountSummary = {
   avatarUrl: null,
   vip: false,
   authorizationStatus: "AUTHORIZED",
+  credentialVersion: "1",
 };
 const assetId = "4076db32-210f-4631-9e3e-55fd89b10ca6";
 const image = Buffer.from(
@@ -33,20 +34,21 @@ test("previews settings, restores them in a fresh browser context and resets to 
     await tab.route("**/api/v1/session", (route) =>
       route.fulfill({
         json: {
-          user: { id: "1", username: "fixture_user" },
+          user: {
+            id: "1",
+            username: "fixture_user",
+            storageKey: "fe364453-f2ca-474c-b575-07dd6909ad9f",
+          },
           bindingRevision: 1,
-          activeAccount: account,
           accounts: [account],
           revision: 1,
         },
       }),
     );
-    await tab.route(
-      /\/api\/v1\/(?:playlists|favorites|me\/library)$/,
-      (route) =>
-        route.fulfill({
-          json: { items: [], trackIds: [] },
-        }),
+    await tab.route(/\/api\/v1\/(?:playlists|favorites)$/, (route) =>
+      route.fulfill({
+        json: { items: [], trackIds: [] },
+      }),
     );
     await tab.route("**/api/v1/me/settings", (route) => {
       if (route.request().method() === "GET")

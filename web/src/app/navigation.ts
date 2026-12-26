@@ -14,8 +14,8 @@ export interface AppNavigationItem {
 // 顶部主导航只放高频内容入口；设置入口放在左上角品牌名旁边。
 export const APP_NAVIGATION: AppNavigationItem[] = [
   { id: 'recommend', label: '推荐', path: '/' },
-  { id: 'favorites', label: '收藏', path: '/favorites' },
-  { id: 'local', label: '音乐', path: '/local' },
+  { id: 'favorites', label: '歌单', path: '/favorites' },
+  { id: 'local', label: '喜欢', path: '/local' },
 ]
 
 export const PROFILE_PATH = '/profile'

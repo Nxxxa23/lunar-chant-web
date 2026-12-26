@@ -1,10 +1,9 @@
-import { getPlaylists } from "@/server/account/library";
-import { playlistHandlers } from "@/server/account/remote-playlists";
+import { getPlaylists, createPlaylist } from "@/server/account/library";
 
 export function GET(request: Request) {
   return getPlaylists(request);
 }
 
 export function POST(request: Request) {
-  return playlistHandlers.create(request);
+  return createPlaylist(request);
 }

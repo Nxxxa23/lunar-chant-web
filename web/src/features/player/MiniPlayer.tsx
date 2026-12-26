@@ -1,4 +1,6 @@
 import { useMemo } from 'react'
+import { fromProviderTrack } from '@/shared/lib/trackContract'
+import { FavoriteButton, AddToPlaylist } from '@/features/favorites/TrackActions'
 import Link from 'next/link'
 import { normalizeImageUrl } from '@/shared/lib/imageCache'
 import { cn } from '@/shared/lib/utils'
@@ -8,16 +10,18 @@ import { usePlayerStore } from './playerStore'
 // 点击封面进入全屏播放器；播放和暂停先放在全屏播放器底部控制区。
 export function MiniPlayer() {
   const currentTrack = usePlayerStore((state) => state.currentTrack)
+  const track = currentTrack?.source ? fromProviderTrack(currentTrack.source, currentTrack) : null
   const isPlaying = usePlayerStore((state) => state.isPlaying)
   const coverBackgroundUrl = useMemo(() => normalizeImageUrl(currentTrack?.coverUrl, 192), [currentTrack?.coverUrl])
 
   return (
-    <div className="auth-entry-player app-shell-reveal app-shell-reveal-player app-region-no-drag absolute bottom-10 left-1/2 z-100 flex -translate-x-1/2 items-center gap-3">
+    <div className="auth-entry-player app-region-no-drag absolute bottom-[calc(1.25rem+env(safe-area-inset-bottom))] sm:bottom-10 left-1/2 z-100 flex -translate-x-1/2 items-center gap-3">
+      {track && <FavoriteButton track={track} floating />}
       <Link
         href="/player"
         scroll={false}
         aria-label="打开全屏播放器"
-        className="player-control-button relative size-20 rounded-full p-1.5 shadow-app-cover transition hover:scale-105 focus:outline-none focus-visible:outline-none focus-visible:ring-0"
+        className="player-control-button relative size-16 sm:size-20 rounded-full p-1.5 shadow-app-cover transition hover:scale-105 motion-reduce:hover:scale-100"
       >
         <span
           className={cn(
@@ -35,6 +39,7 @@ export function MiniPlayer() {
           </span>
         </span>
       </Link>
+      {track && <AddToPlaylist track={track} floating />}
     </div>
   )
 }

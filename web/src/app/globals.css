@@ -1,8 +1,42 @@
 @import "tailwindcss";
 @import "../styles/tokens.css";
 
-*:focus-visible {
-  outline: none;
+:is(button, a, [tabindex], [role="button"]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.app-dialog::backdrop {
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(12px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-dialog[open] { animation: dialog-in 180ms ease-out; }
+  @keyframes dialog-in {
+    from { opacity: 0; transform: scale(.98); }
+  }
+}
+
+.app-notice { animation: notice-in 180ms ease-out; }
+.app-notice[data-leaving="true"] { animation: notice-out 180ms ease-in forwards; pointer-events: none; }
+@keyframes notice-in { from { opacity: 0; transform: translateY(10px); } }
+@keyframes notice-out { to { opacity: 0; transform: translateY(10px); } }
+@media (max-width: 1199px) {
+  .update-toast { top: 1rem; right: 1rem; bottom: auto; }
+}
+@media (max-height: 530px) {
+  .player-main .player-cover { display: none; }
+  .player-main { padding: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .player-cover > div { transform: none !important; }
 }
 
 /* Search/filter inputs rely on container focus styles, not browser focus rings. */
@@ -302,68 +336,6 @@ select {
   }
 }
 
-@keyframes lunarchant-shell-pop-header {
-  0% {
-    opacity: 0.72;
-    transform: translateY(-10px);
-  }
-
-  56% {
-    opacity: 1;
-    transform: translateY(2px);
-  }
-
-  78% {
-    opacity: 1;
-    transform: translateY(-1px);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes lunarchant-shell-pop-main {
-  0% {
-    opacity: 0.68;
-    transform: translateY(18px);
-  }
-
-  58% {
-    opacity: 1;
-    transform: translateY(-4px);
-  }
-
-  80% {
-    opacity: 1;
-    transform: translateY(1px);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes lunarchant-shell-pop-player {
-  0% {
-    opacity: 0.62;
-  }
-
-  54% {
-    opacity: 1;
-  }
-
-  78% {
-    opacity: 1;
-  }
-
-  100% {
-    opacity: 1;
-  }
-}
-
 @keyframes lunarchant-music-row-jelly {
   0% {
     transform: scale(1);
@@ -504,25 +476,6 @@ select {
 .player-mode-selected svg {
   color: var(--player-control-text) !important;
   stroke: currentColor !important;
-}
-
-/* 全屏播放器退出时，底层真实页面做一次错开的弹出扩张动画。 */
-html.lunarchant-player-reveal .app-shell-reveal-header {
-  transform-origin: top center;
-  will-change: transform, opacity;
-  animation: lunarchant-shell-pop-header 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-html.lunarchant-player-reveal .app-shell-reveal-main {
-  transform-origin: center bottom;
-  will-change: transform, opacity;
-  animation: lunarchant-shell-pop-main 560ms cubic-bezier(0.22, 1, 0.36, 1) 24ms both;
-}
-
-html.lunarchant-player-reveal .app-shell-reveal-player {
-  transform-origin: center center;
-  will-change: opacity;
-  animation: lunarchant-shell-pop-player 360ms ease-out 56ms both;
 }
 
 /* frameless Electron 窗口拖拽区域：放在自定义标题栏的空白区域上。 */

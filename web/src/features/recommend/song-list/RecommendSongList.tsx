@@ -1,27 +1,22 @@
-import { Heart } from 'lucide-react'
 import { TrackListRow } from '@/shared/ui/TrackListRow'
 import type { Track } from '@/shared/contracts'
 import { toViewTrack } from '@/shared/lib/trackContract'
 
 interface RecommendSongListProps {
   currentTrackId?: string
-  favoriteTrackIds: string[]
   loading: boolean
   resolvingTrackId: string | null
   title: string
   tracks: Track[]
-  onFavorite: (track: Track) => void
   onPlay: (track: Track) => void
 }
 
 export function RecommendSongList({
   currentTrackId,
-  favoriteTrackIds,
   loading,
   resolvingTrackId,
   title,
   tracks,
-  onFavorite,
   onPlay,
 }: RecommendSongListProps) {
   return (
@@ -47,15 +42,7 @@ export function RecommendSongList({
               isResolving={resolvingTrackId === track.id}
               track={toViewTrack(track)}
               onPlay={() => onPlay(track)}
-              rightActions={[
-                {
-                  ariaLabel: '收藏歌曲',
-                  icon: Heart,
-                  isActive: favoriteTrackIds.includes(track.id),
-                  key: 'favorite',
-                  onClick: () => onFavorite(track),
-                },
-              ]}
+              siteTrack={track}
             />
           ))}
         </div>

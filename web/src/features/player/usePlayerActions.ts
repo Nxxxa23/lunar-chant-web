@@ -2,15 +2,22 @@
 
 import { useRef } from 'react'
 import { accountGeneration, accountStore, isCurrentAccount, useAccountState } from '@/features/auth/useAccountState'
+import { useSettingsStore } from '@/features/settings/settingsStore'
+import { ApiError } from '@/shared/api/browser'
+import { notify } from '@/shared/api/notice'
 import { toViewTrack } from '@/shared/lib/trackContract'
+import { isQualityProvider } from '@/shared/lib/playbackQuality'
 import type { Track } from '@/shared/contracts'
 import { getPlaybackScope } from './playbackPersistence'
-import { resolveMedia, writeLibraryTrack } from './playerApi'
+import { playbackUnavailable } from './playbackAuthorization'
+import { playbackFailure } from './playbackFailure'
+import { resolveMedia } from './playerApi'
 import { usePlayerStore } from './playerStore'
 
 type PlayTrackInput = {
   track: Track
   queue: Track[]
+  index?: number
   onResolvingChange?: (trackId: string | null) => void
 }
 
@@ -20,15 +27,16 @@ export function usePlayerActions() {
   const localSelection = useRef<AbortController | null>(null)
   const { session, isHydrated, isSwitching } = useAccountState()
 
-  async function playTrackFromQueue({ track, queue, onResolvingChange }: PlayTrackInput): Promise<Track> {
+  async function playTrackFromQueue({ track, queue, index, onResolvingChange }: PlayTrackInput): Promise<Track> {
     const scope = getPlaybackScope()
-    const current = session.activeAccount
-    if (!scope || !current || !isHydrated || isSwitching ||
-        scope.account.accountId !== current.id || scope.account.revision !== session.revision) {
-      throw new Error('请先绑定或选择音乐账号。')
+    const current = session.accounts.find((binding) => binding.provider === track.provider)
+    if (!scope || !isHydrated || isSwitching || scope.account.accountId !== session.user?.id || scope.account.revision !== session.revision) {
+      throw new DOMException('当前会话已变更', 'AbortError')
     }
-    if (current.authorizationStatus === 'REAUTH_REQUIRED') throw new Error('请在账号设置中重新授权音乐账号。')
-    if (track.provider !== current.provider) throw new Error('当前歌曲来源和登录账号不匹配。')
+    if (current?.authorizationStatus !== 'AUTHORIZED') {
+      playbackUnavailable(track.provider)
+      throw new DOMException('当前歌曲需要授权', 'AbortError')
+    }
 
     activeSelection?.abort()
     const selection = new AbortController()
@@ -40,17 +48,34 @@ export function usePlayerActions() {
     }
     onResolvingChange?.(track.id)
     try {
-      const source = await resolveMedia(track, scope.account, signal)
+      const state = accountStore.getState()
+      if (!state.playerData && !state.accountDataError && isQualityProvider(track.provider)) {
+        await state.refreshAccount().catch(() => {})
+        cancelIfStale()
+      }
+      const quality = isQualityProvider(track.provider) ? useSettingsStore.getState().playbackQuality?.[track.provider] : undefined
+      const source = await resolveMedia(track, scope.account, signal, false, quality)
       cancelIfStale()
       const updated = { ...track, durationMs: source.durationMs ?? track.durationMs }
       const playable = toViewTrack(updated)
-      usePlayerStore.getState().playTrack(playable, queue.map((item) => item.id === updated.id ? playable : toViewTrack(item)))
-      void writeLibraryTrack(updated, scope.account, accountGeneration(scope.account)).catch(() => {
-        if (isCurrentAccount(scope.account)) {
-          accountStore.setState({ playbackSaveError: '当前歌曲写入本站曲库失败。' })
-        }
-      })
+      const position = index ?? queue.indexOf(track)
+      const items = queue.map((item, i) => i === position ? playable : toViewTrack(item))
+      usePlayerStore.getState().playTrack(playable, items, position)
       return updated
+    } catch (error) {
+      cancelIfStale()
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      if (error instanceof ApiError && (error.code === 'PLATFORM_REAUTH_REQUIRED' || error.code === 'PLATFORM_ACCOUNT_REQUIRED')) {
+        playbackUnavailable(track.provider, false, error.code === 'PLATFORM_REAUTH_REQUIRED')
+      } else {
+        const failure = playbackFailure(error, '这首歌暂时无法播放')
+        notify({ message: failure.message, tone: 'error', action: failure.retry ? {
+          label: '重试', run: () => {
+            if (getPlaybackScope() === scope) void playTrackFromQueue({ track, queue, index }).catch(() => {})
+          },
+        } : undefined })
+      }
+      throw new DOMException('未能播放当前歌曲', 'AbortError')
     } finally {
       if (activeSelection === selection) activeSelection = undefined
       if (localSelection.current === selection) onResolvingChange?.(null)

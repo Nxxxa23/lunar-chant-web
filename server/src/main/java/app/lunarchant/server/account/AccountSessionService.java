@@ -28,7 +28,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 class AccountSessionService {
-  private static final int SAVED_ACCOUNT_LIMIT = 8;
   private static final int MAX_ATTEMPTS = 3;
   private final SessionRepository repository;
   private final AccountSessionGuard guard;
@@ -52,10 +51,7 @@ class AccountSessionService {
   SessionView openSession(long userId, String token) {
     UserState user = repository.user(userId, true);
     LocalDateTime now = now();
-    Long active = repository.latestAuthorized(userId).orElse(null);
-    SessionRow session =
-        repository.createSession(userId, tokenHash(token), active, now.plus(sessionTtl));
-    if (active != null) repository.markUsed(active, now);
+    SessionRow session = repository.createSession(userId, tokenHash(token), now.plus(sessionTtl));
     return view(session, user, repository.accounts(userId));
   }
 
@@ -90,7 +86,7 @@ class AccountSessionService {
   }
 
   private SessionView confirmOnce(SessionHeaders headers, ConfirmSession input) {
-    SessionRow session = guard.lockUserSession(headers.token(), true);
+    SessionRow session = guard.lockUserSession(headers.token());
     UserState user = repository.user(session.siteUserId(), false);
     Optional<Confirmation> prior = repository.confirmation(input.attemptId());
     LocalDateTime now = now();
@@ -106,45 +102,37 @@ class AccountSessionService {
     if (session.expiresAt().isBefore(expiry)) expiry = session.expiresAt();
     Long target = input.targetAccountId() == null ? null : accountId(input.targetAccountId());
     if (target != null) requireBinding(user.id(), target);
+    else if (repository.boundAccount(user.id(), input.provider()).isPresent())
+      throw ApiFailure.platformAccountLimit();
 
     long accountId = repository.upsertAccount(input, now);
     if (target != null && target != accountId) throw ApiFailure.platformAccountMismatch();
     Binding previous = repository.binding(accountId).orElse(null);
-    if (previous != null && previous.userId() != user.id()) throw ApiFailure.platformAccountOwned();
-    if ((previous == null || !previous.attached())
-        && repository.bindingCount(user.id()) >= SAVED_ACCOUNT_LIMIT) {
-      throw ApiFailure.platformAccountLimit();
-    }
+    if (previous != null && previous.attached() && previous.userId() != user.id())
+      throw ApiFailure.platformAccountOwned();
 
     long version =
         repository.saveBinding(
             user.id(),
             accountId,
+            input.provider(),
             previous,
             cipher.encrypt(input.credential(), user.id(), accountId),
             cipher.keyVersion(),
             now);
-    repository.invalidateActiveSessions(user.id(), accountId, false);
-    SessionRow next;
-    if (session.activeAccountId() == null) {
-      next = repository.changeSession(session, accountId, null);
-      repository.markUsed(accountId, now);
-    } else {
-      next = guard.findSession(headers.token()).orElseThrow(ApiFailure::sessionExpired);
-    }
     repository.changeBindings(user.id());
     UserState updated = repository.user(user.id(), false);
     repository.saveConfirmation(
         input.attemptId(),
         new Confirmation(
             user.id(),
-            next.id(),
+            session.id(),
             accountId,
-            next.revision(),
+            session.revision(),
             updated.bindingRevision(),
             version,
             expiry));
-    return view(next, updated, repository.accounts(user.id()));
+    return view(session, updated, repository.accounts(user.id()));
   }
 
   private SessionView replay(
@@ -169,26 +157,15 @@ class AccountSessionService {
   }
 
   @Transactional
-  public SessionView switchAccount(SessionHeaders headers, String targetId) {
-    SessionRow session = guard.lockUserSession(headers.token(), false);
+  public SessionView removeAccount(
+      SessionHeaders headers, String targetId, String bindingRevision) {
+    SessionRow session = guard.lockUserSession(headers.token());
     matchRevisionAndAccount(session, headers);
+    if (repository.user(session.siteUserId(), false).bindingRevision() != decimal(bindingRevision))
+      throw ApiFailure.accountChanged();
     long accountId = accountId(targetId);
     Binding binding = requireBinding(session.siteUserId(), accountId);
-    if (!Objects.equals(session.activeAccountId(), accountId)) {
-      if (!binding.authorized()) throw ApiFailure.platformReauthRequired();
-      session = repository.changeSession(session, accountId, null);
-      repository.markUsed(accountId, now());
-    }
-    return currentView(session);
-  }
-
-  @Transactional
-  public SessionView removeAccount(SessionHeaders headers, String targetId) {
-    SessionRow session = guard.lockUserSession(headers.token(), true);
-    matchRevisionAndAccount(session, headers);
-    long accountId = accountId(targetId);
-    Binding binding = requireBinding(session.siteUserId(), accountId);
-    changeAuthorization(accountId, binding, "UNBOUND", true);
+    changeAuthorization(accountId, binding, "UNBOUND");
     return currentView(guard.findSession(headers.token()).orElseThrow(ApiFailure::sessionExpired));
   }
 
@@ -197,47 +174,51 @@ class AccountSessionService {
     if (guard.findSession(headers.token()).isEmpty()) return;
     SessionRow session;
     try {
-      session = guard.lockUserSession(headers.token(), false);
+      session = guard.lockUserSession(headers.token());
     } catch (ApiFailure failure) {
       // The token may have expired or been revoked while waiting for the user lock.
       if (guard.findSession(headers.token()).isEmpty()) return;
       throw failure;
     }
-    repository.changeSession(session, null, now());
+    repository.changeSession(session, now());
   }
 
-  ActiveCredential activeCredential(SessionHeaders headers) {
-    var active = guard.requireActiveAccount(headers);
-    SessionRow session = guard.findSession(headers.token()).orElseThrow(ApiFailure::sessionExpired);
-    Optional<StoredCredential> credential =
-        repository.credential(session.siteUserId(), active.accountId());
-    guard.requireActiveAccount(headers);
-    StoredCredential stored = credential.orElseThrow(ApiFailure::platformReauthRequired);
+  @Transactional
+  public ActiveCredential credential(
+      SessionHeaders headers, String provider, String expectedId, String expectedVersion) {
+    if (!List.of("netease", "kugou", "qq").contains(provider)) throw ApiFailure.invalidRequest();
+    long userId = guard.lockSiteAccountForWrite(headers).accountId();
+    long accountId =
+        repository.boundAccount(userId, provider).orElseThrow(ApiFailure::platformAccountRequired);
+    StoredCredential stored =
+        repository.credential(userId, accountId).orElseThrow(ApiFailure::platformReauthRequired);
+    if (expectedId != null || expectedVersion != null) {
+      if (accountId(expectedId) != accountId || decimal(expectedVersion) != stored.version())
+        throw ApiFailure.accountChanged();
+    }
     return new ActiveCredential(
-        Long.toString(active.accountId()),
+        Long.toString(accountId),
         stored.provider(),
-        cipher.decrypt(
-            stored.ciphertext(), stored.keyVersion(), session.siteUserId(), active.accountId()),
+        cipher.decrypt(stored.ciphertext(), stored.keyVersion(), userId, accountId),
         Long.toString(stored.version()));
   }
 
   @Transactional
-  public void expireCredential(SessionHeaders headers, String credentialVersion) {
-    SessionRow session = guard.lockUserSession(headers.token(), true);
-    matchRevisionAndAccount(session, headers);
-    if (session.activeAccountId() == null) throw ApiFailure.platformAccountRequired();
-    long accountId = session.activeAccountId();
-    Binding binding = requireBinding(session.siteUserId(), accountId);
-    if (binding.version() == decimal(credentialVersion) && binding.authorized()) {
-      changeAuthorization(accountId, binding, "REAUTH_REQUIRED", false);
-    }
+  public void expireCredential(SessionHeaders headers, String targetId, String credentialVersion) {
+    long userId = guard.lockSiteAccountForWrite(headers).accountId();
+    long accountId = accountId(targetId);
+    long version = decimal(credentialVersion);
+    repository
+        .binding(accountId)
+        .filter(
+            binding ->
+                binding.userId() == userId && binding.authorized() && binding.version() == version)
+        .ifPresent(binding -> changeAuthorization(accountId, binding, "REAUTH_REQUIRED"));
   }
 
-  private void changeAuthorization(long accountId, Binding binding, String status, boolean clear) {
-    if (repository.clearCredential(accountId, binding, status, now())) {
-      repository.invalidateActiveSessions(binding.userId(), accountId, clear);
+  private void changeAuthorization(long accountId, Binding binding, String status) {
+    if (repository.clearCredential(accountId, binding, status, now()))
       repository.changeBindings(binding.userId());
-    }
   }
 
   private Binding requireBinding(long userId, long accountId) {
@@ -260,12 +241,8 @@ class AccountSessionService {
 
   private static SessionView view(
       SessionRow session, UserState user, List<AccountSummary> accounts) {
-    String activeId = Objects.toString(session.activeAccountId(), null);
-    AccountSummary active =
-        accounts.stream().filter(account -> account.id().equals(activeId)).findFirst().orElse(null);
     return new SessionView(
-        new SessionView.SiteUser(Long.toString(user.id()), user.username()),
-        active,
+        new SessionView.SiteUser(Long.toString(user.id()), user.username(), user.storageKey()),
         accounts,
         session.revision(),
         user.bindingRevision());

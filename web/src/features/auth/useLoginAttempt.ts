@@ -1,3 +1,4 @@
+import { accountStore } from './useAccountState'
 import { useCallback, useEffect, useRef } from 'react'
 import { cancelAuth, startAuth } from './authApi'
 
@@ -6,9 +7,10 @@ type LoginRun = { id: string | null; controller: AbortController }
 let startQueue = Promise.resolve()
 
 export function startLogin(run: LoginRun, input: Parameters<typeof startAuth>[0]) {
+  const { session } = accountStore.getState()
   const started = startQueue.then(async () => {
     if (run.controller.signal.aborted) return
-    const attempt = await startAuth(input)
+    const attempt = await startAuth(input, session)
     if (run.controller.signal.aborted) {
       void cancelAuth(attempt.id).catch(() => {})
       return

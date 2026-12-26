@@ -7,6 +7,7 @@ import type {
   PlayerPageSettings,
 } from '../types/settings'
 import type { AppBackgroundConfig } from '../types/background'
+import { getQualityOption } from './playbackQuality'
 
 export const defaultBackground: AppBackgroundConfig = {
   mode: 'default',
@@ -95,7 +96,10 @@ export function normalizeSettingsState(value: unknown): PersistedSettingsState {
     }),
   })
 
-  return { appearance, player }
+  const quality = isRecord(value.playbackQuality) ? value.playbackQuality : {}
+  const netease = getQualityOption('netease', quality.netease)?.id
+  const kugou = getQualityOption('kugou', quality.kugou)?.id
+  return { appearance, player, ...(netease || kugou ? { playbackQuality: { netease, kugou } } : {}) }
 }
 
 export function normalizeAppearanceSettings(appearance: AppearanceSettings): AppearanceSettings {
@@ -177,6 +181,7 @@ function cloudBackground(background: AppBackgroundConfig & { assetId?: unknown }
 export function normalizeCloudSettings(value: unknown): SettingsData {
   const settings = normalizeSettingsState(value)
   return {
+    ...settings,
     appearance: { ...settings.appearance, background: cloudBackground(settings.appearance.background) },
     player: { ...settings.player, background: cloudBackground(settings.player.background) },
   }
@@ -190,6 +195,7 @@ export function settingsForDisplay(settings: SettingsData): PersistedSettingsSta
     imagePath: background.assetId ? accountAssetUrl(background.assetId) : null,
   })
   return {
+    ...settings,
     appearance: { ...settings.appearance, background: displayBackground(settings.appearance.background) },
     player: { ...settings.player, background: displayBackground(settings.player.background) },
   }

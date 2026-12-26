@@ -2,7 +2,6 @@ package app.lunarchant.server;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import app.lunarchant.server.account.SessionView;
@@ -72,25 +71,8 @@ public record AccountTestClient(MockMvc mvc, JsonMapper json, String authorizati
             .findFirst();
     if (attached.isEmpty()) {
       current = read(confirm(token, current, attempt, provider, platformId, null), 200);
-      attached =
-          current.accounts().stream()
-              .filter(
-                  account ->
-                      account.provider().equals(provider)
-                          && account.providerUserId().equals(platformId))
-              .findFirst();
     }
-    return attached.orElseThrow().equals(current.activeAccount())
-        ? current
-        : read(
-            mvc.perform(
-                headers(
-                    body(
-                        put(BASE + "/session/active-account"),
-                        Map.of("accountId", attached.orElseThrow().id())),
-                    token,
-                    current)),
-            200);
+    return current;
   }
 
   public ResultActions confirm(
@@ -128,9 +110,10 @@ public record AccountTestClient(MockMvc mvc, JsonMapper json, String authorizati
       MockHttpServletRequestBuilder request, String token, SessionView session) {
     request.header(HttpHeaders.AUTHORIZATION, authorization);
     if (token != null) request.header("X-Session-Token", token);
-    if (session != null && session.activeAccount() != null)
-      request.header("X-Account-Id", session.activeAccount().id());
+    if (session != null && session.user() != null)
+      request.header("X-Account-Id", session.user().id());
     if (session != null) request.header("X-Session-Revision", session.revision());
+    if (session != null) request.header("X-Binding-Revision", session.bindingRevision());
     return request;
   }
 

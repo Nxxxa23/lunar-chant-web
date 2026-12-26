@@ -1,3 +1,5 @@
+import type { PlaybackRequirement, TrackMembership } from './track'
+
 export type MusicProvider = 'kugou' | 'netease' | 'qq'
 
 export interface AuthSession {
@@ -99,6 +101,8 @@ export interface NeteaseCaptchaLoginResult {
 }
 
 export interface KugouSearchTrack {
+  playbackRequirement?: PlaybackRequirement
+  playbackMembership?: TrackMembership
   // id 是前端列表使用的稳定 id，优先来自酷狗 hash。
   id: string
   // title 是歌曲名。
@@ -143,6 +147,7 @@ export interface KugouRemotePlaylist {
 }
 
 export interface RemotePlaylistTrack {
+  playbackRequirement?: PlaybackRequirement
   id: string
   source: MusicProvider
   title: string

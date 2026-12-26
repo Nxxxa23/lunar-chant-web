@@ -45,8 +45,12 @@ export type RecommendSectionKey = 'vip' | 'private' | 'treasure' | 'trend'
 export type RecommendActiveIndexes = Record<RecommendSectionKey, number>
 
 export interface PersistedUiState {
+  searchProvider?: 'netease' | 'kugou'
+  recommendProvider?: 'netease' | 'kugou'
+  rankingProvider?: 'netease' | 'kugou'
+  recommendIndexesByProvider?: Partial<Record<'netease' | 'kugou', RecommendActiveIndexes>>
+  favoriteFilter?: { provider: 'all' | 'netease' | 'kugou' | 'qq'; query: string }
   scrollMemory: Record<string, number>
-  recommendActiveIndexes: RecommendActiveIndexes
 }
 
 export interface PersistenceDiagnostics {

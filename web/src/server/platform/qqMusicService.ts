@@ -1,9 +1,9 @@
+import type { RemoteList } from '@/shared/contracts'
 import { platformFetch, rejectedPlatformCredential, upstreamFailure } from './request'
 import crypto from 'node:crypto'
 import type {
   KugouLyricsResult,
   RemotePlaylist,
-  RemotePlaylistMutationResult,
   TimedLyricLine,
   Track,
 } from '@/shared/types'
@@ -161,7 +161,7 @@ export async function getQqLyrics(track: Track, cookie: string): Promise<KugouLy
   }
 }
 
-export async function getQqUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemotePlaylist[]> {
+export async function getQqUserPlaylists(cookie: string, fallbackUserId?: string): Promise<RemoteList[]> {
   const ownerUserId = fallbackUserId?.trim() || resolveQqUin(cookie) || createQqFallbackUserId(cookie)
   const response = await qqGet('https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg', {
     _: Date.now().toString(),
@@ -183,30 +183,7 @@ export async function getQqUserPlaylists(cookie: string, fallbackUserId?: string
     hostUin: '0',
     loginUin: ownerUserId.replace(/^o/, ''),
   }, cookie, `https://y.qq.com/portal/profile.html?uin=${ownerUserId}`)
-  const playlists = normalizeQqPlaylists(response.body, ownerUserId)
-
-  return Promise.all(
-    playlists.map(async (playlist) => ({
-      ...playlist,
-      tracks: await getQqPlaylistTracks(playlist.listId, cookie),
-    })),
-  )
-}
-
-export function createQqRemotePlaylist(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，不支持从本地新建或修改远程歌单。'))
-}
-
-export function deleteQqRemotePlaylist(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，不支持从本地删除远程歌单。'))
-}
-
-export function addQqRemotePlaylistTracks(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，爱心收藏只会保存到本地收藏状态。'))
-}
-
-export function removeQqRemotePlaylistTracks(): Promise<RemotePlaylistMutationResult> {
-  return Promise.reject(new Error('QQ 音乐歌单当前只读，爱心取消只会保存到本地收藏状态。'))
+  return normalizeQqPlaylists(response.body, ownerUserId)
 }
 
 async function resolveQqAudioUrl(songMid: string, cookie: string, mediaId?: string) {
@@ -274,26 +251,32 @@ async function getQqLyricFromMusicu(songMid: string, songId: string, cookie: str
   return decodeMaybeBase64(firstString(data.lyric, data.lrc))
 }
 
-async function getQqPlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
-  try {
-    const response = await qqGet('https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg', {
-      type: '1',
-      json: '1',
-      utf8: '1',
-      onlysong: '0',
-      disstid: playlistId,
-      format: 'json',
-      g_tk: '0',
-      loginUin: resolveQqUin(cookie),
-      hostUin: '0',
-      inCharset: 'utf8',
-      outCharset: 'utf-8',
-      notice: '0',
-      platform: 'yqq.json',
-      needNewCode: '0',
-    }, cookie, `https://y.qq.com/n/ryqq/playlist/${playlistId}`)
+export async function getQqPlaylistTracks(playlistId: string, cookie: string): Promise<RemotePlaylist['tracks']> {
+  const response = await qqGet('https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg', {
+    type: '1',
+    json: '1',
+    utf8: '1',
+    onlysong: '0',
+    disstid: playlistId,
+    format: 'json',
+    g_tk: '0',
+    loginUin: resolveQqUin(cookie),
+    hostUin: '0',
+    inCharset: 'utf8',
+    outCharset: 'utf-8',
+    notice: '0',
+    platform: 'yqq.json',
+    needNewCode: '0',
+  }, cookie, `https://y.qq.com/n/ryqq/playlist/${playlistId}`)
 
-    return normalizeQqTracks(response.body).map((track) => ({
+  const root = asRecord(response.body)
+  const detail = Array.isArray(root.cdlist) ? asRecord(root.cdlist[0]) : root
+  const songs = detail.songlist ?? detail.songList ?? detail.songs
+  if (!Array.isArray(songs) || Number(detail.songnum) > songs.length) throw upstreamFailure(502)
+  return songs.map((song) => {
+    const track = normalizeQqSong(song)
+    if (!track) throw upstreamFailure(502)
+    return {
       id: track.id,
       source: 'qq',
       title: track.title,
@@ -304,11 +287,8 @@ async function getQqPlaylistTracks(playlistId: string, cookie: string): Promise<
       qqSongMid: track.qqSongMid,
       qqSongId: track.qqSongId,
       qqMediaMid: track.qqMediaMid,
-    }))
-  } catch (error) {
-    console.warn('[auralis:qq-playlist-tracks-failed]')
-    return []
-  }
+    }
+  })
 }
 
 async function qqGet(url: string, params: Record<string, string>, cookie?: string, referer = 'https://y.qq.com/') {
@@ -410,30 +390,25 @@ function normalizeQqSong(value: unknown): Track | null {
   }
 }
 
-function normalizeQqPlaylists(body: unknown, ownerUserId: string): Omit<RemotePlaylist, 'tracks'>[] {
-  const playlists = findFirstArray(body, ['disslist', 'songlist', 'list', 'playlists', 'data', 'mymusic']) ?? []
-
-  return playlists
-    .map((value): Omit<RemotePlaylist, 'tracks'> | null => {
-      const playlist = asRecord(value)
-      const listId = firstString(playlist.dissid, playlist.tid, playlist.id, playlist.dirid)
-
-      if (!listId) {
-        return null
-      }
-
-      return {
-        id: `qq-playlist:${listId}`,
-        provider: 'qq' as const,
-        title: firstString(playlist.dissname, playlist.name, playlist.title, playlist.dirname) || 'QQ 音乐歌单',
-        description: firstString(playlist.desc, playlist.description) || '从 QQ 音乐同步的只读歌单',
-        coverUrl: firstString(playlist.logo, playlist.picurl, playlist.cover, playlist.coverUrl),
-        listId,
-        globalCollectionId: null,
-        ownerUserId,
-      }
-    })
-    .filter((playlist): playlist is Omit<RemotePlaylist, 'tracks'> => Boolean(playlist))
+function normalizeQqPlaylists(body: unknown, ownerUserId: string): RemoteList[] {
+  const playlists = findFirstArray(body, ['disslist', 'songlist', 'list', 'playlists', 'data', 'mymusic'])
+  if (!playlists) throw upstreamFailure(502)
+  return playlists.map((value) => {
+    const playlist = asRecord(value)
+    const listId = firstString(playlist.dissid, playlist.tid, playlist.id, playlist.dirid)
+    if (!listId) throw upstreamFailure(502)
+    return {
+      provider: 'qq',
+      providerPlaylistId: listId,
+      providerOwnerUserId: ownerUserId,
+      title: firstString(playlist.dissname, playlist.name, playlist.title, playlist.dirname) || 'QQ音乐歌单',
+      description: firstString(playlist.desc, playlist.description) || '',
+      coverUrl: firstString(playlist.logo, playlist.picurl, playlist.cover, playlist.coverUrl) || null,
+      globalCollectionId: null,
+      trackCount: firstNumber(playlist.songnum, playlist.song_cnt, playlist.count) ?? 0,
+      isFavorite: String(playlist.dirid) === '201',
+    }
+  })
 }
 
 function parseQqLrcText(lrcText: string): TimedLyricLine[] {

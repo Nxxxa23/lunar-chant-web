@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AccountContext, Playlist } from '@/shared/contracts'
+import type { AccountContext } from '@/shared/contracts'
 import type { Track } from '@/shared/types'
-import { requestJson } from '@/shared/api/browser'
+import { addMember } from '@/features/favorites/remotePlaylistApi'
 import { fromProviderTrack } from '@/shared/lib/trackContract'
 import { getPlaybackScope } from '../playbackPersistence'
 
 interface PanelOptions {
   account: AccountContext | null
   currentTrack: Track | null
-  playlists: Playlist[]
-  refreshAccount: () => Promise<void>
 }
 
-export function usePlayerPanels({ account, currentTrack, playlists, refreshAccount }: PanelOptions) {
+export function usePlayerPanels({ account, currentTrack }: PanelOptions) {
   const [panel, setPanel] = useState<'queue' | 'settings' | 'playlist' | null>(null)
   const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([])
   const [playlistError, setPlaylistError] = useState<string>()
@@ -38,8 +36,7 @@ export function usePlayerPanels({ account, currentTrack, playlists, refreshAccou
   function handleOpenAddToPlaylistPanel() {
     if (!currentTrack) return
     setPlaylistError(undefined)
-    setSelectedPlaylistIds(playlists.filter((playlist) =>
-      playlist.members.some(({ track }) => track.id === currentTrack.id)).map(({ id }) => id))
+    setSelectedPlaylistIds([])
     setPanel('playlist')
   }
 
@@ -58,14 +55,9 @@ export function usePlayerPanels({ account, currentTrack, playlists, refreshAccou
     setPlaylistError(undefined)
     const targets = [...new Set(selectedPlaylistIds)]
     try {
-      const results = await Promise.allSettled(targets.map((id) => requestJson(
-        '/playlist-snapshots/' + encodeURIComponent(id) + '/tracks/' + encodeURIComponent(track.id),
-        { account, method: 'PUT', json: { present: true, track } },
-      )))
+      const results = await Promise.allSettled(targets.map((id) => addMember(account, id, track)))
       if (getPlaybackScope() !== scope) return
       const failed = targets.filter((_, index) => results[index].status === 'rejected')
-      if (failed.length !== results.length) await refreshAccount()
-      if (getPlaybackScope() !== scope) return
       if (failed.length) {
         setSelectedPlaylistIds(failed)
         setPlaylistError('有 ' + failed.length + ' 个歌单未能更新，请重试。')
@@ -73,7 +65,7 @@ export function usePlayerPanels({ account, currentTrack, playlists, refreshAccou
         closePlayerPanels()
       }
     } catch {
-      if (getPlaybackScope() === scope) setPlaylistError('歌单状态刷新失败，请重试。')
+      if (getPlaybackScope() === scope) setPlaylistError('加入歌单失败，请重试。')
     } finally {
       pending.current = false
       setSavingPlaylists(false)

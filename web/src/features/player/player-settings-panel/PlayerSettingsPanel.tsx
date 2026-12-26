@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Circle, ListMusic, Palette as PaletteIcon, RotateCcw, Settings, Sparkles, Square } from 'lucide-react'
 import type {
+  PlayerLayout,
   LyricAssistMode,
   LyricFontFamily,
   LyricMotionMode,
@@ -21,6 +22,8 @@ const LYRIC_SYNC_OFFSET_STEP_MS = 50
 const LYRIC_SYNC_OFFSET_LIMIT_MS = 500
 
 interface PlayerSettingsPanelProps {
+  layout: PlayerLayout
+  onLayoutChange: (layout: PlayerLayout) => void
   background: AppBackgroundConfig
   backgroundMode: PlayerBackgroundMode
   coverShape: 'circle' | 'square'
@@ -71,6 +74,8 @@ interface PlayerSettingsPanelProps {
 }
 
 export function PlayerSettingsPanel({
+  layout,
+  onLayoutChange,
   background,
   backgroundMode,
   coverShape,
@@ -120,7 +125,7 @@ export function PlayerSettingsPanel({
   onUseGeneratedBackground,
 }: PlayerSettingsPanelProps) {
   return (
-    <aside className={cn(playerPanelClass, isOpen ? 'player-side-panel-open' : 'player-side-panel-closed')}>
+    <aside aria-hidden={!isOpen} inert={!isOpen} className={cn(playerPanelClass, isOpen ? 'player-side-panel-open' : 'player-side-panel-closed')}>
       <PlayerPanelHeader title="播放页设置" onClose={onClose}>
         <Button
           type="button"
@@ -136,6 +141,12 @@ export function PlayerSettingsPanel({
       {error ? <p role="alert" className="mt-2 text-sm text-app-danger">{error}</p> : null}
 
       <div className="space-y-5 overflow-y-auto pr-1 scrollbar-hide">
+        <SettingBlock title="播放页布局">
+          <div className="grid grid-cols-2 gap-2">
+            <PlayerModeButton active={layout === 'cover-left'} icon={<Circle />} label="封面在左" onClick={() => onLayoutChange('cover-left')} />
+            <PlayerModeButton active={layout === 'lyrics-left'} icon={<ListMusic />} label="歌词在左" onClick={() => onLayoutChange('lyrics-left')} />
+          </div>
+        </SettingBlock>
         <SettingBlock title="歌词字体">
           <div className="grid grid-cols-2 gap-2">
             <FontChoiceButton active={lyricFontFamily === 'default'} fontFamily="default" label="默认" onClick={() => onLyricFontFamilyChange('default')} />

@@ -4,44 +4,52 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { MUSIC_ACCOUNTS_ANCHOR } from '@/app/navigation'
 import type { AccountSummary } from '@/shared/contracts'
+import { importProfile } from '@/features/profile/profileStore'
+import { Music2 } from 'lucide-react'
+import { AppDialog } from '@/shared/ui/AppDialog'
+import { CachedImage } from '@/shared/ui/CachedImage'
 import { Button } from '@/shared/ui/button'
 import { KugouLoginPanel, NeteaseLoginPanel, StatusMessages } from './LoginPanels'
 import { authErrorMessage, providerLabels } from './loginSessionUtils'
 import { useAccountState } from './useAccountState'
 import { useNeteaseLoginFlow } from './useNeteaseLoginFlow'
 import { useSmsLoginFlow } from './useSmsLoginFlow'
+import { isQualityProvider, membershipLabels } from '@/shared/lib/playbackQuality'
+import { useMusicMemberships } from './useMusicMemberships'
 
 type Provider = 'netease' | 'kugou'
 type BindingSelection = { provider: Provider; target?: AccountSummary }
 
 export function MusicAccountsSection() {
-  const { session, isSwitching, playerData, switchAccount, removeAccount, logout } = useAccountState()
-  const activeAccountId = session.activeAccount?.id
+  const { session, isSwitching, playerData, removeAccount, logout } = useAccountState()
+  const memberships = useMusicMemberships()
   const dataReady = playerData !== null
   const sectionRef = useRef<HTMLElement>(null)
-  const lastAccountId = useRef(activeAccountId)
   const [selection, setSelection] = useState<BindingSelection | null>(null)
+  const [source, setSource] = useState<AccountSummary | null>(null)
+  const [unlink, setUnlink] = useState<{ account: AccountSummary; revision: number } | null>(null)
   const [pending, setPending] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const disabled = pending || isSwitching
-  const selected = selection?.target ? session.accounts.find((item) => item.id === selection.target?.id) : undefined
-  const showBinding = selection && (!selection.target || selected)
+  const selected = session.accounts.find((item) => item.provider === selection?.provider)
+  const showBinding = selection && selected?.id === selection.target?.id && selected?.credentialVersion === selection.target?.credentialVersion
+  const providers = session.accounts.some((item) => item.provider === 'qq')
+    ? ['netease', 'kugou', 'qq'] as const : ['netease', 'kugou'] as const
 
   useEffect(() => {
-    if (isSwitching) return
-    // 切换账号会恢复新账号的页面滚动位置，操作完成后把管理区带回视口。
-    if (lastAccountId.current !== activeAccountId || window.location.hash === `#${MUSIC_ACCOUNTS_ANCHOR}`) {
+    if (!isSwitching && window.location.hash === `#${MUSIC_ACCOUNTS_ANCHOR}`) {
       sectionRef.current?.scrollIntoView({ block: 'start' })
     }
-    if (!activeAccountId || dataReady) lastAccountId.current = activeAccountId
-  }, [activeAccountId, dataReady, isSwitching])
+  }, [dataReady, isSwitching])
 
   if (!session.user) return null
+  const site = { accountId: session.user.id, revision: session.revision }
 
   async function run(operation: () => Promise<void>, fallback: string) {
     if (disabled) return
     setPending(true)
     setSelection(null)
+    setUnlink(null)
     setErrorMessage(null)
     try {
       await operation()
@@ -54,53 +62,70 @@ export function MusicAccountsSection() {
 
   return (
     <section ref={sectionRef} id={MUSIC_ACCOUNTS_ANCHOR} aria-labelledby="music-accounts-title" tabIndex={-1}
-      className="scroll-mt-5 rounded-app-2xl border border-app-border bg-app-panel/40 p-5 sm:p-7">
+      className="scroll-mt-5 rounded-app-2xl border border-app-border bg-app-panel/40 p-4 sm:p-7">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h3 id="music-accounts-title" className="text-2xl font-semibold tracking-[-0.04em]">账号与音乐平台</h3>
-          <p className="mt-2 text-sm text-app-muted">{session.user.username}</p>
+          <p className="mt-2 truncate text-sm text-app-muted">{session.user.username}</p>
         </div>
         <Button className="rounded-app-pill" disabled={disabled} variant="subtle"
           onClick={() => void run(logout, '退出失败，请重试。')}>退出LunarChant</Button>
       </div>
 
-      <StatusMessages errorMessage={errorMessage} message={null} />
-      <div className="mt-5 flex flex-col gap-3">
-        {session.accounts.length === 0 ? <p className="text-sm text-app-muted">还没有绑定音乐账号。</p> : null}
-        {session.accounts.map((account) => {
-          const current = account.id === session.activeAccount?.id
-          const authorized = account.authorizationStatus === 'AUTHORIZED'
-          const provider = account.provider
+      <StatusMessages errorMessage={errorMessage} message={selection && !showBinding && selected
+        ? providerLabels[selection.provider] + (selection.target ? '重新授权成功。' : '绑定成功。') : null} />
+      <div className="mt-5 grid gap-3">
+        {providers.map((provider) => {
+          const account = session.accounts.find((item) => item.provider === provider)
+          const name = providerLabels[provider]
+          const label = account ? name + ' · ' + (account.nickname || account.providerUserId) : name
+          const membership = isQualityProvider(provider) ? memberships[provider] : undefined
+          const membershipLabel = membership ? membershipLabels[membership.tier] :
+            provider === 'qq' ? account?.vip ? 'VIP会员' : '普通用户' :
+              account?.authorizationStatus === 'AUTHORIZED' ? '正在查询会员等级' : '暂无法确认会员等级'
           return (
-            <article aria-label={`${providerLabels[provider]} · ${account.nickname || account.providerUserId}`}
-              className="flex flex-wrap items-center justify-between gap-4 rounded-app-xl border border-app-border bg-app-panel p-5" key={account.id}>
-              <div>
-                <h4 className="font-medium">{providerLabels[provider]} · {account.nickname || account.providerUserId}</h4>
-                <p className="mt-1 text-sm text-app-muted">
-                  {current ? '当前启用 · ' : ''}{authorized ? '授权可用' : '需要重新授权'}
-                </p>
+            <article aria-label={label} key={provider}
+              className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-app-xl border border-app-border bg-app-panel p-4 sm:p-5">
+              <div className="flex min-w-0 flex-1 basis-48 items-center gap-3">
+                <span className="relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-full bg-app-panel-strong text-app-muted">
+                  <Music2 className="size-5" />
+                  <CachedImage src={account?.avatarUrl} alt="" imageSize={96} className="absolute inset-0 size-full object-cover" />
+                </span>
+                <div className="min-w-0">
+                  <h4 className="truncate font-medium">{label}</h4>
+                  <p className="mt-1 text-sm text-app-muted">
+                    {account ? <>{membershipLabel} · {account.authorizationStatus === 'AUTHORIZED' ? '授权可用' : '需要重新授权'}</> : '未绑定'}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                {!current ? <Button disabled={disabled || !authorized} variant="subtle"
-                  onClick={() => void run(() => switchAccount(account.id), '账号切换失败，请重试。')}>设为当前</Button> : null}
-                {provider !== 'qq' ? <Button disabled={disabled} variant="subtle"
-                  onClick={() => setSelection({ provider, target: account })}>重新授权</Button> : null}
-                <Button disabled={disabled} variant="ghost"
-                  onClick={() => void run(() => removeAccount(account.id), '解绑失败，请重试。')}>解绑</Button>
+                {account?.authorizationStatus === 'AUTHORIZED' ? <Button disabled={disabled} variant="ghost" className="rounded-app-pill"
+                  onClick={() => setSource(account)}>导入资料</Button> : null}
+                {provider !== 'qq' ? <Button disabled={disabled} variant="subtle" className="rounded-app-pill"
+                  onClick={() => setSelection({ provider, target: account })}>{account ? '重新授权' : '绑定' + name}</Button> : null}
+                {account ? <Button disabled={disabled} variant="ghost" className="rounded-app-pill"
+                  onClick={() => setUnlink({ account, revision: session.bindingRevision })}>解绑</Button> : null}
               </div>
             </article>
           )
         })}
       </div>
-
-      <div className="mt-5 flex flex-wrap gap-2">
-        <Button variant="subtle" disabled={disabled} onClick={() => setSelection({ provider: 'netease' })}>绑定网易云</Button>
-        <Button variant="subtle" disabled={disabled} onClick={() => setSelection({ provider: 'kugou' })}>绑定酷狗</Button>
-      </div>
-      {session.accounts.length >= 8 ? <p className="mt-3 text-sm text-app-muted">已绑定8个账号，添加新账号前请先解绑一个。</p> : null}
       {showBinding ? (
         <BindingPanel key={selection.target?.id ?? selection.provider} selection={selection}
           onClose={() => setSelection(null)} />
+      ) : null}
+      {source && session.accounts.some((item) => item.id === source.id && item.credentialVersion === source.credentialVersion && item.authorizationStatus === 'AUTHORIZED') ? (
+        <ImportIdentity source={source} onClose={() => setSource(null)}
+          onSave={(nickname, avatar) => importProfile(site, { provider: source.provider, nickname, avatar })} />
+      ) : null}
+      {unlink && unlink.revision === session.bindingRevision ? (
+        <AppDialog title="解绑音乐账号" onClose={() => setUnlink(null)} footer={<>
+          <Button className="rounded-app-pill" variant="ghost" onClick={() => setUnlink(null)}>取消</Button>
+          <Button className="rounded-app-pill" onClick={() => void run(() => removeAccount(unlink.account.id), '解绑失败，请重试。')}>确认解绑</Button>
+        </>}>
+          <p className="break-words">确定解绑{providerLabels[unlink.account.provider]}账号「{unlink.account.nickname || unlink.account.providerUserId}」吗？</p>
+          <p className="mt-3 text-sm leading-6 text-app-muted">解绑后，所有设备都将停止使用这份授权。本站资料、已导入的歌单、喜欢和听歌记录都会保留。</p>
+        </AppDialog>
       ) : null}
     </section>
   )
@@ -108,6 +133,7 @@ export function MusicAccountsSection() {
 
 function BindingPanel({ selection, onClose }: { selection: BindingSelection; onClose: () => void }) {
   const { isSwitching } = useAccountState()
+  const panel = useRef<HTMLElement>(null)
   const targetId = selection.target?.id
   const sms = useSmsLoginFlow(selection.provider, targetId)
   const qr = useNeteaseLoginFlow(targetId)
@@ -119,15 +145,17 @@ function BindingPanel({ selection, onClose }: { selection: BindingSelection; onC
   })
 
   useEffect(() => {
+    panel.current?.scrollIntoView({ block: 'nearest' })
+    panel.current?.focus({ preventScroll: true })
     const onPageHide = () => cancel()
     window.addEventListener('pagehide', onPageHide)
     return () => window.removeEventListener('pagehide', onPageHide)
   }, [])
 
   return (
-    <section className="mt-6 max-w-lg rounded-app-2xl border border-app-border bg-app-panel-strong p-6">
+    <section tabIndex={-1} ref={panel} className="mt-6 max-w-lg scroll-mb-28 rounded-app-2xl border border-app-border bg-app-panel-strong p-3 sm:p-6">
       <div className="flex items-center justify-between gap-4">
-        <h4 className="text-lg font-semibold">{selection.target
+        <h4 className="truncate text-lg font-semibold">{selection.target
           ? `重新授权 ${selection.target.nickname || selection.target.providerUserId}`
           : `绑定${providerLabels[selection.provider]}`}</h4>
         <Button variant="ghost" onClick={onClose}>关闭</Button>
@@ -137,5 +165,42 @@ function BindingPanel({ selection, onClose }: { selection: BindingSelection; onC
           glassButtonClass={glassButtonClass} glassInputClass={glassInputClass} />
         : <KugouLoginPanel login={sms} glassButtonClass={glassButtonClass} glassInputClass={glassInputClass} />}
     </section>
+  )
+}
+
+function ImportIdentity({ source, onClose, onSave }: {
+  source: AccountSummary
+  onClose: () => void
+  onSave: (nickname: boolean, avatar: boolean) => Promise<void>
+}) {
+  const [nickname, setNickname] = useState(Boolean(source.nickname))
+  const [avatar, setAvatar] = useState(Boolean(source.avatarUrl))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function save() {
+    if (busy) return
+    setBusy(true)
+    try {
+      await onSave(nickname, avatar)
+      onClose()
+    } catch (reason) {
+      setError(authErrorMessage(reason, '资料导入失败，请重试。'))
+      setBusy(false)
+    }
+  }
+  return (
+    <AppDialog title={'从' + providerLabels[source.provider] + '导入资料'} onClose={onClose} busy={busy} footer={<>
+      <Button className="rounded-full" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+      <Button className="rounded-full" disabled={busy || (!avatar && !nickname)} onClick={() => void save()}>确认导入</Button>
+    </>}>
+      <p className="mb-4 text-sm text-app-muted">勾选的内容将替换本站资料，登录用户名保持不变。</p>
+      <label className="flex min-h-12 items-center gap-3"><input type="checkbox" disabled={busy || !source.nickname} checked={nickname} onChange={(event) => setNickname(event.target.checked)} />
+        昵称<span className="min-w-0 flex-1 truncate text-app-muted">{source.nickname || '暂无昵称'}</span>
+      </label>
+      <label className="flex min-h-12 items-center gap-3"><input type="checkbox" disabled={busy || !source.avatarUrl} checked={avatar} onChange={(event) => setAvatar(event.target.checked)} />
+        头像{source.avatarUrl ? <CachedImage className="size-10 rounded-full object-cover" alt="" src={source.avatarUrl} /> : <span className="text-app-muted">暂无头像</span>}
+      </label>
+      <StatusMessages errorMessage={error} message={null} />
+    </AppDialog>
   )
 }
