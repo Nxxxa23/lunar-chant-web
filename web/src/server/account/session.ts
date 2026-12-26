@@ -83,7 +83,7 @@ export function logout(request: Request): Promise<Response> {
         SESSION_COOKIE,
         "",
         "/",
-        true,
+        0,
       );
       return response;
     }),

@@ -381,6 +381,43 @@ test("registration issues a session only after Java accepts and errors leave the
   );
 });
 
+test("only a successful opted-in login issues a persistent session cookie", async (t) => {
+  const { calls } = fakeBackend(t);
+  const login = (rememberMe: unknown, password = "fixture password") =>
+    authenticate(
+      request("/auth/login", "POST", {
+        json: { username: "moonlistener", password, rememberMe },
+      }),
+      "login",
+    );
+
+  const invalid = await login("true");
+  await expectError(invalid, 400, "INVALID_REQUEST");
+  assert.deepEqual(invalid.headers.getSetCookie(), []);
+  assert.equal(calls.length, 0);
+
+  const failed = await login(true, "wrong password");
+  await expectError(failed, 401, "INVALID_CREDENTIALS");
+  assert.deepEqual(failed.headers.getSetCookie(), []);
+
+  for (const rememberMe of [undefined, false, true]) {
+    const response = await login(rememberMe);
+    assert.equal(response.status, 200);
+    const site = cookie(response, "lunarchant_session");
+    const header = response.headers
+      .getSetCookie()
+      .find((value) => value.startsWith(site));
+    const attributes = rememberMe
+      ? "; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=2592000"
+      : "; Path=/; HttpOnly; SameSite=Lax; Secure";
+    assert.equal(header, site + attributes);
+    assert.deepEqual(calls.at(-1)?.body, {
+      username: "moonlistener",
+      password: "fixture password",
+    });
+  }
+});
+
 async function signedBrowser(
   sessions: Map<string, SessionView>,
   token: string,

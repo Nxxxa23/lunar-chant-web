@@ -81,7 +81,8 @@ export function LoginPage({ register = false }: { register?: boolean }) {
     setPending(true)
     try {
       const authenticated = await requestJson<SessionView>(register ? '/auth/register' : '/auth/login', {
-        method: 'POST', json: { username, password },
+        method: 'POST',
+        json: register ? { username, password } : { username, password, rememberMe: form.has('rememberMe') },
       })
       setSubmitted(true)
       acceptLogin(authenticated)
@@ -152,6 +153,12 @@ export function LoginPage({ register = false }: { register?: boolean }) {
                 required
                 type="password"
               />
+            </label>
+          ) : null}
+          {!register ? (
+            <label className={styles.rememberMe}>
+              <input disabled={busy} name="rememberMe" type="checkbox" />
+              自动登录
             </label>
           ) : null}
         </div>

@@ -122,13 +122,13 @@ export function writeCookie(
   name: string,
   value: string,
   path: string,
-  remove = false,
+  maxAge?: number,
 ): void {
   response.headers.append(
     "Set-Cookie",
     `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax` +
       (origin.protocol === "https:" ? "; Secure" : "") +
-      (remove ? "; Max-Age=0" : ""),
+      (maxAge === undefined ? "" : `; Max-Age=${maxAge}`),
   );
 }
 

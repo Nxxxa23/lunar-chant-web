@@ -142,6 +142,11 @@ for (const speed of ["ready", "slow"] as const) {
       route.fulfill({ json: current }),
     );
     await page.route("**/api/v1/auth/login", (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        username: "moonlistener",
+        password: "fixture password",
+        rememberMe: speed === "ready",
+      });
       current = neteaseSession;
       return route.fulfill({ json: current });
     });
@@ -158,6 +163,9 @@ for (const speed of ["ready", "slow"] as const) {
     const form = page.getByRole("form", { name: "登录" });
     await form.getByLabel("用户名").fill("moonlistener");
     await form.getByLabel("密码", { exact: true }).fill("fixture password");
+    const rememberMe = form.getByRole("checkbox", { name: "自动登录" });
+    await expect(rememberMe).not.toBeChecked();
+    if (speed === "ready") await rememberMe.check();
     await form.getByRole("button", { name: "登录", exact: true }).click();
 
     try {

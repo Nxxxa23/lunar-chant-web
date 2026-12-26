@@ -180,7 +180,27 @@
     inset 0 1px 2px rgb(255 255 255 / 10%);
 }
 
+.rememberMe {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 32px;
+  color: #e4e2e0;
+  color-scheme: dark;
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+
+.rememberMe input {
+  width: 16px;
+  height: 16px;
+  accent-color: #f5f4f3;
+  cursor: inherit;
+}
+
 .input:focus-visible,
+.rememberMe input:focus-visible,
 .submit:focus-visible,
 .switchMode a:focus-visible,
 .credit a:focus-visible {

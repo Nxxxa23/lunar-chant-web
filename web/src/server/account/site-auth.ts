@@ -5,10 +5,16 @@ import { getPublicSession, internalRequest, SESSION_COOKIE, sessionView } from "
 import { AccountHttpError, accountResponse, invalidRequest, jsonObject, publicOrigin, readCookie, requestIdFor, writeCookie } from "./http";
 import { changeBrowserSession, issueBrowserCookie, newToken } from "./prelogin";
 
+const REMEMBER_ME_MAX_AGE = 30 * 24 * 60 * 60;
+
 export function authenticate(request: Request, mode: "register" | "login"): Promise<Response> {
   return accountResponse(request, async () => {
-    const { username, password } = await jsonObject(request);
+    const { username, password, rememberMe } = await jsonObject(request);
     if (typeof username !== "string" || typeof password !== "string") throw invalidRequest();
+    if (mode === "login" && rememberMe !== undefined && typeof rememberMe !== "boolean") {
+      throw invalidRequest();
+    }
+    const maxAge = mode === "login" && rememberMe === true ? REMEMBER_ME_MAX_AGE : undefined;
     return changeBrowserSession(request, async (browser) => {
       const requestId = requestIdFor(request);
       const current = await getPublicSession(request);
@@ -25,7 +31,7 @@ export function authenticate(request: Request, mode: "register" | "login"): Prom
       }));
       if (browser) browser.signedIn = true;
       const response = Response.json(result, { status: mode === "register" ? 201 : 200 });
-      writeCookie(response, publicOrigin(request), SESSION_COOKIE, token, "/");
+      writeCookie(response, publicOrigin(request), SESSION_COOKIE, token, "/", maxAge);
       issueBrowserCookie(request, response);
       return response;
     }, true);
