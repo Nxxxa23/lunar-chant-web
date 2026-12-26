@@ -4,7 +4,7 @@ import type { TimedLyricLine, Track } from '@/shared/types'
 import { loadTrackLyricsForSession } from '../playerLyricsApi'
 import { useAccountState } from '@/features/auth/useAccountState'
 import { usePlayerStore } from '../playerStore'
-import { ApiError } from '@/shared/api/browser'
+import { getErrorMessage } from '@/shared/lib/error'
 
 const USER_SCROLL_RESUME_DELAY = 3000
 const LYRIC_EDGE_PADDING = 80
@@ -56,7 +56,7 @@ export function useFullscreenLyrics({
     const controller = new AbortController()
     void loadTrackLyricsForSession(track, currentSession, controller.signal).then(
       (lyrics) => ({ lyrics }),
-      (error: unknown) => ({ lyrics: [], error: error instanceof ApiError ? error.message : '歌词加载失败，请重试。' }),
+      (error: unknown) => ({ lyrics: [], error: getErrorMessage(error, '歌词加载失败，请重试。', '加载歌词') }),
     ).then((result) => {
       if (!controller.signal.aborted) {
         if (resumeAutoScrollTimer.current) window.clearTimeout(resumeAutoScrollTimer.current)

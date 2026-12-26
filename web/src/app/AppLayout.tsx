@@ -58,7 +58,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
               </h1>
             </ViewTransition>
             <Button asChild variant="ghost" size="icon" className="auth-entry-nav app-region-no-drag">
-              <Link href="/settings" aria-label="打开设置">
+              <Link
+                href="/settings"
+                aria-label="打开设置"
+                transitionTypes={pathname === '/settings' ? undefined : ['browse-page']}
+              >
                 <Settings />
               </Link>
             </Button>

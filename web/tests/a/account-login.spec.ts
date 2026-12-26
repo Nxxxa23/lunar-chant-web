@@ -173,6 +173,14 @@ const accountRoutes = /\/api\/v1\/(?:auth\/attempts|session)(?:\/|$)/;
 
 test.beforeEach(async ({ page }) => {
   await interceptAccountData(page);
+  await page.route("**/api/v1/music/membership?*", (route) => {
+    const provider = new URL(route.request().url()).searchParams.get(
+      "provider",
+    );
+    return route.fulfill({
+      json: { tier: provider === "netease" ? "netease-vip" : "none" },
+    });
+  });
   await page.route(/\/api\/v1\/(?:playlists)$/, async (route) => {
     expect(route.request().headers()["x-account-id"]).toBeTruthy();
     expect(route.request().headers()["x-session-revision"]).toBeTruthy();
@@ -246,8 +254,8 @@ test("QR polls immediately, shows confirmation and expiry, then returns to the c
   });
 
   await page.goto("/settings/accounts");
-  const dialog = page.locator("main");
-  await dialog.getByRole("button", { name: "绑定网易云", exact: true }).click();
+  await page.getByRole("button", { name: "绑定网易云", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "绑定网易云" });
   await dialog.getByRole("button", { name: "扫码授权", exact: true }).click();
   await dialog.getByRole("button", { name: "生成二维码" }).click();
   await expect(dialog.getByAltText("网易云授权二维码")).toBeVisible();
@@ -257,9 +265,73 @@ test("QR polls immediately, shows confirmation and expiry, then returns to the c
   await expect(dialog.getByText("已扫码，请在手机上确认授权。")).toBeVisible();
   await expect(dialog.getByText("二维码已过期，请刷新后重试。")).toBeVisible();
   await dialog.getByRole("button", { name: "刷新二维码" }).click();
-  await expect(dialog.getByText("网易云绑定成功。")).toBeVisible();
+  const notice = page
+    .getByRole("region", { name: "操作提示" })
+    .getByRole("status")
+    .filter({ hasText: "网易云绑定成功。" });
+  await expect(notice).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("region", { name: "账号与音乐平台" })
+      .getByText("网易云绑定成功。"),
+  ).toHaveCount(0);
+  await notice.getByRole("button", { name: "关闭提示" }).click();
+  await expect(notice).toHaveCount(0);
   await expect(page).toHaveURL(/\/profile#music-accounts$/);
   expect(polls).toBe(3);
+});
+
+test("opening and dismissing the binding dialog preserves the page position and resets the form", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  let canceled = false;
+  await page.route(accountRoutes, (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/v1/session")
+      return route.fulfill({ json: signedIn });
+    if (route.request().method() === "DELETE") {
+      expect(pathname).toBe("/api/v1/auth/attempts/dismissed-sms");
+      canceled = true;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: attempt("dismissed-sms", "sms_sent") });
+  });
+  await page.goto("/profile#music-accounts");
+  const trigger = page.getByRole("button", { name: "绑定网易云", exact: true });
+  const section = page.getByRole("region", { name: "账号与音乐平台" });
+  await trigger.scrollIntoViewIfNeeded();
+  const initialLayout = await section.evaluate((element) => ({
+    top: element.getBoundingClientRect().top,
+    height: element.getBoundingClientRect().height,
+  }));
+  await trigger.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "绑定网易云" });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate((element) => element.matches(":modal"))).toBe(
+    true,
+  );
+  expect(await dialog.evaluate((element) => element.getAnimations())).toEqual(
+    [],
+  );
+  expect(
+    await section.evaluate((element) => ({
+      top: element.getBoundingClientRect().top,
+      height: element.getBoundingClientRect().height,
+    })),
+  ).toEqual(initialLayout);
+  await dialog.getByPlaceholder("请输入绑定手机号").fill("13800138000");
+  await dialog.getByRole("button", { name: "获取验证码" }).click();
+  await expect(dialog.getByText("网易云验证码已发送。")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect.poll(() => canceled).toBe(true);
+  await trigger.click();
+  await expect(dialog.getByPlaceholder("请输入绑定手机号")).toHaveValue("");
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await expect(dialog).toBeHidden();
 });
 
 test("a lost server-side QR attempt is renewed once", async ({ page }) => {
@@ -361,13 +433,25 @@ test("Kugou retries the slider after cancellation and sends only the public chal
       ) {}
       show() {
         if (this.appId !== "fixture-app") throw new Error("Unexpected appId");
-        if (++opens === 1) this.callback({ ret: 2 });
-        else
-          this.callback({
-            ret: 0,
-            ticket: "fixture-ticket",
-            randstr: "fixture-rand",
-          });
+        const challenge = document.createElement("button");
+        const first = ++opens === 1;
+        challenge.textContent = first ? "取消测试滑块" : "完成测试滑块";
+        challenge.style.cssText =
+          "position:fixed;top:40%;left:40%;z-index:99999";
+        challenge.onclick = () => {
+          challenge.remove();
+          this.callback(
+            first
+              ? { ret: 2 }
+              : {
+                  ret: 0,
+                  ticket: "fixture-ticket",
+                  randstr: "fixture-rand",
+                },
+          );
+        };
+        document.body.append(challenge);
+        challenge.focus();
       }
     };
   });
@@ -406,10 +490,16 @@ test("Kugou retries the slider after cancellation and sends only the public chal
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByText("等待安全验证")).toBeVisible();
   await page.getByRole("button", { name: "打开滑块" }).click();
+  const cancelChallenge = page.getByRole("button", { name: "取消测试滑块" });
+  await expect(cancelChallenge).toBeFocused();
+  await cancelChallenge.click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "已取消或未完成腾讯滑块验证。" }),
+    page
+      .getByRole("alert")
+      .filter({ hasText: "已关闭腾讯滑块，请重新打开验证。" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "打开滑块" }).click();
+  await page.getByRole("button", { name: "完成测试滑块" }).click();
   await expect(page.getByText("验证码已发送，请查看手机短信。")).toBeVisible();
   await page.getByPlaceholder("请输入短信验证码").fill("123456");
   await page.getByRole("button", { name: "授权酷狗" }).click();
@@ -464,25 +554,29 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
   page,
 }) => {
   await page.setViewportSize({ width: 760, height: 760 });
+  let session = { ...signedIn, accounts: [qq], revision: 1 };
+  let unlinkAttempts = 0;
   await page.route(accountRoutes, async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/v1/session") {
-      return route.fulfill({
-        json: { ...signedIn, accounts: [qq], revision: 1 },
-      });
+      return route.fulfill({ json: session });
     }
     if (pathname.endsWith("/accounts/11")) {
       expect(route.request().headers()["x-account-id"]).toBe("1");
       expect(route.request().headers()["x-session-revision"]).toBe("1");
       expect(route.request().headers()["x-binding-revision"]).toBe("1");
-      return route.fulfill({
-        json: {
-          ...signedIn,
-          bindingRevision: 2,
-          accounts: [qq],
-          revision: 1,
-        },
-      });
+      if (++unlinkAttempts === 1) {
+        return route.fulfill({
+          status: 503,
+          json: {
+            code: "SERVICE_UNAVAILABLE",
+            message: "解绑失败，请重试。",
+            requestId: "unlink-fixture",
+          },
+        });
+      }
+      session = { ...session, bindingRevision: 2, accounts: [qq] };
+      return route.fulfill({ json: session });
     }
     const payload = route.request().postDataJSON();
     if (pathname.endsWith("/verify")) {
@@ -491,17 +585,18 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
           status: 400,
           json: {
             code: "INVALID_CODE",
-            message: "短信验证码错误。",
+            message: "网易云验证码错误或已过期，请重新获取验证码。",
             requestId: "fixture",
+            platform: {
+              operation: "netease-sms-captcha-verify",
+              sdkStatus: 503,
+              upstreamCode: 503,
+              upstreamMessage: "验证码错误",
+            },
           },
         });
       }
-      const session = {
-        ...signedIn,
-        bindingRevision: 1,
-        accounts: [netease, qq],
-        revision: 1,
-      };
+      session = { ...session, bindingRevision: 1, accounts: [netease, qq] };
       return route.fulfill({
         json: attempt("netease-sms", "confirmed", { session }),
       });
@@ -521,11 +616,33 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
   await expect(page.getByText("网易云验证码已发送。")).toBeVisible();
   const code = page.getByPlaceholder("请输入短信验证码");
   const submit = page.getByRole("button", { name: "授权网易云" });
+  const diagnostic = page.waitForEvent(
+    "console",
+    (message) =>
+      message.text().startsWith("[LunarChant API] ") &&
+      message.text().includes("INVALID_CODE"),
+  );
   await code.fill("123400");
   await submit.click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "短信验证码错误。" }),
+    page.getByRole("alert").filter({ hasText: "网易云验证码错误或已过期" }),
   ).toBeVisible();
+  expect(
+    JSON.parse((await diagnostic).text().slice("[LunarChant API] ".length)),
+  ).toEqual({
+    method: "POST",
+    path: "/api/v1/auth/attempts/netease-sms/verify",
+    status: 400,
+    code: "INVALID_CODE",
+    message: "网易云验证码错误或已过期，请重新获取验证码。",
+    requestId: "fixture",
+    platform: {
+      operation: "netease-sms-captcha-verify",
+      sdkStatus: 503,
+      upstreamCode: 503,
+      upstreamMessage: "验证码错误",
+    },
+  });
   await code.fill("123456");
   await submit.click();
   await expect(
@@ -545,6 +662,11 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
     .getByRole("article", { name: "网易云 · 测试网易云" })
     .getByRole("button", { name: "解绑" });
   await expect(unlink).toBeFocused();
+  await unlink.click();
+  await confirm.getByRole("button", { name: "确认解绑" }).click();
+  await expect(
+    page.getByRole("region", { name: "操作提示" }).getByRole("alert"),
+  ).toHaveText("解绑失败，请重试。（请求编号 unlink-fixture）");
   await unlink.click();
   await confirm.getByRole("button", { name: "确认解绑" }).click();
   await expect(
@@ -568,7 +690,7 @@ test("Netease SMS retries a bad code and retains other saved accounts after unli
 test("reauthorization targets only the expired provider and keeps the site identity", async ({
   page,
 }) => {
-  const pair = {
+  let pair: SessionView = {
     ...signedIn,
     accounts: [
       { ...netease, vip: true },
@@ -580,6 +702,17 @@ test("reauthorization targets only the expired provider and keeps the site ident
     const req = route.request();
     if (req.url().endsWith("/session")) return route.fulfill({ json: pair });
     if (req.method() === "DELETE") return route.fulfill({ status: 204 });
+    if (req.url().endsWith("/verify")) {
+      expect(req.postDataJSON()).toEqual({ code: "123456" });
+      pair = {
+        ...pair,
+        bindingRevision: 3,
+        accounts: [pair.accounts[0], { ...kugou, credentialVersion: "2" }],
+      };
+      return route.fulfill({
+        json: attempt("renew", "confirmed", { session: pair }),
+      });
+    }
     expect(req.headers()["x-account-id"]).toBe("1");
     expect(req.headers()["x-binding-revision"]).toBe("2");
     expect(req.postDataJSON()).toEqual({
@@ -592,7 +725,7 @@ test("reauthorization targets only the expired provider and keeps the site ident
   });
   await page.goto("/profile#music-accounts");
   await expect(page.getByRole("article", { name: /网易云/ })).toContainText(
-    "VIP会员 · 授权可用",
+    "黑胶VIP · 授权可用",
   );
   const expired = page.getByRole("article", { name: /酷狗/ });
   await expect(expired).toContainText("需要重新授权");
@@ -603,6 +736,12 @@ test("reauthorization targets only the expired provider and keeps the site ident
   await page.getByPlaceholder("请输入绑定手机号").fill("13800138000");
   await page.getByRole("button", { name: "获取验证码" }).click();
   await expect(page.getByText("验证码已发送，请查看手机短信。")).toBeVisible();
+  await page.getByPlaceholder("请输入短信验证码").fill("123456");
+  await page.getByRole("button", { name: "授权酷狗" }).click();
+  await expect(
+    page.getByRole("region", { name: "操作提示" }).getByRole("status"),
+  ).toHaveText("酷狗重新授权成功。");
+  await expect(expired).toContainText("授权可用");
   await expect(
     page.getByRole("link", { name: /打开个人主页 · moonlistener/ }),
   ).toBeVisible();

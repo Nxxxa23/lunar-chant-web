@@ -5,6 +5,7 @@ import { toViewTrack } from '@/shared/lib/trackContract'
 interface RecommendSongListProps {
   currentTrackId?: string
   loading: boolean
+  error?: string
   resolvingTrackId: string | null
   title: string
   tracks: Track[]
@@ -14,6 +15,7 @@ interface RecommendSongListProps {
 export function RecommendSongList({
   currentTrackId,
   loading,
+  error,
   resolvingTrackId,
   title,
   tracks,
@@ -24,10 +26,11 @@ export function RecommendSongList({
       <div className="mb-4 flex items-end justify-between gap-4">
         <div>
           <h3 className="text-xl font-semibold">{title}</h3>
-          <p className="mt-1 min-h-5 text-sm text-app-muted">{loading ? null : `${tracks.length} 首歌曲`}</p>
+          <p className="mt-1 min-h-5 text-sm text-app-muted">{loading || (error && !tracks.length) ? null : `${tracks.length} 首歌曲`}</p>
         </div>
       </div>
 
+      {error && <p role="alert" className="mb-4 break-words text-sm text-app-muted">{error}</p>}
       {loading ? (
         <div aria-hidden="true" className="grid gap-2">
           {[0, 1, 2].map((row) => <div key={row} className="h-16 rounded-app-xl bg-app-panel" />)}
@@ -46,7 +49,7 @@ export function RecommendSongList({
             />
           ))}
         </div>
-      ) : (
+      ) : !error && (
         <div className="flex min-h-56 items-center justify-center rounded-app-2xl bg-app-panel-strong text-sm text-app-muted">
           暂无歌曲
         </div>

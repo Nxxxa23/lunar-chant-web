@@ -115,14 +115,14 @@ export function useNeteaseLoginFlow(targetAccountId?: string) {
       setMessage(null)
       setErrorMessage(authErrorMessage(error, checking
         ? '网易云二维码状态检查失败，请刷新二维码后重试。'
-        : '网易云二维码生成失败，请稍后再试。'))
+        : '网易云二维码生成失败，请稍后再试。', checking ? '检查网易云扫码状态' : '获取网易云二维码'))
     } finally {
       if (!signal.aborted) setIsLoading(false)
     }
   }
 
   return {
-    cancelLogin, errorMessage, isLoading,
+    cancelAttempt: attempt.cancel, cancelLogin, errorMessage, isLoading,
     message, qrImage, startNeteaseQrLogin,
   }
 }

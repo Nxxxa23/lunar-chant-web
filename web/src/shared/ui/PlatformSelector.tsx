@@ -1,9 +1,8 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
-import type { DiscoveryProvider } from '@/shared/contracts'
+import type { DiscoveryProvider, MusicProvider } from '@/shared/contracts'
 import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import { cn } from '@/shared/lib/utils'
-import { Button } from './button'
 
 const options = ['netease', 'kugou'] as const
 
@@ -18,11 +17,53 @@ type PlatformSelectorProps = {
 export function PlatformSelector({ label, value, change, compact, onOpen }: PlatformSelectorProps) {
   if (compact) return <PlatformDropdown label={label} value={value} change={change} onOpen={onOpen} />
 
+  return <PlatformSegments label={label} value={value} providers={options} change={change} />
+}
+
+export function PlatformSegments<T extends MusicProvider | 'all'>({ label, value, providers, change }: {
+  label: string
+  value: T
+  providers: readonly T[]
+  change: (next: T) => void
+}) {
+  const group = useRef<HTMLDivElement>(null)
+  const indicator = useRef<HTMLSpanElement>(null)
+  const selectedButton = useRef<HTMLButtonElement>(null)
+  const previousValue = useRef(value)
+
+  useLayoutEffect(() => {
+    const container = group.current
+    const pill = indicator.current
+    const button = selectedButton.current
+    if (!container || !pill || !button) return
+
+    const align = () => {
+      pill.style.width = button.offsetWidth + 'px'
+      pill.style.transform = 'translateX(' + button.offsetLeft + 'px)'
+    }
+
+    pill.toggleAttribute('data-slide', previousValue.current !== value)
+    previousValue.current = value
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(container)
+    observer.observe(button)
+    return () => observer.disconnect()
+  }, [value])
+
   return (
-    <div role="group" aria-label={label} className="inline-flex rounded-app-pill border border-app-border bg-app-panel p-1">
-      {options.map((provider) => (
-        <Button key={provider} variant={value === provider ? 'default' : 'ghost'} size="sm" className="rounded-app-pill"
-          aria-pressed={value === provider} onClick={() => change(provider)}>{getMusicProviderLabel(provider)}</Button>
+    <div ref={group} role="group" aria-label={label} className="relative isolate inline-flex rounded-app-pill border border-app-border bg-app-panel p-1">
+      <span ref={indicator} aria-hidden="true"
+        className="pointer-events-none absolute left-0 top-1 h-8 rounded-app-pill bg-control-solid-bg shadow-app-panel transition-none duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-safe:data-[slide]:transition-[transform,width]" />
+      {providers.map((provider) => (
+        <button key={provider} ref={value === provider ? selectedButton : undefined} type="button"
+          className={cn(
+            'relative z-10 flex h-8 items-center justify-center whitespace-nowrap rounded-app-pill border border-transparent px-3 transition-colors motion-reduce:transition-none',
+            value === provider ? 'text-control-solid-text' : 'text-app-muted hover:text-app-text',
+          )}
+          aria-pressed={value === provider} onClick={() => change(provider)}>
+          {provider === 'all' ? '全部' : getMusicProviderLabel(provider)}
+        </button>
       ))}
     </div>
   )

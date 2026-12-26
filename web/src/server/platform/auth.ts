@@ -30,12 +30,14 @@ function confirmed(attempt: AuthAttempt, session: AuthSession, context: Platform
 async function sendKugouSms(attempt: AuthAttempt, context: PlatformAuthContext, phone: string): Promise<PlatformAuthResult> {
   const result = await sendKugouCaptcha(phone)
   if (!result.requiresVerification) {
-    return publicState(attempt, { flow: context.flow, phone }, result.ok ? 'sms_sent' : 'failed')
+    if (!result.ok) throw new PlatformError(502, 'UPSTREAM_REQUEST_REJECTED', '酷狗未确认验证码是否已发送，请稍后重试。')
+    return publicState(attempt, { flow: context.flow, phone }, 'sms_sent')
   }
-  if (!result.ssaCode) return publicState(attempt, context, 'failed')
+  if (!result.ssaCode) throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗要求安全验证，但没有返回本次验证信息，请重新获取验证码。')
 
   const info = await getKugouVerifyInfo(result.ssaCode)
-  if (info.vType !== 23 || !info.txAppId) return publicState(attempt, context, 'failed')
+  if (info.vType !== 23) throw new PlatformError(403, 'CHALLENGE_UNSUPPORTED', '酷狗要求使用另一种安全验证，请先在酷狗音乐客户端确认账号状态。')
+  if (!info.txAppId) throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未提供滑块配置，请重新获取验证码。')
   const challenge = { vType: info.vType, txAppId: info.txAppId }
   return {
     attempt: { ...attempt, status: 'challenge_required', challenge },
@@ -73,8 +75,8 @@ export async function startAuth({ provider, flow, phone }: { provider: MusicProv
   }
   const context = { flow, phone: mobile }
   if (provider === 'kugou') return sendKugouSms(attempt, context, mobile)
-  const result = await sendNeteaseCaptcha(mobile)
-  return publicState(attempt, context, result.ok ? 'sms_sent' : 'failed')
+  await sendNeteaseCaptcha(mobile)
+  return publicState(attempt, context, 'sms_sent')
 }
 
 function isExpired(attempt: AuthAttempt) {

@@ -1,7 +1,5 @@
 'use client'
 
-import Link from 'next/link'
-import { MUSIC_ACCOUNTS_PATH } from '@/app/navigation'
 import { Headphones, ImageIcon, Moon, Palette, RotateCcw, Sun, Upload } from 'lucide-react'
 import { useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { normalizeColorInput } from '@/shared/lib/color'
@@ -110,12 +108,6 @@ function SettingsForm({ enabled }: { enabled: boolean }) {
         <Button type="button" variant="subtle" className="app-region-no-drag rounded-app-pill" disabled={!enabled} onClick={() => { uploadSequence.current++; setUploadError(null); resetSettings() }}>
           <RotateCcw />
           重置设置
-        </Button>
-      </div>
-
-      <div className="mt-5">
-        <Button asChild variant="subtle" className="rounded-app-pill">
-          <Link href={MUSIC_ACCOUNTS_PATH} transitionTypes={['browse-page']}>账号与音乐平台</Link>
         </Button>
       </div>
 

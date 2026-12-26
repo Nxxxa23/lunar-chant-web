@@ -19,6 +19,7 @@ type PlayTrackInput = {
   queue: Track[]
   index?: number
   onResolvingChange?: (trackId: string | null) => void
+  onPlaybackFailure?: (error: ApiError) => void
 }
 
 let activeSelection: AbortController | undefined
@@ -27,7 +28,7 @@ export function usePlayerActions() {
   const localSelection = useRef<AbortController | null>(null)
   const { session, isHydrated, isSwitching } = useAccountState()
 
-  async function playTrackFromQueue({ track, queue, index, onResolvingChange }: PlayTrackInput): Promise<Track> {
+  async function playTrackFromQueue({ track, queue, index, onResolvingChange, onPlaybackFailure }: PlayTrackInput): Promise<Track> {
     const scope = getPlaybackScope()
     const current = session.accounts.find((binding) => binding.provider === track.provider)
     if (!scope || !isHydrated || isSwitching || scope.account.accountId !== session.user?.id || scope.account.revision !== session.revision) {
@@ -68,10 +69,11 @@ export function usePlayerActions() {
       if (error instanceof ApiError && (error.code === 'PLATFORM_REAUTH_REQUIRED' || error.code === 'PLATFORM_ACCOUNT_REQUIRED')) {
         playbackUnavailable(track.provider, false, error.code === 'PLATFORM_REAUTH_REQUIRED')
       } else {
+        if (error instanceof ApiError) onPlaybackFailure?.(error)
         const failure = playbackFailure(error, '这首歌暂时无法播放')
         notify({ message: failure.message, tone: 'error', action: failure.retry ? {
           label: '重试', run: () => {
-            if (getPlaybackScope() === scope) void playTrackFromQueue({ track, queue, index }).catch(() => {})
+            if (getPlaybackScope() === scope) void playTrackFromQueue({ track, queue, index, onPlaybackFailure }).catch(() => {})
           },
         } : undefined })
       }

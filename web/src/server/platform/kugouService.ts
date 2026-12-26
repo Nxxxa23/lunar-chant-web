@@ -1,6 +1,7 @@
 import type { RemoteList } from '@/shared/contracts'
-import { PlatformError, platformFetch, rejectedPlatformCredential, isRejectedPlatformCredential, reportPlatformFailure, upstreamFailure } from './request'
+import { PlatformError, platformFetch, rejectedPlatformCredential, isRejectedPlatformCredential, reportPlatformFailure } from './request'
 import { explicitPlaybackRestriction, sourceUnavailable } from './playbackErrors'
+import { kugouFailure } from './kugouErrors'
 import { getQualityOption, qualityCandidates, type MusicMembership, type PlaybackQuality } from '@/shared/lib/playbackQuality'
 import { membershipFromPlaybackMessage } from '@/shared/lib/trackContract'
 import crypto from 'node:crypto'
@@ -55,6 +56,7 @@ const VERIFY_SIMULATE_RSA_KEY = [
 const VERIFY_SIMULATE_AES_IV = 'kugousecurity123'
 
 interface KugouResponse {
+  httpStatus?: number
   status: number
   body: Record<string, unknown>
   cookies: string[]
@@ -99,7 +101,8 @@ export async function sendKugouCaptcha(mobile: string): Promise<KugouCaptchaResu
     allowStatusError: true,
   })
 
-  const errorCode = pickNumber(response.body, ['error_code'])
+  const details = kugouDetails('kugou-sms-send', response.body, response.httpStatus)
+  const errorCode = details.upstreamCode
 
   if (errorCode === 20028 && response.headers?.ssaCode) {
     const simulate = await generateSidEdt({
@@ -119,8 +122,8 @@ export async function sendKugouCaptcha(mobile: string): Promise<KugouCaptchaResu
     }
   }
 
-  if (response.status !== 200) {
-    throw new Error(pickMessage(response.body) ?? '酷狗验证码接口请求失败')
+  if (response.status !== 200 || details.upstreamState === 0) {
+    throw kugouFailure(details)
   }
 
   return {
@@ -209,6 +212,10 @@ export async function verifyKugouUserInfo(params: KugouVerifyUserParams): Promis
     cookie: withDeviceCookie(),
   })
 
+  if (pickNumber(response.body, ['status']) === 0) {
+    throw new PlatformError(400, 'CHALLENGE_REJECTED', '酷狗拒绝了这次滑块验证，请重新打开滑块。', kugouDetails('kugou-challenge-submit', response.body, response.httpStatus))
+  }
+
   return {
     ok: response.status === 200,
     message: pickMessage(response.body) ?? '安全验证已通过，可以重新发送短信验证码。',
@@ -256,7 +263,7 @@ export async function loginKugouByCode(mobile: string, code: string): Promise<Ku
   const status = pickNumber(response.body, ['status'])
 
   if (status !== 1) {
-    throw new Error(pickMessage(response.body) ?? '验证码登录失败，请稍后重试')
+    throw kugouFailure(kugouDetails('kugou-sms-login', response.body, response.httpStatus))
   }
 
   const dataBody = pickObject(response.body, ['data']) ?? {}
@@ -267,7 +274,7 @@ export async function loginKugouByCode(mobile: string, code: string): Promise<Ku
   const userId = String(pickString(mergedData, ['userid']) ?? pickNumber(mergedData, ['userid']) ?? '')
 
   if (!token || !userId) {
-    throw new Error('酷狗没有返回有效 token，请重新登录')
+    throw new PlatformError(502, 'PLATFORM_IDENTITY_UNAVAILABLE', '酷狗没有返回完整的账号授权信息，请重新授权。', kugouDetails('kugou-sms-login', response.body, response.httpStatus))
   }
 
   const cookie = buildCookie(response.cookies, {
@@ -444,8 +451,10 @@ export async function resolveKugouTrack(track: Track, cookieText: string, qualit
   if (!audioUrl) {
     logKugouUrlDiagnostic(response.body, track)
     const requirement = kugouPlaybackRequirement(audioInfo)
-    throw kugouSourceRestriction(response.body) ?? sourceUnavailable('kugou',
-      requirement === undefined ? track.playbackRequirement : requirement, hasVip)
+    const details = kugouDetails('kugou-source', response.body, response.httpStatus)
+    const failure = kugouSourceRestriction(response.body) ?? sourceUnavailable('kugou',
+      requirement === undefined ? track.playbackRequirement : requirement, hasVip, track.playbackMembership)
+    throw new PlatformError(failure.status, failure.code, failure.message, details)
   }
 
   return {
@@ -514,7 +523,7 @@ async function resolveKugouPlayableUrl(track: Track, cookie: Record<string, stri
 }
 
 // getKugouLyrics 自动获取酷狗 LRC 歌词。
-// 歌词不是播放的必要条件，所以这里失败时返回 null，不阻断播放器。
+// 只有找不到歌词时返回 null。请求失败由歌词界面单独处理。
 export async function getKugouLyrics(track: Track, cookieText: string): Promise<KugouLyricsResult | null> {
   if (track.source !== 'kugou' || !track.kugouHash) {
     return null
@@ -522,40 +531,29 @@ export async function getKugouLyrics(track: Track, cookieText: string): Promise<
 
   const cookie = parseCookieText(cookieText)
 
+  const searchResponse = await searchKugouLyricWithFallback(track, cookie)
+  const lyricCandidate = extractLyricCandidate(searchResponse.body)
+  if (!lyricCandidate) {
+    logKugouLyricDiagnostic('search-empty', searchResponse.body, track)
+    return null
+  }
+  let krcError: unknown
   try {
-    const searchResponse = await searchKugouLyricWithFallback(track, cookie)
-    const lyricCandidate = extractLyricCandidate(searchResponse.body)
-
-    if (!lyricCandidate) {
-      logKugouLyricDiagnostic('search-empty', searchResponse.body, track)
-      return null
-    }
-
     const krcResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'krc')
     logKugouLyricFormatDiagnostic('krc-probe', krcResponse.body, track)
     const krcLyrics = extractKrcLyrics(krcResponse.body, track)
-
-    if (krcLyrics) {
-      return krcLyrics
-    }
-
-    const lyricResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'lrc')
-    const lyricText = extractLyricText(lyricResponse.body)
-
-    if (!lyricText) {
-      logKugouLyricDiagnostic('download-empty', lyricResponse.body, track)
-      return null
-    }
-
-    return {
-      kind: 'lrc',
-      raw: lyricText,
-    }
+    if (krcLyrics) return krcLyrics
   } catch (error) {
-    console.warn(
-      '[auralis:kugou-lyric-failed]')
-    return null
+    if (isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+    krcError = error
+    reportPlatformFailure('kugou-lyrics-krc', error)
   }
+  const lyricResponse = await kugouLyricDownloadRequest(lyricCandidate, cookie, track, 'lrc')
+  const lyricText = extractLyricText(lyricResponse.body)
+  if (lyricText) return { kind: 'lrc', raw: lyricText }
+  if (krcError) throw krcError
+  logKugouLyricDiagnostic('download-empty', lyricResponse.body, track)
+  return null
 }
 
 export async function getKugouDailyRecommend(cookieText: string): Promise<KugouSearchTrack[]> {
@@ -867,15 +865,19 @@ async function kugouLyricSearchRequest(track: Track, cookie: Record<string, stri
   if (!response.ok) {
     logKugouLyricHttpDiagnostic('search-http-error', response.status, body, track)
   }
+  checkKugouLyricsResponse('kugou-lyrics-search', response, body, cookie)
 
   return { status, body, cookies }
 }
 
 async function searchKugouLyricWithFallback(track: Track, cookie: Record<string, string>): Promise<KugouResponse> {
-  const primaryResponse = await kugouLyricSearchRequest(track, cookie)
-
-  if (extractLyricCandidate(primaryResponse.body)) {
-    return primaryResponse
+  let primaryResponse: KugouResponse | undefined
+  try {
+    primaryResponse = await kugouLyricSearchRequest(track, cookie)
+    if (extractLyricCandidate(primaryResponse.body) || !track.artist) return primaryResponse
+  } catch (error) {
+    if (!track.artist || isRejectedPlatformCredential(error) || (error instanceof Error && error.name === 'AbortError')) throw error
+    reportPlatformFailure('kugou-lyrics-search', error)
   }
 
   const fallbackResponse = await kugouLyricSearchRequest({ ...track, artist: '' }, cookie)
@@ -884,7 +886,7 @@ async function searchKugouLyricWithFallback(track: Track, cookie: Record<string,
     return fallbackResponse
   }
 
-  return primaryResponse
+  return primaryResponse ?? fallbackResponse
 }
 
 async function kugouLyricDownloadRequest(
@@ -940,8 +942,16 @@ async function kugouLyricDownloadRequest(
   if (!response.ok) {
     logKugouLyricHttpDiagnostic('download-http-error', response.status, body, track)
   }
+  checkKugouLyricsResponse('kugou-lyrics-' + format, response, body, cookie)
 
   return { status, body, cookies }
+}
+
+function checkKugouLyricsResponse(operation: string, response: Response, body: Record<string, unknown>, cookie: Record<string, string>) {
+  checkKugouCredential(cookie, response, body)
+  const details = kugouDetails(operation, body, response.status)
+  if (!response.ok || (details.upstreamCode && details.upstreamCode !== 200)) throw kugouFailure(details)
+  if (!Object.keys(body).length) throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未返回有效的歌词数据。', details)
 }
 
 function buildLyricKeyword(track: Track) {
@@ -1779,26 +1789,47 @@ async function kugouVipSongUrlRequest(track: Track, cookie: Record<string, strin
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
   checkKugouCredential(requestCookie, response, body)
-  const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
+  const details = kugouDetails('kugou-source', body, response.status)
+  const errorCode = details.upstreamCode
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
   const [explicitPlayableUrl] = explicitPlayableUrls(body)
 
-  if (status !== 200) {
-    throw upstreamFailure(response.status)
+  if (status !== 200 || !explicitPlayableUrl) {
+    throw kugouSourceFailure(body, details, track, requestCookie)
   }
 
   console.warn(
     '[auralis:kugou-vip-url-result]')
 
-  if (!explicitPlayableUrl) {
-    throw new Error('酷狗 VIP 接口未返回明确音频地址，回退普通播放接口')
-  }
-
-  return { status, body, cookies }
+  return { status, body, cookies, httpStatus: response.status }
 }
 
 function kugouSourceRestriction(body: Record<string, unknown>) {
   return explicitPlaybackRestriction('kugou', pickMessage(body) ?? pickString(body, ['error', 'data.error']))
+}
+
+function kugouSourceFailure(
+  body: Record<string, unknown>,
+  details: ReturnType<typeof kugouDetails>,
+  track: Track,
+  cookie: Record<string, string>,
+) {
+  if (details.upstreamCode === 20028 || details.upstreamCode === 34139) return kugouFailure(details)
+  const restriction = kugouSourceRestriction(body)
+  if (restriction) return new PlatformError(restriction.status, restriction.code, restriction.message, details)
+  const message = pickMessage(body) ?? pickString(body, ['error', 'data.error']) ?? ''
+  if (/^(?:File|Hash|M4a) not found$/i.test(message.trim())) {
+    return new PlatformError(404, 'SOURCE_NOT_FOUND', '酷狗找不到这首歌的音频文件。', details)
+  }
+  if (details.upstreamState === 5 && /crash/i.test(message)) return new PlatformError(502, 'UPSTREAM_UNAVAILABLE', '酷狗音源服务报告内部故障，请稍后重试。', details)
+  if (details.upstreamState === 5 && /bad behavior/i.test(message)) return new PlatformError(403, 'TRACK_ACCESS_RESTRICTED', '酷狗因安全规则拒绝了本次音源请求。', details)
+  if (details.upstreamStatus === 200 && details.upstreamState === 2 && !details.upstreamCode) {
+    const requirement = kugouPlaybackRequirement(extractFirstObject(body))
+    const failure = sourceUnavailable('kugou', requirement === undefined ? track.playbackRequirement : requirement,
+      getVipCookieState(cookie).isVip, track.playbackMembership)
+    if (failure.status === 403) return new PlatformError(failure.status, failure.code, failure.message, details)
+  }
+  return kugouFailure(details)
 }
 
 async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>, quality = 128): Promise<KugouResponse> {
@@ -1861,14 +1892,21 @@ async function kugouSongUrlRequest(track: Track, cookie: Record<string, string>,
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
   checkKugouCredential(requestCookie, response, body)
-  const errorCode = pickNumber(body, ['error_code', 'err_code', 'errcode'])
+  const details = kugouDetails('kugou-source', body, response.status)
+  const errorCode = details.upstreamCode
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
 
-  if (status !== 200) {
-    throw kugouSourceRestriction(body) ?? upstreamFailure(response.status)
+  if (status !== 200 || [0, 2, 3, 5].includes(details.upstreamState ?? -1)) {
+    throw kugouSourceFailure(body, details, track, requestCookie)
   }
 
-  return { status, body, cookies }
+  return { status, body, cookies, httpStatus: response.status }
+}
+
+function kugouDetails(operation: string, body: Record<string, unknown>, upstreamStatus?: number) {
+  const codes = ['error_code', 'err_code', 'errcode', 'data.error_code', 'data.errcode']
+  const upstreamCode = codes.map((field) => pickNumber(body, [field])).find((code) => code !== null && code !== 0) ?? undefined
+  return { operation, provider: 'kugou' as const, upstreamStatus, upstreamCode, upstreamState: pickNumber(body, ['status']) ?? undefined }
 }
 
 async function kugouRequest(options: {
@@ -1925,25 +1963,30 @@ async function kugouRequest(options: {
   const body = parseJsonObject(text)
   const cookies = readSetCookies(response.headers)
   const headers = readKugouHeaders(response.headers)
-  const errorCode = pickNumber(body, ['error_code'])
+  const details = kugouDetails(options.url, body, response.status)
+  const errorCode = details.upstreamCode
   const status = response.ok && (!errorCode || errorCode === 0) ? 200 : 502
   checkKugouCredential(cookie, response, body)
 
   if (status !== 200) {
     logKugouRequestDiagnostic(options, response.status, body, headers)
     if (options.allowStatusError) {
-      return { status, body, cookies, headers }
+      return { status, body, cookies, headers, httpStatus: response.status }
     }
-    throw upstreamFailure(response.status)
+    throw kugouFailure(details)
   }
 
-  return { status, body, cookies, headers }
+  return { status, body, cookies, headers, httpStatus: response.status }
 }
 
 function checkKugouCredential(cookie: Record<string, string>, response: Response, body: Record<string, unknown>) {
   const message = pickMessage(body)?.trim() ?? ''
   const tokenRejected = /^(?:(?:用户)?token(?:已)?(?:过期|失效|无效)|(?:登录状态|登录态)(?:已)?(?:失效|过期)|invalid token|token expired)[。.!！]?$/i.test(message)
-  if (cookie.token && (response.status === 401 || tokenRejected)) throw rejectedPlatformCredential()
+  const details = kugouDetails('kugou-credential', body, response.status)
+  if (cookie.token && (response.status === 401 || tokenRejected || details.upstreamCode === 20017 || details.upstreamCode === 20018)) {
+    const failure = rejectedPlatformCredential()
+    throw new PlatformError(failure.status, failure.code, '酷狗登录已失效，请重新授权酷狗账号。', details)
+  }
 }
 
 function extractSearchItems(body: Record<string, unknown>) {
@@ -2162,10 +2205,15 @@ function normalizeRemotePlaylistTrack(item: Record<string, unknown>): KugouRemot
 }
 
 function kugouPlaybackRequirement(item: unknown) {
-  const payType = pickNumber(item, ['PayType', 'pay_type', 'audio_info.PayType', 'audio_info.pay_type'])
-  const albumPrivilege = pickNumber(item, ['AlbumPrivilege', 'album_privilege', 'audio_info.AlbumPrivilege', 'audio_info.album_privilege'])
-  if (payType === 3 && albumPrivilege === 10) return 'vip' as const
-  if (payType === 0 && albumPrivilege === 0) return null
+  for (const source of [item, pickByPath(item, 'audio_info'), pickByPath(item, 'privilege')]) {
+    const payType = pickNumber(source, ['PayType', 'pay_type'])
+    const albumPrivilege = pickNumber(source, ['AlbumPrivilege', 'album_privilege', 'privilege'])
+    if (payType === 3 && albumPrivilege === 10) return 'vip' as const
+    if (payType === 0 && albumPrivilege === 0) return null
+  }
+  const restriction = explicitPlaybackRestriction('kugou', isRecord(item) ? pickMessage(item) : undefined)
+  if (restriction?.code === 'TRACK_VIP_REQUIRED') return 'vip' as const
+  if (restriction?.code === 'TRACK_PURCHASE_REQUIRED') return 'purchase' as const
 }
 
 function normalizeSearchTrack(item: Record<string, unknown>): KugouSearchTrack | null {
@@ -2679,7 +2727,9 @@ export async function getKugouMembership(credential: string): Promise<MusicMembe
     cookie,
   })
   const data = pickObject(response.body, ['data'])
-  if (!data || Number(response.body.status) !== 1) return { tier: 'unknown' }
+  if (!data || Number(response.body.status) !== 1) {
+    throw new PlatformError(502, 'PLATFORM_INVALID_RESPONSE', '酷狗未返回可确认的会员信息。', kugouDetails('kugou-membership', response.body, response.httpStatus))
+  }
   const music = pickNumber(data, ['m_type'])
   const vip = pickNumber(data, ['vip_type'])
   const type = pickNumber(data, ['user_type'])

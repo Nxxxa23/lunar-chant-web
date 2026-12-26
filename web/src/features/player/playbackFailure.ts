@@ -1,12 +1,14 @@
 import { ApiError } from '@/shared/api/browser'
+import { getErrorMessage } from '@/shared/lib/error'
 
 const restrictions = new Set([
   'TRACK_VIP_REQUIRED', 'TRACK_PURCHASE_REQUIRED', 'TRACK_REGION_RESTRICTED', 'TRACK_COPYRIGHT_RESTRICTED',
+  'TRACK_PLAY_LIMIT_REACHED', 'TRACK_ACCESS_RESTRICTED', 'PLATFORM_VERIFICATION_REQUIRED',
 ])
 
 export function playbackFailure(error: unknown, fallback: string) {
   if (!(error instanceof ApiError)) return { message: fallback, retry: true }
-  return { message: error.message, retry: !restrictions.has(error.code) }
+  return { message: getErrorMessage(error, fallback), retry: !restrictions.has(error.code) }
 }
 
 export function audioFailureMessage(mediaError: MediaError | null, error?: unknown) {

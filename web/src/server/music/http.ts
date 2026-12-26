@@ -4,7 +4,7 @@ import { normalizeProviderTrackKey, trackId } from '@/shared/lib/trackContract'
 import { requireBinding, requestProvider, withPlatformCredential, internalRequest, requireSiteSession } from '@/server/account/client'
 import { checkWriteOrigin, requestIdFor } from '@/server/account/http'
 import { PlatformError } from '@/server/platform'
-import { reportPlatformFailure, withPlatformRequest } from '@/server/platform/request'
+import { platformErrorBody, reportPlatformFailure, withPlatformRequest } from '@/server/platform/request'
 
 export async function musicRequest(request: Request, run: (requestId: string) => Promise<Response | object>) {
   const requestId = requestIdFor(request)
@@ -15,19 +15,21 @@ export async function musicRequest(request: Request, run: (requestId: string) =>
       headers: { 'Cache-Control': 'private, no-store', 'X-Request-Id': requestId },
     })
   } catch (error) {
+    const segment = new URL(request.url).pathname.split('/').at(-1) ?? ''
+    const operation = ['search', 'recommendations', 'lyrics', 'source', 'membership'].includes(segment) ? segment : 'media'
     if (!(error && typeof error === 'object' && 'status' in error && typeof error.status === 'number' && error.status < 500)) {
-      const operation = new URL(request.url).pathname.split('/').at(-1)
-      reportPlatformFailure(operation === 'search' || operation === 'recommendations' || operation === 'lyrics' || operation === 'source' || operation === 'membership' ? operation : 'media', error, requestId)
+      reportPlatformFailure(operation, error, requestId)
     }
     if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number' &&
       error.status >= 400 && error.status <= 599 && Number.isInteger(error.status) &&
       'code' in error && typeof error.code === 'string' && 'message' in error && typeof error.message === 'string') {
-      return Response.json({ code: error.code, message: error.message, requestId }, {
+      const body = error instanceof PlatformError ? platformErrorBody(error, operation, requestId) : { code: error.code, message: error.message, requestId }
+      return Response.json(body, {
         status: error.status,
         headers: { 'Cache-Control': 'private, no-store', 'X-Request-Id': requestId },
       })
     }
-    return Response.json({ code: 'PLATFORM_ERROR', message: '音乐平台暂时不可用', requestId }, {
+    return Response.json(platformErrorBody(error, operation, requestId), {
       status: 502,
       headers: { 'Cache-Control': 'private, no-store', 'X-Request-Id': requestId },
     })

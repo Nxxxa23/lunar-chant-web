@@ -17,6 +17,7 @@ export function useRecommendSections(account: AccountContext | undefined, bindin
 
   return {
     sections: ready ? result.sections : emptyRecommendState,
+    issues: ready ? result.issues : {},
     loading: Boolean(account) && !ready,
     error: ready ? result.error : null,
     retry() {

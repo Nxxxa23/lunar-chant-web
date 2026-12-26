@@ -25,13 +25,19 @@ test("Netease recommendations use the local adapter when no gateway is configure
     name: `Daily ${index + 1}`,
   }));
   const daily = t.mock.method(netease, "recommend_songs", async () => ({
-    body: { code: 200, data: { dailySongs } },
+    body: { code: 200, data: { dailySongs, privileges: [{ id: 1, fee: 1 }] } },
   }));
   const more = t.mock.method(netease, "personalized_newsong", async () => ({
     body: { code: 200, result: [] },
   }));
   const top = t.mock.method(netease, "top_song", async () => ({
-    body: { code: 200, data: [{ id: 25, name: "New release" }] },
+    body: { code: 200, data: [{ id: 25, name: "New release", fee: 0 }] },
+  }));
+  const detail = t.mock.method(netease, "song_detail", async () => ({
+    body: {
+      code: 200,
+      privileges: [{ id: 2, fee: 1, message: "完整播放需要黑胶VIP" }],
+    },
   }));
   const gateway = t.mock.method(
     globalThis,
@@ -58,6 +64,17 @@ test("Netease recommendations use the local adapter when no gateway is configure
     ],
   );
   assert.equal(result.sections[2]?.items[0]?.title, "New release");
+  assert.equal(trackPlaybackRequirement(result.sections[0].items[0]), "vip");
+  assert.equal(
+    result.sections[0].items[1].providerData.playbackMembership,
+    "netease-vip",
+  );
+  assert.equal(detail.mock.callCount(), 1);
+  assert.ok(
+    !String((detail.mock.calls[0].arguments[0] as { ids: string }).ids)
+      .split(",")
+      .includes("1"),
+  );
 });
 
 test("Netease playback resolves a recommended song without the default gateway", async (t) => {
@@ -274,17 +291,44 @@ test("Kugou separates missing addresses, member rights, and explicit copyright r
   assert.ok(track);
   let body: object = { status: 1, url: [] };
   t.mock.method(globalThis, "fetch", async () => Response.json(body));
-  const play = () =>
+  const play = (item = track, credential = "token=fixture; userid=123") =>
     resolveSource({
       provider: "kugou",
-      credential: "token=fixture; userid=123",
-      track,
+      credential,
+      track: item,
     });
   await assert.rejects(play(), { code: "TRACK_VIP_REQUIRED", status: 403 });
   body = { status: 1, url: [], PayType: 0, AlbumPrivilege: 0 };
   await assert.rejects(play(), { code: "SOURCE_NOT_FOUND", status: 404 });
-  body = { status: 0, errcode: 20028 };
-  await assert.rejects(play(), { code: "UPSTREAM_UNAVAILABLE" });
+  body = { status: 2 };
+  await assert.rejects(play(), { code: "TRACK_VIP_REQUIRED", status: 403 });
+  await assert.rejects(play({ ...track, providerData: {} }), {
+    code: "TRACK_ACCESS_RESTRICTED",
+    status: 403,
+  });
+  await assert.rejects(play(track, "token=fixture; userid=123; vip_type=6"), {
+    code: "TRACK_ACCESS_RESTRICTED",
+    status: 403,
+  });
+  body = { status: 2, data: { audio_info: { pay_type: 0, privilege: "0" } } };
+  await assert.rejects(play(), {
+    code: "TRACK_ACCESS_RESTRICTED",
+    status: 403,
+  });
+  body = { status: 2, data: { audio_info: { pay_type: 3, privilege: "10" } } };
+  await assert.rejects(play({ ...track, providerData: {} }), {
+    code: "TRACK_VIP_REQUIRED",
+    status: 403,
+  });
+  body = { status: 2, errcode: 20028 };
+  await assert.rejects(play(), { code: "PLATFORM_VERIFICATION_REQUIRED" });
+  body = { status: 3 };
+  await assert.rejects(play(), {
+    code: "TRACK_ACCESS_RESTRICTED",
+    status: 403,
+  });
+  body = { status: 1, errcode: 82007 };
+  await assert.rejects(play(), { code: "SOURCE_NOT_FOUND", status: 404 });
   body = { status: 0, errcode: 403, error: "因版权限制，无法播放" };
   await assert.rejects(play(), {
     code: "TRACK_COPYRIGHT_RESTRICTED",
@@ -296,6 +340,111 @@ test("Kugou separates missing addresses, member rights, and explicit copyright r
   const source = await play();
   assert.equal(source.url, primary);
   assert.deepEqual(source.backupUrls, [backup]);
+});
+
+test("a failed Kugou lyric request remains distinguishable from an empty result", async (t) => {
+  const track = fromProviderTrack("kugou", {
+    id: "kugou:lyric",
+    source: "kugou",
+    title: "Fixture lyric",
+    artist: "Artist",
+    album: "Album",
+    coverUrl: null,
+    duration: 24,
+    kugouHash: "lyric",
+  });
+  assert.ok(track);
+  const request = {
+    provider: "kugou",
+    credential: "token=fixture; userid=123",
+    track,
+  } as const;
+  const fetch = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 503 }),
+  );
+  await assert.rejects(lyrics(request), {
+    code: "UPSTREAM_UNAVAILABLE",
+    details: {
+      upstreamStatus: 503,
+      operation: "kugou-lyrics-search",
+      provider: "kugou",
+      upstreamCode: undefined,
+      upstreamState: undefined,
+    },
+  });
+  fetch.mock.mockImplementation(async () =>
+    Response.json({ status: 200, candidates: [] }),
+  );
+  assert.deepEqual(await lyrics(request), { lines: [] });
+});
+
+test("Kugou recommendations keep successful sections and expose a failed section", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input: URL) => {
+    if (input.searchParams.get("card_id") === "3006") {
+      return Response.json({ status: 0, errcode: 20028 });
+    }
+    return Response.json({
+      status: 1,
+      data: {
+        list: [
+          {
+            hash: "kugou-track",
+            songname: "VIP推荐",
+            audio_info: { pay_type: 3, album_privilege: 10 },
+          },
+        ],
+      },
+    });
+  });
+  const result = await recommendations(
+    { provider: "kugou", credential: "token=fixture" },
+    "recommend-fixture",
+  );
+  assert.equal(
+    result.sections[0].error?.code,
+    "PLATFORM_VERIFICATION_REQUIRED",
+  );
+  assert.equal(result.sections[0].error?.platform?.upstreamCode, 20028);
+  assert.equal(result.sections[0].error?.requestId, "recommend-fixture");
+  assert.equal(trackPlaybackRequirement(result.sections[1].items[0]), "vip");
+  assert.equal(result.sections[1].error, undefined);
+});
+
+test("Kugou VIP recommendations select verified members' tracks before limiting the section", async (t) => {
+  const songs = [
+    { songname: "普通曲目", audio_info: { pay_type: 0, privilege: "0" } },
+    { songname: "权益未确认", audio_info: { pay_type: 3, privilege: "8" } },
+    { songname: "其他付费类型", audio_info: { pay_type: 1, privilege: "10" } },
+    ...Array.from({ length: 13 }, (_, i) => ({
+      songname: "会员曲目 " + (i + 1),
+      audio_info: { pay_type: 3, privilege: "10", privilege_128: "10" },
+    })),
+  ].map((song, i) => ({ ...song, hash: "hash" + i }));
+  t.mock.method(globalThis, "fetch", async (input: URL) => {
+    const count = Number(input.searchParams.get("pagesize"));
+    return Response.json({
+      status: 1,
+      data: { song_list: songs.slice(0, count) },
+    });
+  });
+
+  const { sections } = await recommendations({
+    provider: "kugou",
+    credential: "token=fixture",
+  });
+  assert.deepEqual(
+    sections[0].items.map((track) => [
+      track.title,
+      trackPlaybackRequirement(track),
+    ]),
+    songs.slice(3, 15).map((song) => [song.songname, "vip"]),
+  );
+  assert.deepEqual(
+    sections[1].items.slice(0, 4).map(trackPlaybackRequirement),
+    [undefined, undefined, undefined, "vip"],
+  );
 });
 
 test("Netease lyrics load without the default gateway", async (t) => {

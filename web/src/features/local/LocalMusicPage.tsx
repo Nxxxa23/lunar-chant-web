@@ -6,8 +6,7 @@ import { getAccountContext, useAccountState } from '@/features/auth/useAccountSt
 import { CollectionStatus } from '@/features/favorites/CollectionStatus'
 import { SiteTrackList, TrackFilter } from '@/features/favorites/SiteTrackList'
 import type { UiStateData } from '@/shared/contracts'
-import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
-import { Button } from '@/shared/ui/button'
+import { PlatformSegments } from '@/shared/ui/PlatformSelector'
 
 type Filter = NonNullable<UiStateData['favoriteFilter']>
 
@@ -36,15 +35,8 @@ function LikedTracks({ initial }: { initial?: Filter }) {
       <h2 className="mt-3 text-4xl font-semibold tracking-[-0.04em]">喜欢</h2>
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-app-pill border border-app-border bg-app-panel p-1">
-            {providers.map((provider) => (
-              <Button key={provider} variant={filter.provider === provider ? 'default' : 'ghost'} size="sm"
-                className="rounded-app-pill" aria-pressed={filter.provider === provider}
-                onClick={() => change({ ...filter, provider })}>
-                {provider === 'all' ? '全部' : getMusicProviderLabel(provider)}
-              </Button>
-            ))}
-          </div>
+          <PlatformSegments label="喜欢平台" value={filter.provider} providers={providers}
+            change={(provider) => change({ ...filter, provider })} />
           <span className="ml-2 text-sm text-app-muted">{tracks.length} 首歌曲</span>
         </div>
         <TrackFilter value={filter.query} change={(query) => change({ ...filter, query })} />

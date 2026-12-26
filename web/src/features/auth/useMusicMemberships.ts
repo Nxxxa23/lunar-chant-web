@@ -3,12 +3,15 @@
 import { useEffect, useState } from 'react'
 import { useSettingsStore } from '@/features/settings/settingsStore'
 import { requestJson } from '@/shared/api/browser'
+import { getErrorMessage } from '@/shared/lib/error'
+import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import type { AccountContext, AccountSummary } from '@/shared/contracts'
 import { isQualityProvider, type MusicMembership, type QualityProvider } from '@/shared/lib/playbackQuality'
 import { useAccountState } from './useAccountState'
 
-type CacheEntry = { request: Promise<MusicMembership>; refreshAt: number }
-type Memberships = Partial<Record<QualityProvider, MusicMembership>>
+type MembershipCheck = MusicMembership & { error?: string }
+type CacheEntry = { request: Promise<MembershipCheck>; refreshAt: number }
+type Memberships = Partial<Record<QualityProvider, MembershipCheck>>
 const cachedMemberships = new WeakMap<AbortSignal, Map<string, CacheEntry>>()
 const refreshInterval = 60_000
 
@@ -26,9 +29,9 @@ function readMembership(account: AccountContext, binding: AccountSummary, scope:
     }).then((membership) => {
       entry.refreshAt = Math.min(Date.now() + refreshInterval, membership.expiresAt ?? Infinity)
       return membership
-    }).catch(() => {
+    }).catch((error: unknown) => {
       entry.refreshAt = Date.now() + 5_000
-      return { tier: 'unknown' }
+      return { tier: 'unknown', error: getErrorMessage(error, '读取会员等级失败，请重试。', '查询' + getMusicProviderLabel(binding.provider) + '会员等级') }
     }),
   }
   cache.set(key, entry)

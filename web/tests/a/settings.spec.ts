@@ -31,6 +31,9 @@ test("previews settings, restores them in a fresh browser context and resets to 
   let cloud: Versioned<SettingsData> = { version: 0, data: null };
   async function intercept(tab: Page) {
     await interceptAccountData(tab);
+    await tab.route("**/api/v1/music/membership?*", (route) =>
+      route.fulfill({ json: { tier: "none" } }),
+    );
     await tab.route("**/api/v1/session", (route) =>
       route.fulfill({
         json: {

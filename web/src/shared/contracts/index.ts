@@ -8,7 +8,22 @@ import type {
 export type MusicProvider = "netease" | "kugou" | "qq";
 /** accountId is the site user ID. Platform IDs belong to AccountSummary only. */
 export type AccountContext = { accountId: string; revision: number };
-export type ApiErrorBody = { code: string; message: string; requestId: string };
+export type PlatformErrorDetails = {
+  operation: string;
+  provider?: MusicProvider;
+  upstreamStatus?: number;
+  upstreamState?: number;
+  sdkStatus?: number;
+  upstreamCode?: number;
+  upstreamMessage?: string;
+  connectionCode?: string;
+};
+export type ApiErrorBody = {
+  code: string;
+  message: string;
+  requestId: string;
+  platform?: PlatformErrorDetails;
+};
 export type Versioned<T> = { version: number; data: T | null };
 
 export type AuthorizationStatus = "AUTHORIZED" | "REAUTH_REQUIRED";
@@ -208,7 +223,11 @@ export interface PlatformCredential {
 }
 
 export interface RecommendationResult {
-  sections: { key: RecommendSectionKey; items: Track[] }[];
+  sections: {
+    key: RecommendSectionKey;
+    items: Track[];
+    error?: ApiErrorBody;
+  }[];
 }
 
 export interface SearchResult {

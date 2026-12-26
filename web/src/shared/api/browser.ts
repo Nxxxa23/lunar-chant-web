@@ -36,6 +36,22 @@ function isApiErrorBody(value: unknown): value is ApiErrorBody {
   );
 }
 
+function logRequestFailure(path: string, method: string, error: ApiError) {
+  console.warn(
+    "[LunarChant API] " +
+      JSON.stringify({
+        method,
+        path,
+        status: error.status || undefined,
+        code: error.code,
+        message: error.message,
+        requestId: error.requestId,
+        retryAfter: error.retryAfter,
+        platform: error.body.platform,
+      }),
+  );
+}
+
 export async function requestJson<T>(
   path: string,
   options: RequestOptions = {},
@@ -51,9 +67,9 @@ export async function requestJson<T>(
   const { json, account, headers: inputHeaders, signal, ...init } = options;
   const headers = new Headers(inputHeaders);
   headers.set("Accept", "application/json");
-  if (!headers.has("X-Request-Id")) {
-    headers.set("X-Request-Id", globalThis.crypto.randomUUID());
-  }
+  const requestId =
+    headers.get("X-Request-Id") ?? globalThis.crypto.randomUUID();
+  headers.set("X-Request-Id", requestId);
   if (account) {
     headers.set("X-Account-Id", account.accountId);
     headers.set("X-Session-Revision", String(account.revision));
@@ -69,15 +85,29 @@ export async function requestJson<T>(
     path.startsWith("/music/") || path.startsWith("/auth/attempts")
       ? AbortSignal.timeout(30_000)
       : undefined;
+  const requestSignal =
+    timeout && signal
+      ? AbortSignal.any([timeout, signal])
+      : (timeout ?? signal);
+  const method = init.method ?? "GET";
   const response = await fetch(url.pathname + url.search, {
     ...init,
     body,
     headers,
-    signal:
-      timeout && signal
-        ? AbortSignal.any([timeout, signal])
-        : (timeout ?? signal),
+    signal: requestSignal,
     credentials: "same-origin",
+  }).catch((reason: unknown) => {
+    if (signal?.aborted) throw reason;
+    const timedOut = requestSignal?.reason?.name === "TimeoutError";
+    const error = new ApiError(0, {
+      code: timedOut ? "REQUEST_TIMEOUT" : "NETWORK_ERROR",
+      message: timedOut
+        ? "本站响应超时，请重试。"
+        : "浏览器无法连接本站，请检查网络后重试。",
+      requestId,
+    });
+    logRequestFailure(url.pathname, method, error);
+    throw error;
   });
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);
@@ -88,10 +118,11 @@ export async function requestJson<T>(
         : {
             code: "HTTP_ERROR",
             message: `请求失败（${response.status}）`,
-            requestId: response.headers.get("X-Request-Id") ?? "",
+            requestId: response.headers.get("X-Request-Id") ?? requestId,
           },
       Number(response.headers.get("Retry-After")) || undefined,
     );
+    logRequestFailure(url.pathname, method, error);
     if (
       path !== "/session" &&
       typeof window !== "undefined" &&

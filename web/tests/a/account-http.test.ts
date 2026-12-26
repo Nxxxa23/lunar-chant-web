@@ -38,6 +38,10 @@ const {
 
 const { authenticate }: typeof import("@/server/account/site-auth") =
   testRequire("../../src/server/account/site-auth");
+const { verifyAuth }: typeof import("@/server/platform/auth") = testRequire(
+  "../../src/server/platform/auth",
+);
+const netease = testRequire("@neteasecloudmusicapienhanced/api");
 
 const ORIGIN = "https://lunar.test";
 const API = `${ORIGIN}/api/v1`;
@@ -379,6 +383,102 @@ async function signedBrowser(
   sessions.set(token, session);
   return `${binding}; lunarchant_session=${token}`;
 }
+
+test("Netease SMS distinguishes captcha and login rejections and allows a retry", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const verify = t.mock.method(netease, "captcha_verify", async () => {
+    throw { status: 503, body: { code: 503, msg: "验证码错误" } };
+  });
+  const login = t.mock.method(netease, "login_cellphone", async () => {
+    assert.fail("login must wait for successful captcha verification");
+  });
+  const { sessions } = fakeBackend(t);
+  const cookies = await signedBrowser(sessions, "netease-sms-fixture");
+  const api = createAuthHandlers(fixture({ verifyAuth }));
+  const start = await api.start(
+    request(ATTEMPT, "POST", {
+      cookies,
+      json: { provider: "netease", flow: "sms", phone: "13800138000" },
+    }),
+  );
+  assert.equal(start.status, 201);
+  const attempt: AuthAttempt = await start.json();
+  const submit = () =>
+    api.action(
+      request(`${ATTEMPT}/${attempt.id}/verify`, "POST", {
+        cookies,
+        json: { code: "123456" },
+      }),
+      attempt.id,
+      "verify",
+    );
+  const response = await submit();
+  assert.equal(response.status, 400);
+  const platform = {
+    operation: "netease-sms-captcha-verify",
+    sdkStatus: 503,
+    upstreamCode: 503,
+    upstreamMessage: "验证码错误",
+  };
+  assert.deepEqual(await response.json(), {
+    code: "INVALID_CODE",
+    message: "网易云验证码错误或已过期，请重新获取验证码。",
+    requestId: REQUEST_ID,
+    platform,
+  });
+  const log = String(warn.mock.calls[0].arguments[0]);
+  assert.deepEqual(JSON.parse(log.slice("[music-platform] ".length)), {
+    requestId: REQUEST_ID,
+    operation: "netease-sms-verify",
+    status: 400,
+    code: "INVALID_CODE",
+    platform,
+  });
+  assert.equal(login.mock.callCount(), 0);
+
+  verify.mock.mockImplementation(async () => ({
+    body: { code: 200, data: true },
+  }));
+  login.mock.mockImplementation(async () => {
+    throw {
+      status: 400,
+      body: {
+        code: 10004,
+        message: "当前登录存在安全风险，请稍后再试",
+        redirectUrl: "https://music.163.com/?ticket=private-fixture",
+      },
+    };
+  });
+  const restricted = await submit();
+  assert.equal(restricted.status, 403);
+  assert.deepEqual(await restricted.json(), {
+    code: "PLATFORM_LOGIN_RESTRICTED",
+    message:
+      "网易云因安全原因拒绝了短信登录。请在网易云音乐客户端确认登录后，使用扫码授权。",
+    requestId: REQUEST_ID,
+    platform: {
+      operation: "netease-sms-login",
+      sdkStatus: 400,
+      upstreamCode: 10004,
+    },
+  });
+  assert.doesNotMatch(
+    String(warn.mock.calls[1].arguments[0]),
+    /private-fixture/,
+  );
+
+  login.mock.mockImplementation(async () => ({
+    body: { code: 200, profile: { userId: 123 } },
+    cookie: [PLATFORM_CREDENTIAL],
+  }));
+  t.mock.method(netease, "vip_info_v2", async () => ({ body: { code: 200 } }));
+  const retried = await submit();
+  assert.equal(retried.status, 200);
+  const confirmed: AuthAttempt = await retried.json();
+  assert.equal(confirmed.status, "confirmed");
+  assert.deepEqual(confirmed.session?.accounts, [account]);
+  assert.equal(login.mock.callCount(), 2);
+});
 
 test("visitors cannot start QR and a signed-in QR never replaces the site cookie", async (t) => {
   const { calls, sessions } = fakeBackend(t);

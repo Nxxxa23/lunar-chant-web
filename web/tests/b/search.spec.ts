@@ -33,6 +33,9 @@ async function setup(page: Page, bound = false) {
     requests: [] as string[],
   };
   await interceptAccountData(page);
+  await page.route("**/api/v1/music/membership?*", (route) =>
+    route.fulfill({ json: { tier: "none" } }),
+  );
   await page.route("**/api/v1/session", (route) =>
     route.fulfill({
       json: {
@@ -175,7 +178,7 @@ test("VIP badges and playback reasons stay distinct on search and in the queue",
   await page.setViewportSize({ width: 390, height: 844 });
   const searchUrl = "/search?provider=netease&q=" + encodeURIComponent("曲目");
   const main = page.getByRole("main");
-  const badge = main.getByTitle("VIP曲目");
+  const badge = main.getByTitle("完整播放需VIP");
   const play = main.getByRole("button", { name: "播放歌曲", exact: true });
   const theme = page.locator("[data-theme]");
   for (const [label, mode] of [
@@ -238,13 +241,17 @@ test("VIP badges and playback reasons stay distinct on search and in the queue",
       }),
     )
     .toEqual({ src: "/api/v1/media/audio/available", paused: false });
-  await page.getByRole("link", { name: "打开全屏播放器" }).click();
+  const fullScreen = page.getByRole("link", { name: "打开全屏播放器" });
+  await fullScreen.focus();
+  await fullScreen.press("Enter");
   await page.getByRole("button", { name: "下一首" }).click();
   await expect(notices.getByText(memberMessage)).toBeVisible();
   await expect(notices.getByRole("button", { name: /重试/ })).toHaveCount(0);
   await page.getByRole("button", { name: "打开播放列表" }).click();
   await expect(
-    page.getByRole("complementary", { name: "播放列表" }).getByTitle("VIP曲目"),
+    page
+      .getByRole("complementary", { name: "播放列表" })
+      .getByTitle("完整播放需VIP"),
   ).toBeVisible();
 });
 

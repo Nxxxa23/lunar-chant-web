@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { ApiError } from '@/shared/api/browser'
 import type { AuthAttempt } from '@/shared/contracts'
 import { submitChallenge, verifyAuth } from './authApi'
@@ -26,6 +27,7 @@ export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
   const [mobile, setMobileValue] = useState('')
   const [code, setCode] = useState('')
   const [status, setStatus] = useState<Exclude<LoginStatus, 'confirmed'>>('idle')
+  const [isCaptchaOpen, setIsCaptchaOpen] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [verification, setVerification] = useState<{ vType: number; txAppId: string } | null>(null)
@@ -39,6 +41,7 @@ export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
 
   function cancelLogin(keepError = false) {
     attempt.cancel()
+    setIsCaptchaOpen(false)
     setStatus('idle')
     setVerification(null)
     setMessage(null)
@@ -106,7 +109,7 @@ export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
     } catch (error) {
       if (run.controller.signal.aborted) return
       setStatus('idle')
-      setErrorMessage(authErrorMessage(error, provider === 'kugou' ? '验证码发送失败，请稍后重试。' : '网易云验证码发送失败，请稍后重试。'))
+      setErrorMessage(authErrorMessage(error, '验证码发送失败，请稍后重试。', '发送' + name + '短信验证码'))
     }
   }
 
@@ -118,7 +121,12 @@ export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
     setStatus('verifying')
     clearFeedback()
     try {
-      const result = await openTencentCaptcha(verification.txAppId, signal)
+      const result = await openTencentCaptcha(verification.txAppId, signal, () => {
+        // The SDK adds its challenge to the document body before focusing it.
+        flushSync(() => setIsCaptchaOpen(true))
+      }).finally(() => {
+        if (!signal.aborted) setIsCaptchaOpen(false)
+      })
       if (signal.aborted) return
       setMessage('安全验证已通过，正在重新发送短信验证码...')
       const next = await submitChallenge(id, result)
@@ -128,7 +136,7 @@ export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
       if (restoreAfterLostAttempt(error)) return
       setMessage(null)
       setStatus('needVerify')
-      setErrorMessage(authErrorMessage(error, '安全验证失败，请重新尝试。'))
+      setErrorMessage(authErrorMessage(error, '安全验证失败，请重新尝试。', '提交酷狗安全验证'))
     }
   }
 
@@ -151,12 +159,13 @@ export function useSmsLoginFlow(provider: Provider, targetAccountId?: string) {
       void refreshAccount().catch(() => {})
       if (restoreAfterLostAttempt(error)) return
       setStatus('codeSent')
-      setErrorMessage(authErrorMessage(error, provider === 'kugou' ? '验证码授权失败，请检查手机号和验证码。' : '网易云验证码授权失败，请检查手机号和验证码。'))
+      setErrorMessage(authErrorMessage(error, name + '短信授权失败，请重试。', name + '短信授权'))
     }
   }
 
   return {
-    busy, cancelLogin, code, errorMessage, handleLogin, handleSendCode, handleStartTencentCaptcha,
+    busy, cancelAttempt: attempt.cancel, cancelLogin, code, errorMessage, handleLogin, handleSendCode, handleStartTencentCaptcha,
+    isCaptchaOpen,
     isLoggingIn: status === 'loggingIn', isSendingCode: status === 'sendingCode',
     isVerifying: status === 'verifying', message, mobile, setCode, setMobile,
     statusLabel: labels[status], verification,

@@ -1,25 +1,44 @@
 'use client'
 
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffectEvent, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { cn } from '@/shared/lib/utils'
 import { Button } from './button'
 
-export function AppDialog({ title, children, footer, className, onClose, busy }: {
+export function AppDialog({ title, children, footer, className, onClose, busy, open = true, suspended = false, onExited }: {
   title: string
   children: ReactNode
   footer?: ReactNode
   className?: string
   busy?: boolean
   onClose: () => void
+  open?: boolean
+  suspended?: boolean
+  onExited?: () => void
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const label = useId()
+  const notifyExited = useEffectEvent(() => onExited?.())
   useLayoutEffect(() => {
     const dialog = ref.current!
-    dialog.showModal()
     return () => dialog.close()
   }, [])
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    if (open && !suspended) {
+      dialog.showModal()
+      return
+    }
+
+    dialog.close()
+    if (open) return
+
+    let active = true
+    void Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished)).then(() => {
+      if (active) notifyExited()
+    })
+    return () => { active = false }
+  }, [open, suspended])
   return (
     <dialog ref={ref} onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} aria-labelledby={label} aria-busy={busy} onCancel={(event) => {
       event.preventDefault()

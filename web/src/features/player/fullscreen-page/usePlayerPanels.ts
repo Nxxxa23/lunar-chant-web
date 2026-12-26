@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AccountContext } from '@/shared/contracts'
 import type { Track } from '@/shared/types'
 import { addMember } from '@/features/favorites/remotePlaylistApi'
+import { getErrorMessage } from '@/shared/lib/error'
 import { fromProviderTrack } from '@/shared/lib/trackContract'
 import { getPlaybackScope } from '../playbackPersistence'
 
@@ -60,12 +61,14 @@ export function usePlayerPanels({ account, currentTrack }: PanelOptions) {
       const failed = targets.filter((_, index) => results[index].status === 'rejected')
       if (failed.length) {
         setSelectedPlaylistIds(failed)
-        setPlaylistError('有 ' + failed.length + ' 个歌单未能更新，请重试。')
+        const rejected = results.find((result) => result.status === 'rejected')
+        const reason = getErrorMessage(rejected?.reason, '请重试。')
+        setPlaylistError(failed.length === 1 ? '歌单未能更新。' + reason : '有 ' + failed.length + ' 个歌单未能更新。首个错误为 ' + reason)
       } else {
         closePlayerPanels()
       }
-    } catch {
-      if (getPlaybackScope() === scope) setPlaylistError('加入歌单失败，请重试。')
+    } catch (error) {
+      if (getPlaybackScope() === scope) setPlaylistError(getErrorMessage(error, '加入歌单失败，请重试。', '加入歌单'))
     } finally {
       pending.current = false
       setSavingPlaylists(false)

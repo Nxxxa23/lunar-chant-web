@@ -82,7 +82,7 @@ function Results({ account, generation, provider, q, initial }: {
       setRequest(null)
     }, (error: unknown) => {
       if (signal.aborted) return
-      setError(getErrorMessage(error, '搜索失败，请重试。'))
+      setError(getErrorMessage(error, '搜索失败，请重试。', (cursor ? '加载更多' : '搜索') + getMusicProviderLabel(provider) + '歌曲'))
       setRequest(null)
     })
     return () => controller.abort()
@@ -110,7 +110,7 @@ function Results({ account, generation, provider, q, initial }: {
       <p className="mt-6 text-sm text-app-muted">{getMusicProviderLabel(provider)}音乐 · 搜索结果</p>
       {!!data?.items.length && <SiteTrackList tracks={data.items} query="" />}
       <div ref={marker} className="mt-6 flex flex-wrap items-center justify-center gap-3 py-4 text-sm text-app-muted">
-        {error ? <><p role="alert">{error}</p><Button size="sm" variant="subtle" onClick={retry}>重试</Button></> :
+        {error ? <><p role="alert" className="min-w-0 break-words">{error}</p><Button size="sm" variant="subtle" onClick={retry}>重试</Button></> :
           request ? <p role="status" className="flex items-center gap-2"><Loader2 className="size-4 animate-spin" />正在加载…</p> :
           data?.nextCursor ? <Button variant="ghost" onClick={retry}>加载更多</Button> :
           <p role="status">{data?.items.length ? '已到末页' : '没有找到相关歌曲。'}</p>}

@@ -12,6 +12,7 @@ import type { RecommendSectionKey } from '../recommendStore'
 interface FocusTrackCarouselProps {
   currentTrackId?: string
   loading: boolean
+  error?: string
   resolvingTrackId: string | null
   sectionKey: RecommendSectionKey
   selectedIndex: number
@@ -24,6 +25,7 @@ interface FocusTrackCarouselProps {
 export function FocusTrackCarousel({
   currentTrackId,
   loading,
+  error,
   resolvingTrackId,
   sectionKey,
   selectedIndex,
@@ -90,6 +92,8 @@ export function FocusTrackCarousel({
   return (
     <section className="pt-5 sm:px-10">
       <h3 className="text-xl font-semibold">{title}</h3>
+      {error && <p role="alert" className="mt-3 break-words text-sm text-app-muted">{error}</p>}
+      {(loading || visibleTracks.length > 0 || !error) &&
       <div
         ref={carouselRef}
         role="group" aria-label={title} tabIndex={0}
@@ -138,7 +142,7 @@ export function FocusTrackCarousel({
             暂时没有推荐歌曲
           </div>
         )}
-      </div>
+      </div>}
     </section>
   )
 }

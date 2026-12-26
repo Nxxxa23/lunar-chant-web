@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { ApiErrorBody, PlatformErrorDetails } from '@/shared/contracts'
 
 export class PlatformError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) {
+  constructor(readonly status: number, readonly code: string, message: string, readonly details?: PlatformErrorDetails) {
     super(message)
     this.name = 'PlatformError'
   }
@@ -43,29 +44,60 @@ export function reportPlatformFailure(operation: string, error: unknown, request
   const details = error && typeof error === 'object' ? error : {}
   const status = 'status' in details && typeof details.status === 'number' ? details.status : undefined
   const code = 'code' in details && typeof details.code === 'string' && /^[A-Z0-9_]+$/.test(details.code) ? details.code : undefined
-  console.warn('[music-platform]', { requestId, operation, status, code })
+  console.warn('[music-platform] ' + JSON.stringify({
+    requestId, operation, status, code, platform: error instanceof PlatformError ? error.details : undefined,
+  }))
 }
 
-export function upstreamFailure(status: number) {
-  if (status === 429) return new PlatformError(429, 'PLATFORM_RATE_LIMITED', '音乐平台请求过于频繁，请稍后重试')
-  if (status === 504) return new PlatformError(504, 'PLATFORM_TIMEOUT', '音乐平台响应超时')
-  return new PlatformError(502, 'UPSTREAM_UNAVAILABLE', '音乐平台暂时不可用')
+export function upstreamFailure(status: number, details?: PlatformErrorDetails) {
+  if (status === 429) return new PlatformError(429, 'PLATFORM_RATE_LIMITED', '音乐平台请求过于频繁，请稍后重试。', details)
+  if (status === 408 || status === 504) return new PlatformError(504, 'PLATFORM_TIMEOUT', '音乐平台响应超时，请重试。', details)
+  if (status === 401 || status === 403) return new PlatformError(403, 'PLATFORM_ACCESS_DENIED', '音乐平台拒绝了这次请求。', details)
+  return new PlatformError(502, 'UPSTREAM_UNAVAILABLE', '音乐平台未能完成这次请求，请稍后重试。', details)
+}
+
+export function platformErrorBody(error: unknown, operation: string, requestId: string): ApiErrorBody {
+  if (error instanceof PlatformError) {
+    return { code: error.code, message: error.message, requestId, platform: error.details ?? { operation } }
+  }
+  return { code: 'PLATFORM_ERROR', message: '本站未能处理这次音乐请求，请稍后重试。', requestId, platform: { operation } }
+}
+
+const connectionErrors: Record<string, string> = {
+  ENOTFOUND: '无法解析音乐平台服务器地址，请稍后重试。',
+  EAI_AGAIN: '解析音乐平台服务器地址超时，请稍后重试。',
+  ECONNREFUSED: '音乐平台拒绝了网络连接，请稍后重试。',
+  ECONNRESET: '音乐平台的网络连接中断，请重试。',
+  CERT_HAS_EXPIRED: '音乐平台服务器的证书已过期。',
+  ERR_TLS_CERT_ALTNAME_INVALID: '音乐平台服务器的证书与域名不匹配。',
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: '无法验证音乐平台服务器的证书。',
+}
+
+export function platformConnectionError(code?: string, details: PlatformErrorDetails = { operation: 'transport' }) {
+  const connectionCode = code && (Object.hasOwn(connectionErrors, code) || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') ? code : undefined
+  if (connectionCode === 'ETIMEDOUT' || connectionCode === 'UND_ERR_CONNECT_TIMEOUT') {
+    return upstreamFailure(504, { ...details, connectionCode })
+  }
+  return new PlatformError(502, 'PLATFORM_CONNECT_FAILED',
+    (connectionCode && connectionErrors[connectionCode]) || '本站无法连接音乐平台，请稍后重试。', { ...details, connectionCode })
 }
 
 export async function platformFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const signal = operationSignal(init.signal ?? undefined)
   try {
     return await fetch(input, { redirect: 'error', ...init, signal, cache: 'no-store' })
-  } catch {
+  } catch (error) {
     if (signal.aborted) throw platformAbort(signal)
-    const failure = upstreamFailure(502)
+    const cause = error instanceof Error ? error.cause : undefined
+    const code = cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
+    const failure = platformConnectionError(code)
     reportPlatformFailure('transport', failure)
     throw failure
   }
 }
 
-export async function withPlatformTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const signal = operationSignal()
+export async function withPlatformTimeout<T>(run: (signal: AbortSignal) => Promise<T>, deadline?: AbortSignal): Promise<T> {
+  const signal = operationSignal(deadline)
   if (signal.aborted) throw platformAbort(signal)
   let onAbort: (() => void) | undefined
   try {

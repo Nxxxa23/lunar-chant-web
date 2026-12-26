@@ -8,6 +8,7 @@ import type {
   PlatformAuthState,
 } from "@/shared/contracts";
 import {
+  PlatformError,
   reportPlatformFailure,
   withPlatformRequest,
 } from "@/server/platform/request";
@@ -62,11 +63,13 @@ type Operation = "poll" | "challenge" | "verify";
 type Browser = ReturnType<typeof beginAttempt>["browser"];
 const ATTEMPT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-function upstreamError(): AccountHttpError {
+function upstreamError(operation: string): AccountHttpError {
   return new AccountHttpError(
     502,
     "UPSTREAM_UNAVAILABLE",
     "暂时无法连接音乐平台，请重试",
+    undefined,
+    { operation },
   );
 }
 
@@ -92,9 +95,15 @@ async function platformCall(
       typeof error.code === "string" &&
       /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
     ) {
-      throw new AccountHttpError(error.status, error.code, error.message);
+      throw new AccountHttpError(
+        error.status,
+        error.code,
+        error.message,
+        undefined,
+        (error instanceof PlatformError && error.details) || { operation },
+      );
     }
-    throw upstreamError();
+    throw upstreamError(operation);
   }
 }
 
@@ -119,7 +128,7 @@ function savePlatformResult(
     context.flow !== record.flow ||
     (attempt.status === "confirmed" && !confirmed)
   )
-    throw upstreamError();
+    throw upstreamError(record.provider + "-" + record.flow + "-result");
   record.expires = record.state ? Math.min(record.expires, expires) : expires;
   const expired = record.expires <= Date.now() || attempt.status === "expired";
   const state = {

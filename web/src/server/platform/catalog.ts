@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { LyricsResult, MusicProvider, PlatformCredential, PlatformSource, RecommendationResult, SearchQuery, SearchResult, Track } from '@/shared/contracts'
-import { fromProviderTrack, toViewTrack } from '@/shared/lib/trackContract'
+import { fromProviderTrack, toViewTrack, trackPlaybackRequirement } from '@/shared/lib/trackContract'
 import type { PlaybackQuality } from '@/shared/lib/playbackQuality'
 import { parseLrc } from '@/features/lyrics/parseLrc'
 import { getKugouLyrics, getKugouTopCardSongs, resolveKugouTrack, searchKugouTracks } from './kugouService'
 import { getNeteaseDailyRecommend, getNeteaseLyrics, getNeteaseMoreSongs, resolveNeteaseTrack, searchNeteaseTracks } from './neteaseService'
 import { getQqDailyRecommend, getQqLyrics, getQqMoreSongs, resolveQqTrack } from './qqMusicService'
-import { PlatformError, isRejectedPlatformCredential, reportPlatformFailure } from './request'
+import { PlatformError, isRejectedPlatformCredential, platformErrorBody, reportPlatformFailure } from './request'
 
 type ProviderTrack = Parameters<typeof fromProviderTrack>[1]
 
@@ -19,20 +19,27 @@ function canonicalTracks(provider: MusicProvider, tracks: ProviderTrack[]) {
   return [...result.values()]
 }
 
-export async function recommendations({ provider, credential }: PlatformCredential): Promise<RecommendationResult> {
+export async function recommendations({ provider, credential }: PlatformCredential, requestId = ''): Promise<RecommendationResult> {
+  function failed(error: unknown, operation: string) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    reportPlatformFailure(operation, error, requestId || undefined)
+    return platformErrorBody(error, operation, requestId)
+  }
   if (provider === 'kugou') {
     const cards = [['vip', 3006, 12], ['private', 3001, 12], ['treasure', 3004, 18], ['trend', 3005, 18]] as const
-    const results = await Promise.allSettled(cards.map(async ([key, id, limit]) => ({
-      key,
-      items: canonicalTracks(provider, await getKugouTopCardSongs(id, credential, limit)).slice(0, limit),
-    })))
+    const results = await Promise.allSettled(cards.map(async ([key, id, limit]) => {
+      const tracks = canonicalTracks(provider, await getKugouTopCardSongs(id, credential, key === 'vip' ? 30 : limit))
+      const eligible = key === 'vip' ? tracks.filter((track) => trackPlaybackRequirement(track) === 'vip') : tracks
+      return { key, items: eligible.slice(0, limit) }
+    }))
     for (const result of results) {
       if (result.status === 'rejected' && isRejectedPlatformCredential(result.reason)) throw result.reason
     }
     const first = results[0]
     if (first.status === 'rejected' && results.every((result) => result.status === 'rejected')) throw first.reason
-    return { sections: results.map((result, index) =>
-      result.status === 'fulfilled' ? result.value : { key: cards[index][0], items: [] }) }
+    return { sections: results.map((result, index) => result.status === 'fulfilled' ? result.value : {
+      key: cards[index][0], items: [], error: failed(result.reason, 'kugou-recommend-' + cards[index][0]),
+    }) }
   }
 
   const [daily, more] = await Promise.allSettled([
@@ -40,28 +47,26 @@ export async function recommendations({ provider, credential }: PlatformCredenti
     provider === 'netease' ? getNeteaseMoreSongs(credential) : getQqMoreSongs(credential),
   ])
   if (daily.status === 'rejected' && isRejectedPlatformCredential(daily.reason)) throw daily.reason
-  if (more.status === 'rejected') {
-    if (isRejectedPlatformCredential(more.reason)) throw more.reason
-    reportPlatformFailure(`${provider}-more-recommendations`, more.reason)
-  }
+  if (more.status === 'rejected' && isRejectedPlatformCredential(more.reason)) throw more.reason
   const extra = more.status === 'fulfilled' ? more.value : []
   if (daily.status === 'rejected') {
     if (!extra.length) throw daily.reason
-    reportPlatformFailure(`${provider}-daily-recommendations`, daily.reason)
+    const error = failed(daily.reason, provider + '-daily-recommendations')
     const items = canonicalTracks(provider, extra).slice(0, 36)
     const split = Math.ceil(items.length / 2)
     return { sections: [
-      { key: 'vip', items: [] }, { key: 'private', items: [] },
+      { key: 'vip', items: [], error }, { key: 'private', items: [], error },
       { key: 'treasure', items: items.slice(0, split) }, { key: 'trend', items: items.slice(split) },
     ] }
   }
   const items = canonicalTracks(provider, [...daily.value, ...extra]).slice(0, 60)
   const split = provider === 'netease' ? 24 + Math.ceil(Math.max(0, items.length - 24) / 2) : 42
+  const extraError = more.status === 'rejected' ? { error: failed(more.reason, provider + '-more-recommendations') } : {}
   return { sections: [
     { key: 'vip', items: items.slice(0, 12) },
     { key: 'private', items: items.slice(12, 24) },
-    { key: 'treasure', items: items.slice(24, split) },
-    { key: 'trend', items: items.slice(split, 60) },
+    { key: 'treasure', items: items.slice(24, split), ...extraError },
+    { key: 'trend', items: items.slice(split, 60), ...extraError },
   ] }
 }
 

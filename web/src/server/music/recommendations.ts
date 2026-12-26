@@ -16,8 +16,8 @@ export async function loadRecommendations(request: Request) {
   const entry = cache.get(key)
   if (entry && entry.expires > Date.now()) return entry.result
 
-  const result = await withPlatform(recommendations)
-  if (!request.signal.aborted && result.sections.some((section) => section.items.length)) {
+  const result = await withPlatform((credential) => recommendations(credential, auth.requestId))
+  if (!request.signal.aborted && result.sections.every((section) => !section.error) && result.sections.some((section) => section.items.length)) {
     const now = Date.now()
     for (const [id, value] of cache) {
       if (value.expires <= now || cache.size >= capacity) cache.delete(id)

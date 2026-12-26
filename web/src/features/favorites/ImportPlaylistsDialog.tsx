@@ -74,10 +74,10 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
       setSelected([])
       setWithLikes(false)
     }, (error: unknown) => {
-      if (!controller.signal.aborted) setError(getErrorMessage(error, '未能读取歌单，请重试。'))
+      if (!controller.signal.aborted) setError(getErrorMessage(error, '未能读取歌单，请重试。', '读取' + name + '歌单列表'))
     })
     return () => controller.abort()
-  }, [provider, authorized, attempt, progress, bindingId, credentialVersion])
+  }, [provider, authorized, attempt, progress, bindingId, credentialVersion, name])
 
   function select(ids: string[]) {
     setSelected(ids)
@@ -117,7 +117,7 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
           const result = await importPlaylist(account, job.input, job.bindingId)
           update(job, 'done', result.playlist.title)
         } catch (error) {
-          update(job, 'failed', getErrorMessage(error, '导入失败，请重试。'))
+          update(job, 'failed', getErrorMessage(error, '导入失败，请重试。', '导入' + name + '歌单'))
         }
       }
       const failures = batch.filter((job) => job.status === 'failed').length
@@ -170,7 +170,7 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
         {binding ? name + '需要重新授权' : '绑定' + name + '后即可导入歌单'}
         <Button asChild size="sm"><Link href={MUSIC_ACCOUNTS_PATH}>{binding ? '重新授权' : '去绑定'}</Link></Button>
       </div>}
-      {authorized && !progress && (error ? <div role="alert" className="text-sm">{error}
+      {authorized && !progress && (error ? <div role="alert" className="break-words text-sm">{error}
         <Button variant="ghost" onClick={() => { setError(''); setAttempt(attempt + 1) }}>重试</Button></div> :
         !lists?.length ? <p role="status" className="py-8 text-center text-sm text-app-muted">{lists ? '没有可导入的歌单' : '正在读取歌单…'}</p> :
         lists.map((item) => {

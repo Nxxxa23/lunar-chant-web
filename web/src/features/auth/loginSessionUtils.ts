@@ -1,5 +1,5 @@
-import { ApiError } from '@/shared/api/browser'
 import type { MusicProvider } from '@/shared/contracts'
+import { getErrorMessage } from '@/shared/lib/error'
 
 export const providerLabels: Record<MusicProvider, string> = {
   kugou: '酷狗',
@@ -20,11 +20,6 @@ export function safeReturnPath(value: string | null) {
   }
 }
 
-export function authErrorMessage(error: unknown, fallback: string) {
-  if (error instanceof ApiError && error.code === 'REQUEST_LIMITED' && error.retryAfter) {
-    return `请求过于频繁，请在${error.retryAfter}秒后重试。`
-  }
-  return error instanceof Error && !(error instanceof TypeError) && error.message
-    ? error.message
-    : fallback
+export function authErrorMessage(error: unknown, fallback: string, operation?: string) {
+  return getErrorMessage(error, fallback, operation)
 }

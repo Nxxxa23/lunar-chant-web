@@ -27,7 +27,7 @@ export function NeteaseLoginPanel({ captchaLogin, glassButtonClass, glassInputCl
   }
 
   return (
-    <div className="mt-5">
+    <div>
       <div className="grid grid-cols-2 gap-2 rounded-app-xl border border-app-border bg-app-panel p-1">
         {[
           { key: 'captcha' as const, label: '短信授权' },
@@ -36,6 +36,7 @@ export function NeteaseLoginPanel({ captchaLogin, glassButtonClass, glassInputCl
           <button
             key={item.key}
             type="button"
+            aria-pressed={mode === item.key}
             className={cn(
               'rounded-app-lg px-3 py-2 text-sm font-medium transition',
               mode === item.key ? 'bg-app-panel-strong text-app-text' : 'text-app-muted hover:bg-app-panel hover:text-app-text',
@@ -140,7 +141,7 @@ export function KugouLoginPanel({
 }) {
   return (
     <form
-      className="mt-5 rounded-app-2xl border border-app-border bg-app-panel p-3 sm:p-5 shadow-app-panel backdrop-blur-app-panel"
+      className="rounded-app-2xl border border-app-border bg-app-panel p-3 sm:p-5 shadow-app-panel backdrop-blur-app-panel"
       onSubmit={login.handleLogin}
     >
       <div>

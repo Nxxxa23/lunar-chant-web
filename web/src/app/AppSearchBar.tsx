@@ -11,6 +11,7 @@ import { rememberPreview, searchUrl, uniqueSongs } from '@/features/search/Searc
 import { notify } from '@/shared/api/notice'
 import type { AccountContext, DiscoveryProvider, SearchResult } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
+import { getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import { toViewTrack } from '@/shared/lib/trackContract'
 import { Button } from '@/shared/ui/button'
 import { PlatformSelector } from '@/shared/ui/PlatformSelector'
@@ -78,15 +79,15 @@ function SearchBox({ account, initial, routeQuery }: {
         const result = await searchTracks({ accountId, revision }, { provider, q: query, limit: 20 }, controller.signal)
         if (!controller.signal.aborted) setOutcome({ result: { ...result, items: uniqueSongs(result.items) } })
       } catch (error) {
-        if (!controller.signal.aborted) setOutcome({ error: getErrorMessage(error, '搜索失败，请重试。') })
+        if (!controller.signal.aborted) setOutcome({ error: getErrorMessage(error, '搜索失败，请重试。', '搜索' + getMusicProviderLabel(provider) + '歌曲') })
       }
     }, 280)
     return () => { clearTimeout(timer); controller.abort() }
   }, [query, provider, keyword, open, accountId, revision, attempt])
 
   function record(q: string) {
-    void recordSearch(account, q).catch(() => {
-      if (!generation.aborted) notify({ message: '搜索历史未保存', tone: 'warning' })
+    void recordSearch(account, q).catch((error: unknown) => {
+      if (!generation.aborted) notify({ message: getErrorMessage(error, '搜索历史未保存。', '保存搜索历史'), tone: 'warning' })
     })
   }
   function submit(q: string) {
@@ -135,7 +136,7 @@ function SearchBox({ account, initial, routeQuery }: {
           {!query ? <History account={account} select={submit} /> : !outcome ? (
             <p role="status" className="p-4 text-sm text-app-muted">搜索中…</p>
           ) : outcome.error ? (
-            <div className="flex items-center justify-between px-3 text-sm"><p role="alert">{outcome.error}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 text-sm"><p role="alert" className="min-w-0 break-words">{outcome.error}</p>
               <Button variant="ghost" onClick={() => { setAttempt(attempt + 1); setOutcome(undefined) }}>重试</Button></div>
           ) : !outcome.result?.items.length ? (
             <p role="status" className="p-4 text-sm text-app-muted">没有找到相关歌曲。</p>

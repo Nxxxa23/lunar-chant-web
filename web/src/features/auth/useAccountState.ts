@@ -147,7 +147,7 @@ export function createAccountStore() {
         session: guestSession,
         generation: generation.signal,
         isHydrated: false,
-        hydrationError: authErrorMessage(error, '登录状态加载失败，请重试。'),
+        hydrationError: authErrorMessage(error, '登录状态加载失败，请重试。', '登录状态加载'),
         accountDataError: null,
       })
     }
@@ -166,7 +166,7 @@ export function createAccountStore() {
       try {
         if (session.user) await hydrateAccount(session, signal)
       } catch (error) {
-        if (!signal.aborted) set({ accountDataError: authErrorMessage(error, '音乐数据加载失败，请重试。') })
+        if (!signal.aborted) set({ accountDataError: authErrorMessage(error, '音乐数据加载失败，请重试。', '加载本站音乐数据') })
         throw error
       }
     }

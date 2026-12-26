@@ -1,6 +1,6 @@
 import "server-only";
 
-import { PlatformError, withPlatformRequest } from "@/server/platform/request";
+import { PlatformError, reportPlatformFailure, withPlatformRequest } from "@/server/platform/request";
 import type {
   ImportedPlaylist,
   AccountSummary,
@@ -33,6 +33,7 @@ async function readPlatform<T>(
   request: Request,
   auth: SiteSession,
   binding: AccountSummary,
+  operation: string,
   run: (input: PlatformCredential, userId: string) => Promise<T>,
 ) {
   try {
@@ -46,12 +47,16 @@ async function readPlatform<T>(
     );
   } catch (error) {
     if (error instanceof AccountHttpError) throw error;
+    reportPlatformFailure(operation, error, requestIdFor(request));
+    const details = { provider: binding.provider, operation };
     if (error instanceof PlatformError)
-      throw new AccountHttpError(error.status, error.code, error.message);
+      throw new AccountHttpError(error.status, error.code, error.message, undefined, error.details ?? details);
     throw new AccountHttpError(
       502,
-      "UPSTREAM_UNAVAILABLE",
-      "暂时无法访问音乐平台，请重试",
+      "PLATFORM_ERROR",
+      "本站未能处理这次歌单请求，请稍后重试。",
+      undefined,
+      details,
     );
   }
 }
@@ -83,6 +88,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
           request,
           auth,
           requireBinding(auth.session, provider),
+          "playlists-list",
           platform.readRemoteLists,
         );
         return Response.json({ items });
@@ -116,6 +122,7 @@ export function createPlaylistHandlers(platform: PlaylistPlatform) {
           request,
           auth,
           binding,
+          "playlist-import",
           async (credential, userId) => {
             const lists = await platform.readRemoteLists(credential, userId);
             const selected = lists.find(

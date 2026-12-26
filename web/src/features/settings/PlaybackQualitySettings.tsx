@@ -35,6 +35,7 @@ export function PlaybackQualitySettings() {
             <p className="mb-2 mt-1 text-xs text-app-muted">
               {authorized ? membership ? membershipLabels[tier] : '正在查询会员等级' : binding ? '需要重新授权' : '未绑定音乐账号'}
             </p>
+            {membership?.error && <p role="alert" className="mb-2 break-words text-xs text-app-muted">{membership.error}</p>}
             <div className="flex flex-col gap-1">
               {options.map((option) => {
                 const locked = option.id !== undefined && qualityLocked({ ...option, id: option.id }, tier)

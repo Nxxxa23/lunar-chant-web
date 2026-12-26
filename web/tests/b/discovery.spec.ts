@@ -105,6 +105,85 @@ test("recommendation carousels let the homepage scroll vertically", async ({
   }
 });
 
+test("recommendations show member badges, playback reasons and partial loading errors", async ({
+  page,
+}) => {
+  await useSignedInFixture(page);
+  const base: Track = {
+    id: "netease:MQ",
+    provider: "netease",
+    providerTrackKey: "1",
+    title: "会员推荐曲目",
+    artists: [],
+    album: null,
+    coverUrl: null,
+    durationMs: 40_000,
+    providerData: {
+      playbackRequirement: "vip",
+      playbackMembership: "netease-vip",
+    },
+  };
+  const unmarked: Track = {
+    ...base,
+    id: "netease:Mg",
+    providerTrackKey: "2",
+    title: "待确认曲目",
+    providerData: {},
+  };
+  const memberMessage =
+    "这首歌完整播放需要黑胶SVIP，当前账号没有相应的播放权限。";
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: {
+        sections: [
+          { key: "vip", items: [base] },
+          { key: "treasure", items: [unmarked] },
+          {
+            key: "trend",
+            items: [],
+            error: {
+              code: "UPSTREAM_REQUEST_REJECTED",
+              message: "网易云未完成这次请求。",
+              requestId: "recommend-req",
+              platform: { operation: "recommend", upstreamCode: 90001 },
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/music/tracks/**/source", (route) =>
+    route.fulfill({
+      status: 403,
+      json: {
+        code: "TRACK_VIP_REQUIRED",
+        message: memberMessage,
+        requestId: "play-req",
+      },
+    }),
+  );
+
+  await page.goto("/");
+  await expect(
+    page
+      .getByRole("group", { name: "每日推荐" })
+      .getByTitle("完整播放需黑胶VIP"),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "平台码 90001，请求编号 recommend-req" }),
+  ).toBeVisible();
+  const row = page.getByRole("button", { name: /待确认曲目/ });
+  await row.getByRole("button", { name: "播放歌曲" }).click();
+  const notices = page.getByRole("region", { name: "操作提示" });
+  await expect(notices.getByRole("alert")).toContainText(memberMessage);
+  await expect(
+    notices.getByRole("button", { name: "重试", exact: true }),
+  ).toHaveCount(0);
+  await expect(row.getByTitle("完整播放需黑胶SVIP")).toBeVisible();
+});
+
 test("the full-screen player reopens from the music page without replacing the audio node", async ({
   page,
 }) => {

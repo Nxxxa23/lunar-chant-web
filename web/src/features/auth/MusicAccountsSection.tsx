@@ -1,8 +1,9 @@
 
 'use client'
 
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { MUSIC_ACCOUNTS_ANCHOR } from '@/app/navigation'
+import { notify } from '@/shared/api/notice'
 import type { AccountSummary } from '@/shared/contracts'
 import { importProfile } from '@/features/profile/profileStore'
 import { Music2 } from 'lucide-react'
@@ -18,21 +19,23 @@ import { isQualityProvider, membershipLabels } from '@/shared/lib/playbackQualit
 import { useMusicMemberships } from './useMusicMemberships'
 
 type Provider = 'netease' | 'kugou'
-type BindingSelection = { provider: Provider; target?: AccountSummary }
+type BindingSelection = { id: number; provider: Provider; target?: AccountSummary; dismissed?: boolean }
 
 export function MusicAccountsSection() {
   const { session, isSwitching, playerData, removeAccount, logout } = useAccountState()
   const memberships = useMusicMemberships()
   const dataReady = playerData !== null
   const sectionRef = useRef<HTMLElement>(null)
+  const bindingSequence = useRef(0)
   const [selection, setSelection] = useState<BindingSelection | null>(null)
   const [source, setSource] = useState<AccountSummary | null>(null)
   const [unlink, setUnlink] = useState<{ account: AccountSummary; revision: number } | null>(null)
   const [pending, setPending] = useState(false)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const disabled = pending || isSwitching
   const selected = session.accounts.find((item) => item.provider === selection?.provider)
-  const showBinding = selection && selected?.id === selection.target?.id && selected?.credentialVersion === selection.target?.credentialVersion
+  const bindingChanged = selection && (selected?.id !== selection.target?.id || selected?.credentialVersion !== selection.target?.credentialVersion)
+  const bindingResult = selection && selected && bindingChanged
+    ? providerLabels[selection.provider] + (selection.target ? '重新授权成功。' : '绑定成功。') : null
   const providers = session.accounts.some((item) => item.provider === 'qq')
     ? ['netease', 'kugou', 'qq'] as const : ['netease', 'kugou'] as const
 
@@ -50,11 +53,10 @@ export function MusicAccountsSection() {
     setPending(true)
     setSelection(null)
     setUnlink(null)
-    setErrorMessage(null)
     try {
       await operation()
     } catch (error) {
-      setErrorMessage(authErrorMessage(error, fallback))
+      notify({ message: authErrorMessage(error, fallback), tone: 'error' })
     } finally {
       setPending(false)
     }
@@ -72,8 +74,6 @@ export function MusicAccountsSection() {
           onClick={() => void run(logout, '退出失败，请重试。')}>退出LunarChant</Button>
       </div>
 
-      <StatusMessages errorMessage={errorMessage} message={selection && !showBinding && selected
-        ? providerLabels[selection.provider] + (selection.target ? '重新授权成功。' : '绑定成功。') : null} />
       <div className="mt-5 grid gap-3">
         {providers.map((provider) => {
           const account = session.accounts.find((item) => item.provider === provider)
@@ -96,13 +96,14 @@ export function MusicAccountsSection() {
                   <p className="mt-1 text-sm text-app-muted">
                     {account ? <>{membershipLabel} · {account.authorizationStatus === 'AUTHORIZED' ? '授权可用' : '需要重新授权'}</> : '未绑定'}
                   </p>
+                  {membership?.error && <p role="alert" className="mt-1 break-words text-xs text-app-muted">{membership.error}</p>}
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
                 {account?.authorizationStatus === 'AUTHORIZED' ? <Button disabled={disabled} variant="ghost" className="rounded-app-pill"
                   onClick={() => setSource(account)}>导入资料</Button> : null}
-                {provider !== 'qq' ? <Button disabled={disabled} variant="subtle" className="rounded-app-pill"
-                  onClick={() => setSelection({ provider, target: account })}>{account ? '重新授权' : '绑定' + name}</Button> : null}
+                {provider !== 'qq' ? <Button disabled={disabled} variant="subtle" className="rounded-app-pill" aria-haspopup="dialog"
+                  onClick={() => setSelection({ id: ++bindingSequence.current, provider, target: account })}>{account ? '重新授权' : '绑定' + name}</Button> : null}
                 {account ? <Button disabled={disabled} variant="ghost" className="rounded-app-pill"
                   onClick={() => setUnlink({ account, revision: session.bindingRevision })}>解绑</Button> : null}
               </div>
@@ -110,9 +111,13 @@ export function MusicAccountsSection() {
           )
         })}
       </div>
-      {showBinding ? (
-        <BindingPanel key={selection.target?.id ?? selection.provider} selection={selection}
-          onClose={() => setSelection(null)} />
+      {selection ? (
+        <BindingDialog key={selection.id} selection={selection} open={!bindingChanged && !selection.dismissed}
+          onClose={() => setSelection({ ...selection, dismissed: true })}
+          onExited={() => {
+            setSelection(null)
+            if (bindingResult) notify({ message: bindingResult })
+          }} />
       ) : null}
       {source && session.accounts.some((item) => item.id === source.id && item.credentialVersion === source.credentialVersion && item.authorizationStatus === 'AUTHORIZED') ? (
         <ImportIdentity source={source} onClose={() => setSource(null)}
@@ -131,40 +136,49 @@ export function MusicAccountsSection() {
   )
 }
 
-function BindingPanel({ selection, onClose }: { selection: BindingSelection; onClose: () => void }) {
+function BindingDialog({ selection, open, onClose, onExited }: {
+  selection: BindingSelection
+  open: boolean
+  onClose: () => void
+  onExited: () => void
+}) {
   const { isSwitching } = useAccountState()
-  const panel = useRef<HTMLElement>(null)
   const targetId = selection.target?.id
   const sms = useSmsLoginFlow(selection.provider, targetId)
   const qr = useNeteaseLoginFlow(targetId)
+  const { cancelAttempt: cancelSms } = sms
+  const { cancelAttempt: cancelQr } = qr
   const glassInputClass = 'h-12 rounded-app-xl border border-app-border bg-app-panel px-4 text-sm text-app-text'
   const glassButtonClass = 'rounded-app-pill border-app-border bg-app-panel-strong text-app-text hover:bg-app-panel'
-  const cancel = useEffectEvent(() => {
+  const cancelOnPageHide = useEffectEvent(() => {
     sms.cancelLogin()
     qr.cancelLogin()
   })
 
+  useLayoutEffect(() => {
+    if (!open) {
+      cancelSms()
+      cancelQr()
+    }
+  }, [open, cancelSms, cancelQr])
+
   useEffect(() => {
-    panel.current?.scrollIntoView({ block: 'nearest' })
-    panel.current?.focus({ preventScroll: true })
-    const onPageHide = () => cancel()
+    const onPageHide = () => cancelOnPageHide()
     window.addEventListener('pagehide', onPageHide)
     return () => window.removeEventListener('pagehide', onPageHide)
   }, [])
 
+  const title = selection.target
+    ? '重新授权 ' + (selection.target.nickname || selection.target.providerUserId)
+    : '绑定' + providerLabels[selection.provider]
   return (
-    <section tabIndex={-1} ref={panel} className="mt-6 max-w-lg scroll-mb-28 rounded-app-2xl border border-app-border bg-app-panel-strong p-3 sm:p-6">
-      <div className="flex items-center justify-between gap-4">
-        <h4 className="truncate text-lg font-semibold">{selection.target
-          ? `重新授权 ${selection.target.nickname || selection.target.providerUserId}`
-          : `绑定${providerLabels[selection.provider]}`}</h4>
-        <Button variant="ghost" onClick={onClose}>关闭</Button>
-      </div>
+    <AppDialog title={title} open={open} suspended={sms.isCaptchaOpen} onClose={onClose} onExited={onExited}
+      className={sms.isCaptchaOpen ? 'max-w-lg' : 'app-dialog-motion max-w-lg'}>
       {selection.provider === 'netease'
         ? <NeteaseLoginPanel captchaLogin={sms} qrLogin={qr} isSwitching={isSwitching}
           glassButtonClass={glassButtonClass} glassInputClass={glassInputClass} />
         : <KugouLoginPanel login={sms} glassButtonClass={glassButtonClass} glassInputClass={glassInputClass} />}
-    </section>
+    </AppDialog>
   )
 }
 

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { ApiErrorBody } from "@/shared/contracts";
+import type { ApiErrorBody, PlatformErrorDetails } from "@/shared/contracts";
 
 const requestIds = new WeakMap<Request, string>();
 const validRequestId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -13,6 +13,7 @@ export class AccountHttpError extends Error {
     readonly code: string,
     message: string,
     readonly retryAfter?: number,
+    readonly platform?: PlatformErrorDetails,
   ) {
     super(message);
   }
@@ -153,6 +154,7 @@ export async function accountResponse(
       code: failure.code,
       message: failure.message,
       requestId,
+      platform: failure.platform,
     };
     response = Response.json(body, { status: failure.status });
     if (failure.retryAfter !== undefined) {

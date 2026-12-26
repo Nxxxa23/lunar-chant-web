@@ -65,6 +65,10 @@ async function interceptAccount(
   };
   await interceptAccountData(page);
   await page.route(
+    `**/api/v1/music/membership?provider=${account.provider}`,
+    (route) => route.fulfill({ json: { tier: "unknown" } }),
+  );
+  await page.route(
     /\/api\/v1\/(?:session|favorites|playlists|history)(?:\?|$)/,
     async (route) => {
       const url = new URL(route.request().url());
