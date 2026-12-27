@@ -88,12 +88,7 @@ export async function jsonObject(
 
 export function publicOrigin(request: Request): URL {
   const configured = configuredOrigin(process.env.APP_PUBLIC_ORIGIN);
-  if (configured) {
-    if (configured.protocol !== "https:" && !isLoopback(configured.hostname)) {
-      throw unavailable();
-    }
-    return configured;
-  }
+  if (configured) return configured;
   const local = new URL(request.url);
   if (!isLoopback(local.hostname)) throw unavailable();
   // Next may normalize the URL to localhost even when the browser connects to 127.0.0.1.

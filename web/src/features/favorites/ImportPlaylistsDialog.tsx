@@ -6,6 +6,7 @@ import { accountStore, getAccountContext, useAccountState } from '@/features/aut
 import { notify } from '@/shared/api/notice'
 import type { MusicProvider, PlaylistImport, RemoteList } from '@/shared/contracts'
 import { getErrorMessage } from '@/shared/lib/error'
+import { browserUuid } from '@/shared/lib/browserUuid'
 import { discoveryPlatforms, getMusicProviderLabel } from '@/shared/lib/musicProvider'
 import { AppDialog } from '@/shared/ui/AppDialog'
 import { Button } from '@/shared/ui/button'
@@ -94,7 +95,7 @@ export function ImportPlaylistsDialog({ initial, close, remember, reopen }: {
     let batch: ImportJob[] = progress ? jobs : chosen.map((item) => ({
       item, bindingId: binding.id, status: 'waiting', input: {
         provider, providerPlaylistId: item.providerPlaylistId,
-        requestId: crypto.randomUUID(), includeFavorites: item.isFavorite && withLikes,
+        requestId: browserUuid(), includeFavorites: item.isFavorite && withLikes,
       },
     }))
     function update(job: ImportJob, status: ImportJob['status'], result?: string) {

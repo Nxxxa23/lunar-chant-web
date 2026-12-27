@@ -155,6 +155,7 @@ function fakeBackend(
   t: TestContext,
   beforeConfirm?: (call: Call) => Promise<void>,
   externalFetch?: typeof fetch,
+  credential = PLATFORM_CREDENTIAL,
 ) {
   const calls: Call[] = [];
   const sessions = new Map<string, SessionView>();
@@ -246,7 +247,7 @@ function fakeBackend(
       return Response.json({
         accountId: binding.id,
         provider: binding.provider,
-        credential: PLATFORM_CREDENTIAL,
+        credential,
         credentialVersion: binding.credentialVersion,
       });
     }
@@ -872,6 +873,31 @@ test("internal helpers enforce scope and expose raw responses only on the server
   assert.equal(calls.length, count);
 });
 
+test("configured HTTP sites keep same-origin checks and issue HTTP cookies", async (t) => {
+  const site = "http://192.0.2.10:3000";
+  process.env.APP_PUBLIC_ORIGIN = site;
+  t.after(() => {
+    process.env.APP_PUBLIC_ORIGIN = ORIGIN;
+  });
+  fakeBackend(t);
+  const response = await getSession(request("/session"));
+  assert.equal(response.status, 200);
+  const header = response.headers.get("Set-Cookie") ?? "";
+  assert.match(header, /lunarchant_prelogin=.*HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(header, /Secure/);
+  const api = createAuthHandlers(fixture());
+  await expectError(
+    await api.start(request(ATTEMPT, "POST", { origin: site, json: {} })),
+    400,
+    "AUTH_FLOW_UNSUPPORTED",
+  );
+  await expectError(
+    await api.start(request(ATTEMPT, "POST", { origin: "http://192.0.2.10" })),
+    403,
+    "ACCOUNT_ACCESS_DENIED",
+  );
+});
+
 test("loopback requests use the browser Host when Next normalizes the request URL", async (t) => {
   delete process.env.APP_PUBLIC_ORIGIN;
   t.after(() => {
@@ -976,13 +1002,17 @@ test("QQ public search needs only a signed-in site account", async (t) => {
   const queries: string[] = [];
   const { sessions, calls } = fakeBackend(t, undefined, async (input, init) => {
     const url = new URL(String(input));
-    assert.equal(url.origin, "https://c.y.qq.com");
-    assert.equal(url.pathname, "/soso/fcgi-bin/client_search_cp");
-    assert.equal(new Headers(init?.headers).get("Cookie"), null);
-    queries.push(url.searchParams.get("w") ?? "");
+    assert.equal(url.href, "https://u.y.qq.com/cgi-bin/musicu.fcg");
+    const { comm, req_0 } = JSON.parse(String(init?.body));
+    assert.equal(comm.uin, 0);
+    assert.doesNotMatch(
+      new Headers(init?.headers).get("Cookie") ?? "",
+      /uin=|qm_keyst=|lunarchant/,
+    );
+    queries.push(req_0.param.query);
     return Response.json({
       code: 0,
-      data: { song: { list: [], totalnum: 0 } },
+      req_0: { code: 0, data: { body: { item_song: [] }, meta: { sum: 0 } } },
     });
   });
   const token = "public-qq-search";
@@ -1020,6 +1050,40 @@ test("QQ public search needs only a signed-in site account", async (t) => {
     calls.map(({ path }) => path),
     ["/internal/v1/session", "/internal/v1/session"],
   );
+});
+
+test("QQ search uses an authorized binding and keeps public search available if QQ rejects it", async (t) => {
+  const uins: number[] = [];
+  const { sessions, calls } = fakeBackend(
+    t,
+    undefined,
+    async (_, init) => {
+      const { comm } = JSON.parse(String(init?.body));
+      uins.push(comm.uin);
+      if (comm.uin) return Response.json({ code: 0, req_0: { code: 1000 } });
+      const body = { item_song: [{ id: 97773, mid: "SongA", name: "晴天" }] };
+      return Response.json({
+        code: 0,
+        req_0: { code: 0, data: { body, meta: { sum: 1 } } },
+      });
+    },
+    "qq-sdk:v1:uin=123; guid=fixture",
+  );
+  const cookies = await signedBrowser(sessions, "bound-qq-search", {
+    ...signedIn,
+    accounts: [{ ...account, provider: "qq" }],
+  });
+  const result = await searchMusic(
+    request("/music/search?provider=qq&q=晴天", "GET", {
+      cookies,
+      accountId: user.id,
+      revision: "1",
+    }),
+  );
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).items[0].providerTrackKey, "SongA");
+  assert.deepEqual(uins, [123, 0]);
+  assert.ok(!calls.some((call) => call.path.endsWith("/expire")));
 });
 
 test("QQ binding starts only with an explicit QR channel", async (t) => {

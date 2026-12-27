@@ -135,11 +135,13 @@ function hasNextPage(page: number, limit: number, result: { rawCount: number; to
   return rawCount >= limit
 }
 
-type QqSearchPage = { tracks: (Track | null)[]; total: number; expiresAt: number }
+type SearchBinding = PlatformCredential & { accountId: string; credentialVersion: string }
+type QqSearchPage = { tracks: (Track | null)[]; hasMore: boolean; expiresAt: number }
 type QqSearchPosition = { page: number; offset: number; fingerprint: string | null; cachedPage?: QqSearchPage }
 type QqSearchCursor = QqSearchPosition & {
   q: string
   limit: number
+  scope: string
   seen: ReadonlySet<string>
   expiresAt: number
 }
@@ -148,24 +150,24 @@ const qqSearchCursors = new Map<string, QqSearchCursor>()
 const QQ_CURSOR_TTL_MS = 5 * 60_000
 const QQ_SEARCH_PAGE_TTL_MS = 45_000
 const QQ_CURSOR_MAX_IDS = 128_000
-const QQ_REPORTED_SEARCH_TOTAL_CAP = 600
 let qqCursorIdCount = 0
 
 function qqSearchChanged() {
   return new PlatformError(409, 'SEARCH_RESULTS_CHANGED', 'QQ音乐搜索结果已更新，请刷新后继续搜索')
 }
 
-function getQqSearchCursor(q: string, limit: number, cursor: string | null | undefined): QqSearchPosition & { seen: Set<string> } {
+function getQqSearchCursor(q: string, limit: number, scope: string, cursor: string | null | undefined): QqSearchPosition & { seen: Set<string> } {
   if (cursor == null) return { page: 1, offset: 0, fingerprint: null, seen: new Set<string>() }
   if (!/^qq[.][0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(cursor)) throw invalidCursor()
   const state = qqSearchCursors.get(cursor)
   if (!state || state.expiresAt <= Date.now()) throw qqSearchChanged()
   if (state.q !== q || state.limit !== limit) throw invalidCursor()
+  if (state.scope !== scope) throw qqSearchChanged()
   const { page, offset, fingerprint, cachedPage, seen } = state
   return { page, offset, fingerprint, cachedPage, seen: new Set(seen) }
 }
 
-function saveQqSearchCursor(q: string, limit: number, position: QqSearchPosition, seen: ReadonlySet<string>) {
+function saveQqSearchCursor(q: string, limit: number, scope: string, position: QqSearchPosition, seen: ReadonlySet<string>) {
   const now = Date.now()
   for (const [cursor, state] of qqSearchCursors) {
     if (state.expiresAt > now && qqSearchCursors.size < 512 && qqCursorIdCount + seen.size <= QQ_CURSOR_MAX_IDS) break
@@ -173,7 +175,7 @@ function saveQqSearchCursor(q: string, limit: number, position: QqSearchPosition
     qqCursorIdCount -= state.seen.size
   }
   const token = 'qq.' + randomUUID()
-  qqSearchCursors.set(token, { q, limit, ...position, seen, expiresAt: now + QQ_CURSOR_TTL_MS })
+  qqSearchCursors.set(token, { q, limit, scope, ...position, seen, expiresAt: now + QQ_CURSOR_TTL_MS })
   qqCursorIdCount += seen.size
   return token
 }
@@ -182,22 +184,24 @@ function searchFingerprint(ids: (string | null)[]) {
   return createHash('sha256').update(JSON.stringify(ids)).digest('base64url').slice(0, 22)
 }
 
-async function readQqSearchPage(q: string, limit: number, position: QqSearchPosition): Promise<QqSearchPage> {
+async function readQqSearchPage(q: string, limit: number, position: QqSearchPosition, cookie?: string): Promise<QqSearchPage> {
   if (position.cachedPage && position.cachedPage.expiresAt > Date.now()) return position.cachedPage
-  const { tracks, total } = await getQqSearchPage(q, position.page, limit)
+  const { tracks, hasMore } = await getQqSearchPage(q, position.page, limit, cookie)
   return {
     tracks: tracks.map((track) => track && fromProviderTrack('qq', track)),
-    total,
+    hasMore,
     expiresAt: Date.now() + QQ_SEARCH_PAGE_TTL_MS,
   }
 }
 
-async function searchQq(q: string, limit: number, cursor: string | null | undefined): Promise<SearchResult> {
-  const { seen, ...start } = getQqSearchCursor(q, limit, cursor)
+async function searchQq(q: string, limit: number, cursor: string | null | undefined, binding?: SearchBinding): Promise<SearchResult> {
+  const cookie = binding?.provider === 'qq' ? sdkSession(binding.credential) : undefined
+  const scope = binding && cookie ? binding.accountId + ':' + binding.credentialVersion : 'public'
+  const { seen, ...start } = getQqSearchCursor(q, limit, scope, cursor)
   let position = start
   const items: Track[] = []
   for (let requests = 0; requests < 4 && items.length < limit; requests++) {
-    const result = await readQqSearchPage(q, limit, position)
+    const result = await readQqSearchPage(q, limit, position, cookie)
     const { tracks } = result
     const fingerprint = searchFingerprint(tracks.map((track) => track?.id ?? null))
     if (position.fingerprint !== null && position.fingerprint !== fingerprint) throw qqSearchChanged()
@@ -213,21 +217,18 @@ async function searchQq(q: string, limit: number, cursor: string | null | undefi
       position = { page: position.page, offset, fingerprint, cachedPage: tracks.length <= 100 ? result : undefined }
       break
     }
-    const reachedReportedEnd = position.page * limit >= result.total
-    // QQ can return distinct matches after its reported total reaches 600.
-    const reachedEnd = reachedReportedEnd && (result.total !== QQ_REPORTED_SEARCH_TOTAL_CAP || tracks.length === 0)
-    if (position.page >= 1000 || reachedEnd) return { items, nextCursor: null }
+    if (position.page >= 1000 || !result.hasMore) return { items, nextCursor: null }
     position = { page: position.page + 1, offset: 0, fingerprint: null }
   }
-  return { items, nextCursor: items.length ? saveQqSearchCursor(q, limit, position, seen) : null }
+  return { items, nextCursor: items.length ? saveQqSearchCursor(q, limit, scope, position, seen) : null }
 }
 
-export async function search({ provider, q, cursor, limit = 20 }: SearchQuery): Promise<SearchResult> {
+export async function search({ provider, q, cursor, limit = 20 }: SearchQuery, binding?: SearchBinding): Promise<SearchResult> {
   q = q.trim()
   if (!q || q.length > 100 || !Number.isInteger(limit) || limit < 1 || limit > 50) {
     throw new PlatformError(400, 'INVALID_SEARCH', '搜索词或分页参数无效')
   }
-  if (provider === 'qq') return searchQq(q, limit, cursor)
+  if (provider === 'qq') return searchQq(q, limit, cursor, binding)
   const { page, previous } = searchPage({ provider, q, limit, cursor })
   const result = provider === 'netease'
     ? await searchNeteaseTracks(q, '', page, limit)

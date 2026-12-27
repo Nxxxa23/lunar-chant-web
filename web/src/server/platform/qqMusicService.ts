@@ -1,8 +1,8 @@
 import type { RemoteList } from '@/shared/contracts'
 import type { PlaybackQuality } from '@/shared/lib/playbackQuality'
 import { trackId } from '@/shared/lib/trackContract'
-import { qqRead, sdkSession, invalidQqResponse } from './qqSdk'
-import { cookieToJson } from 'qqmusic-api-enhanced'
+import { qqCall, qqRead, sdkSession, invalidQqResponse } from './qqSdk'
+import { cookieToJson, getSearchId, requestCgi } from 'qqmusic-api-enhanced'
 import { PlatformError, platformFetch, rejectedPlatformCredential, reportPlatformFailure, upstreamFailure } from './request'
 import crypto from 'node:crypto'
 import type {
@@ -34,44 +34,70 @@ export async function searchQqTracks(keyword: string, cookie: string, page = 1, 
   return result.tracks.filter((track): track is Track => track !== null)
 }
 
-export async function getQqSearchPage(keyword: string, page: number, limit: number, cookie = '') {
-  const trimmedKeyword = keyword.trim()
+interface QqSearchRows {
+  list: unknown[]
+  total: number
+  hasMore: boolean
+  suggestions?: boolean
+}
 
-  if (!trimmedKeyword) {
-    return { tracks: [], total: 0 }
-  }
-
+async function sdkSearch(query: string, page: number, limit: number, cookie: string): Promise<QqSearchRows> {
   const operation = 'qq-search'
-  const response = await qqGet('https://c.y.qq.com/soso/fcgi-bin/client_search_cp', {
-    format: 'json',
-    outCharset: 'utf-8',
-    ct: '24',
-    qqmusic_ver: '1298',
-    remoteplace: 'txt.yqq.song',
-    t: '0',
-    aggr: '1',
-    cr: '1',
-    lossless: '0',
-    flag_qc: '0',
-    platform: 'yqq.json',
-    w: trimmedKeyword,
-    n: String(limit),
-    p: String(page),
-    catZhida: '1',
-  }, cookie, 'https://y.qq.com/portal/search.html', operation)
-
-  const root = asRecord(response.body)
-  assertQqSuccess(root, response.status, operation)
-  const song = asRecord(asRecord(root.data).song)
-  const total = firstNumber(song.totalnum)
-  if (!Array.isArray(song.list) || total === null || !Number.isSafeInteger(total) || total < 0) {
-    throw qqResponseError(response.status, operation)
+  const data = await qqCall(operation, () => requestCgi<Record<string, unknown>>(
+    'music.search.SearchCgiService', 'DoSearchForQQMusicMobile', {
+      query, search_type: 0, num_per_page: limit, page_num: page, search_id: getSearchId(), highlight: 0,
+    }, { platform: 'desktop', cookie },
+  ))
+  if (cookie && data.code === 1000) return sdkSearch(query, page, limit, '')
+  assertQqSuccess(data, 200, operation)
+  const meta = asRecord(data.meta)
+  const list = asRecord(data.body).item_song
+  const total = firstNumber(meta.sum)
+  if (!Array.isArray(list) || total === null || !Number.isSafeInteger(total) || total < 0) throw invalidQqResponse(operation)
+  // QQ sometimes returns code 0 and a filtered empty page even for common queries.
+  const filter = firstNumber(meta.is_filter)
+  if (!list.length && filter !== null && filter < 0) {
+    if (page > 1) throw invalidQqResponse(operation, filter)
+    return searchSuggestions(query)
   }
+  const nextPage = firstNumber(meta.nextpage)
+  // Some responses omit nextpage and cap the reported total at 600.
+  const hasMore = list.length > 0 && (nextPage === null ? page * limit < total || total === 600 : nextPage > page)
+  return { list, total, hasMore }
+}
 
-  const incompleteIds = song.list.flatMap((value) => {
+async function searchSuggestions(keyword: string): Promise<QqSearchRows> {
+  const operation = 'qq-search-suggestions'
+  const { body, status } = await qqGet('https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg', {
+    format: 'json', key: keyword,
+  }, '', 'https://y.qq.com/', operation)
+  const root = asRecord(body)
+  assertQqSuccess(root, status, operation)
+  const rows = asRecord(asRecord(root.data).song).itemlist
+  if (!Array.isArray(rows)) throw invalidQqResponse(operation)
+  const list = rows.map((value) => {
+    const row = asRecord(value)
+    return { ...row, singername: row.singer }
+  })
+  return { list, total: list.length, hasMore: false, suggestions: true }
+}
+
+export async function getQqSearchPage(keyword: string, page: number, limit: number, cookie = '') {
+  const query = keyword.trim()
+  if (!query) return { tracks: [], total: 0, hasMore: false }
+
+  const { list, total, hasMore, suggestions } = await sdkSearch(query, page, limit, cookie).catch(async (error) => {
+    // Suggestions are a single page. Never append them to an existing search.
+    if (page !== 1 || !(error instanceof PlatformError) || error.code !== 'UPSTREAM_UNAVAILABLE' ||
+        error.details?.operation !== 'qq-search' || (error.details.upstreamStatus ?? 502) < 500) throw error
+    const matches = await searchSuggestions(query)
+    if (!matches.list.length) throw error
+    return matches
+  })
+  const incompleteIds = list.flatMap((value) => {
     const source = qqSongRecord(value)
     const id = firstNumber(source.songid, source.songId, source.id)
-    return !qqSongMid(source) && id !== null && Number.isSafeInteger(id) && id > 0 ? [id] : []
+    return (suggestions || !qqSongMid(source)) && id !== null && Number.isSafeInteger(id) && id > 0 ? [id] : []
   })
   let details = new Map<number, Record<string, unknown>>()
   if (incompleteIds.length) {
@@ -83,20 +109,20 @@ export async function getQqSearchPage(keyword: string, page: number, limit: numb
     }
   }
 
-  const tracks = song.list.map((value) => {
+  const tracks = list.map((value) => {
     const source = qqSongRecord(value)
     const id = firstNumber(source.songid, source.songId, source.id)
     const detail = id === null ? undefined : details.get(id)
     return normalizeQqSong(detail ? { ...source, ...detail } : source)
   })
   const unmapped = tracks.filter((track) => track === null).length
-  if (unmapped && unmapped === tracks.length) throw qqResponseError(response.status, 'qq-search-track-identity')
+  if (unmapped && unmapped === tracks.length) throw qqResponseError(200, 'qq-search-track-identity')
   if (unmapped) {
     reportPlatformFailure('qq-search-track-identity', new PlatformError(502, 'QQ_TRACK_IDENTITY_MISSING', '部分QQ音乐曲目缺少歌曲标识', {
-      provider: 'qq', operation: 'qq-search-track-identity', upstreamStatus: response.status, upstreamMessage: unmapped + '/' + tracks.length,
+      provider: 'qq', operation: 'qq-search-track-identity', upstreamStatus: 200, upstreamMessage: unmapped + '/' + tracks.length,
     }))
   }
-  return { tracks, total }
+  return { tracks, total, hasMore }
 }
 
 async function getQqSongDetails(ids: number[]) {
