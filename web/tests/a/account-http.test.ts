@@ -873,6 +873,31 @@ test("internal helpers enforce scope and expose raw responses only on the server
   assert.equal(calls.length, count);
 });
 
+test("configured HTTP sites keep same-origin checks and issue HTTP cookies", async (t) => {
+  const site = "http://192.0.2.10:3000";
+  process.env.APP_PUBLIC_ORIGIN = site;
+  t.after(() => {
+    process.env.APP_PUBLIC_ORIGIN = ORIGIN;
+  });
+  fakeBackend(t);
+  const response = await getSession(request("/session"));
+  assert.equal(response.status, 200);
+  const header = response.headers.get("Set-Cookie") ?? "";
+  assert.match(header, /lunarchant_prelogin=.*HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(header, /Secure/);
+  const api = createAuthHandlers(fixture());
+  await expectError(
+    await api.start(request(ATTEMPT, "POST", { origin: site, json: {} })),
+    400,
+    "AUTH_FLOW_UNSUPPORTED",
+  );
+  await expectError(
+    await api.start(request(ATTEMPT, "POST", { origin: "http://192.0.2.10" })),
+    403,
+    "ACCOUNT_ACCESS_DENIED",
+  );
+});
+
 test("loopback requests use the browser Host when Next normalizes the request URL", async (t) => {
   delete process.env.APP_PUBLIC_ORIGIN;
   t.after(() => {

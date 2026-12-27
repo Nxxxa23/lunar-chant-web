@@ -1,4 +1,5 @@
 import type { AccountContext, ApiErrorBody } from "@/shared/contracts";
+import { browserUuid } from "@/shared/lib/browserUuid";
 
 export class ApiError extends Error {
   constructor(
@@ -67,8 +68,7 @@ export async function requestJson<T>(
   const { json, account, headers: inputHeaders, signal, ...init } = options;
   const headers = new Headers(inputHeaders);
   headers.set("Accept", "application/json");
-  const requestId =
-    headers.get("X-Request-Id") ?? globalThis.crypto.randomUUID();
+  const requestId = headers.get("X-Request-Id") ?? browserUuid();
   headers.set("X-Request-Id", requestId);
   if (account) {
     headers.set("X-Account-Id", account.accountId);

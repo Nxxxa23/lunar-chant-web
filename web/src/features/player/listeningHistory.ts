@@ -1,6 +1,7 @@
 import { ApiError, requestJson } from '@/shared/api/browser'
 import type { HistoryEvent, Track } from '@/shared/contracts'
 import { notify } from '@/shared/api/notice'
+import { browserUuid } from '@/shared/lib/browserUuid'
 import { getPlaybackScope } from './playbackPersistence'
 
 type Scope = NonNullable<ReturnType<typeof getPlaybackScope>>
@@ -31,7 +32,7 @@ export function createListeningHistory(track: Track, mediaUrl: string, position:
   if (!scope) throw new Error('当前未登录')
   const active = writers.get(scope) ?? new Set<() => Promise<void>>()
   writers.set(scope, active)
-  const id = crypto.randomUUID()
+  const id = browserUuid()
   const playedAt = new Date().toISOString()
   let previous: number | null = null
   let sampledAt = 0
