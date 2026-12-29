@@ -311,15 +311,89 @@ test("Kugou previews paginate separately, preserving repeated hashes and file ID
   assert.equal(result.members[500].providerEntryId, "1500");
 });
 
+const kugouFavorites = {
+  provider: "kugou" as const,
+  providerPlaylistId: "1",
+  title: "我喜欢",
+  description: "",
+  providerOwnerUserId: "123",
+  globalCollectionId: null,
+  coverUrl: null,
+  trackCount: 501,
+  isFavorite: true,
+};
+
+test("Kugou restarts favorites on v3 after 30228 without mixing page sizes", async (t) => {
+  const entries = Array.from({ length: 501 }, (_, i) => ({
+    hash: "AbC",
+    fileid: i + 1,
+    filename: "歌手 - 歌曲",
+  }));
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    const body = JSON.parse(String(init.body));
+    const { page, pagesize, listid, userid, show_relate_goods } = body;
+    requests.push([path, page, pagesize, listid, userid, show_relate_goods]);
+    if (path === "/v4/get_list_all_file") {
+      if (page === 1)
+        return Response.json({ data: { info: entries.slice(1) } });
+      return Response.json({ status: 0, error_code: 30228 });
+    }
+    return Response.json({
+      status: 1,
+      data: { info: entries.slice((page - 1) * pagesize, page * pagesize) },
+    });
+  });
+  const result = await readRemotePlaylist(kugou, kugouFavorites);
+  assert.deepEqual(requests, [
+    ["/v4/get_list_all_file", 1, 500, "1", "123", 0],
+    ["/v4/get_list_all_file", 2, 500, "1", "123", 0],
+    ["/v4/get_list_all_file_v3", 1, 300, "1", "123", undefined],
+    ["/v4/get_list_all_file_v3", 2, 300, "1", "123", undefined],
+  ]);
+  assert.deepEqual(
+    result.members.map((entry) => entry.providerEntryId),
+    entries.map((entry) => String(entry.fileid)),
+  );
+});
+
+test("Kugou retries 30228 only once and preserves other platform errors", async (t) => {
+  const paths: string[] = [];
+  let errorCode = 30228;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    paths.push(new URL(url).pathname);
+    return Response.json({ status: 0, error_code: errorCode });
+  });
+  await assert.rejects(readRemotePlaylist(kugou, kugouFavorites), {
+    details: {
+      operation: "/v4/get_list_all_file_v3",
+      provider: "kugou",
+      upstreamStatus: 200,
+      upstreamState: 0,
+      upstreamCode: 30228,
+    },
+  });
+  errorCode = 20017;
+  await assert.rejects(readRemotePlaylist(kugou, kugouFavorites), {
+    code: "PLATFORM_REAUTH_REQUIRED",
+  });
+  errorCode = 99999;
+  await assert.rejects(readRemotePlaylist(kugou, kugouFavorites), {
+    code: "UPSTREAM_REQUEST_REJECTED",
+  });
+  assert.deepEqual(paths, [
+    "/v4/get_list_all_file",
+    "/v4/get_list_all_file_v3",
+    "/v4/get_list_all_file",
+    "/v4/get_list_all_file",
+  ]);
+});
+
 test("Kugou rejects truncated pages, invalid rows and malformed upstream payloads", async (t) => {
   const list = {
-    provider: "kugou" as const,
-    providerPlaylistId: "1",
+    ...kugouFavorites,
     title: "音乐",
-    description: "",
-    providerOwnerUserId: "123",
-    globalCollectionId: null,
-    coverUrl: null,
     trackCount: 2,
     isFavorite: false,
   };
