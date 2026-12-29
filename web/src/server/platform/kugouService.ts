@@ -32,6 +32,8 @@ const LITE_T2_AES_IV = '17a20ae7adae7020'
 const LITE_T1_AES_KEY = '5e4ef500e9597fe004bd09a46d8add98'
 const LITE_T1_AES_IV = '04bd09a46d8add98'
 const KUGOU_PLAYLIST_TRACK_PAGE_SIZE = 500
+const KUGOU_CLOUD_LIST = { url: '/v4/get_list_all_file', pageSize: KUGOU_PLAYLIST_TRACK_PAGE_SIZE }
+const KUGOU_CLOUD_LIST_V3 = { url: '/v4/get_list_all_file_v3', pageSize: 300 }
 const KUGOU_USER_PLAYLIST_TYPES = [0, 1, 2]
 const LITE_PLAY_PAGE_ID = 967177915
 const LITE_PLAY_PPAGE_ID = '356753938,823673182,967485191'
@@ -728,18 +730,28 @@ export async function getKugouPlaylistTracks(playlist: RemoteList, cookieText: s
   const { globalCollectionId, providerPlaylistId, trackCount } = playlist
   if (globalCollectionId) {
     try {
-      return await readKugouTrackPages(trackCount, (_, offset) =>
+      return await readKugouTrackPages(trackCount, KUGOU_PLAYLIST_TRACK_PAGE_SIZE, (_, offset) =>
         getKugouPlaylistTrackPageByGlobalCollectionId(globalCollectionId, cookieText, offset))
     } catch (error) {
       if (!(error instanceof PlatformError) || error.code !== 'KUGOU_PLAYLIST_READ_FAILED') throw error
     }
   }
-  return readKugouTrackPages(trackCount, (page) =>
-    getKugouPlaylistTrackPageByListId(providerPlaylistId, cookieText, page))
+  const readCloudList = (api: typeof KUGOU_CLOUD_LIST) =>
+    readKugouTrackPages(trackCount, api.pageSize, (page) =>
+      getKugouPlaylistTrackPageByListId(providerPlaylistId, cookieText, page, api))
+  try {
+    return await readCloudList(KUGOU_CLOUD_LIST)
+  } catch (error) {
+    if (!(error instanceof PlatformError) || error.code !== 'UPSTREAM_REQUEST_REJECTED' ||
+      error.details?.upstreamStatus !== 200 || error.details.upstreamCode !== 30228) throw error
+    // 两个接口的分页大小不同，切换时从第一页重新读取。
+    return readCloudList(KUGOU_CLOUD_LIST_V3)
+  }
 }
 
 async function readKugouTrackPages(
   expected: number,
+  pageSize: number,
   load: (page: number, offset: number) => Promise<KugouRemotePlaylistTrack[]>,
 ) {
   const tracks: KugouRemotePlaylistTrack[] = []
@@ -754,7 +766,7 @@ async function readKugouTrackPages(
     if (seen.has(signature)) throw incompleteKugouList()
     seen.add(signature)
     tracks.push(...items)
-    if (tracks.length >= expected && items.length < KUGOU_PLAYLIST_TRACK_PAGE_SIZE) return tracks
+    if (tracks.length >= expected && items.length < pageSize) return tracks
     if (tracks.length === expected) return tracks
   }
 }
@@ -763,18 +775,19 @@ async function getKugouPlaylistTrackPageByListId(
   normalizedListId: string,
   cookieText: string,
   page: number,
+  api: typeof KUGOU_CLOUD_LIST,
 ): Promise<KugouRemotePlaylistTrack[]> {
   const cookie = withDeviceCookie(parseCookieText(cookieText))
   const response = await kugouRequest({
     baseURL: 'https://gateway.kugou.com',
-    url: '/v4/get_list_all_file',
+    url: api.url,
     method: 'POST',
     data: {
       listid: normalizedListId,
       userid: cookie.userid || '0',
       area_code: 1,
-      show_relate_goods: 0,
-      pagesize: KUGOU_PLAYLIST_TRACK_PAGE_SIZE,
+      ...(api.url === KUGOU_CLOUD_LIST.url ? { show_relate_goods: 0 } : {}),
+      pagesize: api.pageSize,
       allplatform: 1,
       show_cover: 1,
       type: 0,

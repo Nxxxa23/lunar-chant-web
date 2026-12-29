@@ -382,6 +382,66 @@ test("QQ quality labels follow membership changes and explicit grants", async ({
   await expect.poll(() => cloud.data?.playbackQuality?.qq).toBe("320");
 });
 
+test("QQ player samples same-origin thumbnails when switching covers without CORS", async ({
+  page,
+}) => {
+  await useSignedInFixture(page, "qq");
+  const tracks: Track[] = ["y.qq.com", "y.gtimg.cn"].map((host, index) => ({
+    id: "qq:" + Buffer.from(String(index + 1)).toString("base64url"),
+    provider: "qq",
+    providerTrackKey: String(index + 1),
+    title: "取色测试 " + (index + 1),
+    artists: ["歌手"],
+    album: null,
+    coverUrl: `https://${host}/music/photo_new/T002R300x300M000album${index}.jpg`,
+    durationMs: 40000,
+    providerData: {},
+  }));
+  await page.route("**/api/v1/history/events/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/v1/music/membership?provider=qq", (route) =>
+    route.fulfill({ json: { tier: "none" } }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({ json: { sections: [{ key: "treasure", items: tracks }] } }),
+  );
+  await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
+    route.fulfill({ json: { lines: [] } }),
+  );
+  await page.route("**/api/v1/music/tracks/**/source", (route) =>
+    route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/palette",
+        expiresAt: new Date(Date.now() + 120000).toISOString(),
+        durationMs: 40000,
+      },
+    }),
+  );
+  await interceptSilentAudio(page);
+  await page.route(/photo_new/, (route) => {
+    const url = new URL(route.request().url());
+    const cover = url.searchParams.get("url") ?? url.href;
+    const color = cover === tracks[0].coverUrl ? "#0000ff" : "#800000";
+    return route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="${color}"/></svg>`,
+    });
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "播放歌曲", exact: true })
+    .first()
+    .click();
+  await expect(page.locator("audio")).toHaveAttribute("src", /palette$/);
+  await page.getByRole("link", { name: "打开全屏播放器" }).press("Enter");
+  await expect(page).toHaveURL(/[/]player$/);
+  const layer = page.locator('[style*="--music-bg-shadow:"]');
+  await expect(layer).toHaveCSS("--music-bg-shadow", "rgb(0, 0, 255)");
+  await page.getByRole("button", { name: "下一首", exact: true }).click();
+  await expect(layer).toHaveCSS("--music-bg-shadow", "rgb(128, 0, 0)");
+});
+
 test("QQ playback falls back after a decoder error and keeps the saved preference", async ({
   page,
 }) => {
@@ -465,6 +525,69 @@ test("QQ playback falls back after a decoder error and keeps the saved preferenc
   await page.getByRole("link", { name: "打开全屏播放器" }).click();
   await expect(page.getByText(/QQ 音乐.*无损/)).toBeVisible();
   await expect(page.getByText("音乐平台暂无这首歌的歌词。")).toBeVisible();
+});
+
+test("QQ preview keeps the full track duration when replaying the restored queue", async ({
+  page,
+}) => {
+  await useSignedInFixture(page, "qq");
+  const track: Track = {
+    id: "qq:MQ",
+    provider: "qq",
+    providerTrackKey: "1",
+    title: "试听测试曲目",
+    artists: ["歌手"],
+    album: null,
+    coverUrl: null,
+    durationMs: 180_000,
+    providerData: {},
+  };
+  const durations: number[] = [];
+  let events = 0;
+  await page.route("**/api/v1/history/events/**", (route) => {
+    events++;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/v1/music/membership?provider=qq", (route) =>
+    route.fulfill({ json: { tier: "none" } }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({
+      json: { sections: [{ key: "treasure", items: [track] }] },
+    }),
+  );
+  await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
+    route.fulfill({ json: { lines: [] } }),
+  );
+  await page.route("**/api/v1/music/tracks/**/source", (route) => {
+    durations.push(route.request().postDataJSON().track.durationMs);
+    return route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/preview",
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        durationMs: 40_000,
+        preview: true,
+      },
+    });
+  });
+  await interceptSilentAudio(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
+  await page.getByRole("link", { name: "打开全屏播放器" }).click();
+  const playing = () =>
+    page
+      .locator("audio")
+      .evaluate((node) => (node as HTMLAudioElement).currentTime);
+  await expect.poll(playing).toBeGreaterThan(0.1);
+  await expect(page.getByText(/ · 试听$/)).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByText(track.title, { exact: true }).first(),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "下一首", exact: true }).click();
+  await expect.poll(playing).toBeGreaterThan(0.1);
+  expect(durations).toEqual([track.durationMs, track.durationMs]);
+  expect(events).toBe(0);
 });
 
 test("quality changes resume the same track and a membership downgrade replaces the saved preference", async ({
@@ -705,15 +828,21 @@ test("recommendation playback persists locally and renews an expired source befo
     }),
   );
   let sources = 0;
-  await page.route("**/api/v1/music/tracks/**/source", (route) =>
-    route.fulfill({
+  let release!: () => void;
+  const renewal = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/music/tracks/**/source", async (route) => {
+    const request = ++sources;
+    if (request > 1) await renewal;
+    await route.fulfill({
       json: {
-        mediaUrl: `/api/v1/media/audio/fixture-${++sources}`,
-        expiresAt: new Date(now + sources * 120_000).toISOString(),
+        mediaUrl: `/api/v1/media/audio/fixture-${request}`,
+        expiresAt: new Date(now + request * 120_000).toISOString(),
         durationMs: 40_000,
       },
-    }),
-  );
+    });
+  });
   await interceptSilentAudio(page);
   await page.goto("/");
   await page.getByRole("button", { name: "播放歌曲", exact: true }).click();
@@ -733,13 +862,20 @@ test("recommendation playback persists locally and renews an expired source befo
     Object.defineProperty(node, "buffered", { get: () => ({ length: 0 }) }),
   );
   await page.clock.setFixedTime(now + 121_000);
+  await progress.hover();
   const bounds = await progress.boundingBox();
   if (!bounds) throw new Error("Playback slider is missing");
-  await page.mouse.click(
-    bounds.x + bounds.width * 0.67,
-    bounds.y + bounds.height / 2,
-  );
-  await expect.poll(() => sources).toBe(2);
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(bounds.x + bounds.width * 0.15, y);
+  await page.mouse.down();
+  try {
+    await expect.poll(() => sources).toBe(2);
+    await page.mouse.move(bounds.x + bounds.width * 0.67, y, { steps: 5 });
+    await page.mouse.up();
+    await expect(progress).toHaveAttribute("aria-valuenow", "27");
+  } finally {
+    release();
+  }
   await expect
     .poll(() =>
       audio.evaluate((node) => {
@@ -748,6 +884,7 @@ test("recommendation playback persists locally and renews an expired source befo
       }),
     )
     .toBeGreaterThan(20);
+  expect(sources).toBe(2);
 });
 
 test("audio download failures explain the proxy error after a source refresh", async ({

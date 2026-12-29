@@ -157,6 +157,32 @@ test("network retries preserve the full failed payload and advance only after ac
   assert.equal(new Set(paths).size, 1);
 });
 
+test("a dropped connection retries registration before sending the accumulated time", async (t) => {
+  let offline = true;
+  const { events, paths } = capture(t, (event) => {
+    if (offline) throw new TypeError("Failed to fetch");
+    return Response.json({ seq: event.seq, listenedMs: event.listenedMs });
+  });
+  const history = createListeningHistory(track, url, () => 2);
+  history.resume(0);
+  await history.flush();
+  offline = false;
+  await history.finish();
+  assert.equal(new Set(paths).size, 1);
+  assert.deepEqual(events.at(-2), events[0]);
+  assert.equal(events.at(-1)?.seq, 1);
+  assert.equal(events.at(-1)?.listenedMs, 2000);
+});
+
+test("a rejected registration stops sending progress", async (t) => {
+  const { events } = capture(t, () => new Response(null, { status: 409 }));
+  const history = createListeningHistory(track, url, () => 2);
+  history.resume(0);
+  await history.finish();
+  await flushListeningHistory();
+  assert.equal(events.length, 1);
+});
+
 test("an old account cannot publish progress after an in-flight start returns", async (t) => {
   let resolve!: (response: Response) => void;
   const late = new Promise<Response>((done) => {

@@ -196,7 +196,7 @@ test("day mode keeps empty playlists light and floats the player above the page"
   await expect(player).toHaveCSS("--color-bg", "#070a10");
   await expect(player.locator('img[src$="' + assetId + '"] + div')).toHaveCSS(
     "background-color",
-    "rgba(7, 10, 16, 0.73)",
+    "rgba(7, 10, 16, 0.6)",
   );
 });
 

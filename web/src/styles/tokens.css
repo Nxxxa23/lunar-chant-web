@@ -86,8 +86,8 @@
   /* 玻璃模糊强度：所有 backdrop-blur-app-panel 和播放器玻璃按钮使用。 */
   --blur-panel: 18px;
 
-  /* 背景遮罩透明度：默认/自定义背景上叠加的黑色遮罩，白天/夜间主题会覆盖。 */
-  --custom-background-overlay: rgba(7, 10, 16, 0.83);
+  /* 自定义背景遮罩：夜间压暗亮图，白天提亮暗图。 */
+  --custom-background-overlay: rgba(7, 10, 16, 0.58);
 
   /* 播放页控制底色：退出、右上角、底部播放控制按钮的透明玻璃背景。 */
   --player-control-bg: rgba(7, 10, 16, 0.42);
@@ -164,7 +164,7 @@
   --color-danger-border: rgba(180, 35, 49, 0.22);
   --background-glow: color-mix(in srgb, var(--color-accent) 5%, transparent);
   --heatmap-empty: #dce2ea;
-  --custom-background-overlay: rgba(255, 255, 255, 0.88);
+  --custom-background-overlay: rgba(255, 255, 255, 0.52);
   --shadow-shell: 0 20px 60px rgba(28, 40, 64, 0.14);
   --shadow-panel: 0 5px 18px rgba(28, 48, 76, 0.065);
   --shadow-cover: 0 8px 22px rgba(28, 48, 76, 0.14);
@@ -181,7 +181,7 @@
 [data-fullscreen-player] {
   --color-bg: #070a10;
   --color-bg-soft: #0d1119;
-  --custom-background-overlay: rgba(7, 10, 16, 0.73);
+  --custom-background-overlay: rgba(7, 10, 16, 0.6);
   --background-end: #252a34;
   --player-lyric-muted: rgba(255, 255, 255, 0.68);
   --color-danger: #ffd6d6;

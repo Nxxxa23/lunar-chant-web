@@ -57,7 +57,7 @@ export function usePlayerActions() {
       const quality = isQualityProvider(track.provider) ? useSettingsStore.getState().playbackQuality?.[track.provider] : undefined
       const source = await resolveMedia(track, scope.account, signal, false, quality)
       cancelIfStale()
-      const updated = { ...track, durationMs: source.durationMs ?? track.durationMs }
+      const updated = source.preview ? track : { ...track, durationMs: source.durationMs ?? track.durationMs }
       const playable = toViewTrack(updated)
       const position = index ?? queue.indexOf(track)
       const items = queue.map((item, i) => i === position ? playable : toViewTrack(item))

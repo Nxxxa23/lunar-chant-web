@@ -192,7 +192,9 @@ test("VIP badges and playback reasons stay distinct on search and in the queue",
     ["白天", "day"],
   ]) {
     await page.goto("/settings");
-    await page.getByRole("button", { name: label, exact: true }).press("Enter");
+    const themeButton = page.getByRole("button", { name: label, exact: true });
+    await expect(themeButton).toBeEnabled();
+    await themeButton.press("Enter");
     await expect(theme).toHaveAttribute("data-theme", mode);
     if (mode === "day") {
       await expect.poll(() => settings.data?.appearance.themeMode).toBe("day");

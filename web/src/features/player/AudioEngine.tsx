@@ -205,7 +205,6 @@ export function AudioEngine() {
       }
       if (!source) throw new DOMException('浏览器无法解码这首歌的可用音源。', 'NotSupportedError')
       if (controller.signal.aborted || getPlaybackScope() !== scope) return
-      pendingTime.current = time
       if (source.preview && history.current) {
         void history.current.finish()
         history.current = null
@@ -227,6 +226,8 @@ export function AudioEngine() {
     const audio = audioRef.current
     if (!audio) return
     pendingTime.current = usePlayerStore.getState().currentTime
+    // 换源期间没有 src，拖动只更新目标位置，等新音源加载后再跳转。
+    if (!audio.getAttribute('src')) return
     history.current?.suspend(audio.seeking ? null : audio.currentTime)
     if (sourceExpired(loadedSource.current, audio, pendingTime.current)) {
       renewSource(audio, pendingTime.current)
