@@ -382,6 +382,66 @@ test("QQ quality labels follow membership changes and explicit grants", async ({
   await expect.poll(() => cloud.data?.playbackQuality?.qq).toBe("320");
 });
 
+test("QQ player samples same-origin thumbnails when switching covers without CORS", async ({
+  page,
+}) => {
+  await useSignedInFixture(page, "qq");
+  const tracks: Track[] = ["y.qq.com", "y.gtimg.cn"].map((host, index) => ({
+    id: "qq:" + Buffer.from(String(index + 1)).toString("base64url"),
+    provider: "qq",
+    providerTrackKey: String(index + 1),
+    title: "取色测试 " + (index + 1),
+    artists: ["歌手"],
+    album: null,
+    coverUrl: `https://${host}/music/photo_new/T002R300x300M000album${index}.jpg`,
+    durationMs: 40000,
+    providerData: {},
+  }));
+  await page.route("**/api/v1/history/events/**", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  await page.route("**/api/v1/music/membership?provider=qq", (route) =>
+    route.fulfill({ json: { tier: "none" } }),
+  );
+  await page.route("**/api/v1/music/recommendations**", (route) =>
+    route.fulfill({ json: { sections: [{ key: "treasure", items: tracks }] } }),
+  );
+  await page.route("**/api/v1/music/tracks/**/lyrics", (route) =>
+    route.fulfill({ json: { lines: [] } }),
+  );
+  await page.route("**/api/v1/music/tracks/**/source", (route) =>
+    route.fulfill({
+      json: {
+        mediaUrl: "/api/v1/media/audio/palette",
+        expiresAt: new Date(Date.now() + 120000).toISOString(),
+        durationMs: 40000,
+      },
+    }),
+  );
+  await interceptSilentAudio(page);
+  await page.route(/photo_new/, (route) => {
+    const url = new URL(route.request().url());
+    const cover = url.searchParams.get("url") ?? url.href;
+    const color = cover === tracks[0].coverUrl ? "#0000ff" : "#800000";
+    return route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="${color}"/></svg>`,
+    });
+  });
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "播放歌曲", exact: true })
+    .first()
+    .click();
+  await expect(page.locator("audio")).toHaveAttribute("src", /palette$/);
+  await page.getByRole("link", { name: "打开全屏播放器" }).press("Enter");
+  await expect(page).toHaveURL(/[/]player$/);
+  const layer = page.locator('[style*="--music-bg-shadow:"]');
+  await expect(layer).toHaveCSS("--music-bg-shadow", "rgb(0, 0, 255)");
+  await page.getByRole("button", { name: "下一首", exact: true }).click();
+  await expect(layer).toHaveCSS("--music-bg-shadow", "rgb(128, 0, 0)");
+});
+
 test("QQ playback falls back after a decoder error and keeps the saved preference", async ({
   page,
 }) => {

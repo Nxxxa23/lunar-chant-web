@@ -1,3 +1,4 @@
+import { getImageProps } from 'next/image'
 import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react'
 import { normalizeImageUrl } from '@/shared/lib/imageCache'
 
@@ -46,7 +47,7 @@ const DEFAULT_PALETTE: RgbColor[] = [
 const PALETTE_LERP_SPEED = 0.055
 const STATIC_ENERGY: EnergySnapshot = { bass: 0.16, treble: 0.12, total: 0.18 }
 const DIAGNOSTIC_LOG_INTERVAL = 2000
-const coverPaletteCache = new Map<string, RgbColor[] | null>()
+const coverPaletteCache = new Map<string, RgbColor[]>()
 
 export function MusicReactiveBackgroundLayer({ coverUrl, audioAnalyser, isPlaying }: MusicReactiveBackgroundLayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -354,13 +355,20 @@ function randomInt(min: number, max: number) {
   return Math.floor(randomBetween(min, max + 1))
 }
 
+function paletteImageUrl(coverUrl: string) {
+  // QQ音乐的专辑封面可以显示，但画布只能从同源缩略图读取像素。
+  const match = /^https?:\/\/(y\.qq\.com|y\.gtimg\.cn)(\/music\/photo_new\/T002R[\w-]+\.jpg)(?:[?#].*)?$/.exec(coverUrl)
+  if (!match) return coverUrl
+  const src = `https://${match[1]}${match[2]}`
+  return getImageProps({ src, alt: '', width: 64, height: 64 }).props.src
+}
+
 async function extractCoverPalette(coverUrl: string): Promise<RgbColor[] | null> {
-  if (coverPaletteCache.has(coverUrl)) {
-    return coverPaletteCache.get(coverUrl) ?? null
-  }
+  const cached = coverPaletteCache.get(coverUrl)
+  if (cached) return cached
 
   try {
-    const image = await loadImage(coverUrl)
+    const image = await loadImage(paletteImageUrl(coverUrl))
     const canvas = document.createElement('canvas')
     const context = canvas.getContext('2d', { willReadFrequently: true })
 
@@ -376,7 +384,6 @@ async function extractCoverPalette(coverUrl: string): Promise<RgbColor[] | null>
     coverPaletteCache.set(coverUrl, palette)
     return palette
   } catch {
-    coverPaletteCache.set(coverUrl, null)
     return null
   }
 }

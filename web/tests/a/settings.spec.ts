@@ -19,9 +19,25 @@ const account: AccountSummary = {
 };
 const assetId = "4076db32-210f-4631-9e3e-55fd89b10ca6";
 const image = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAsUAAAAASUVORK5CYII=",
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNI07gEAAJYAWEP/InYAAAAAElFTkSuQmCC",
   "base64",
 );
+
+async function backgroundColorDifference(page: Page) {
+  // 左上角没有页面控件，测量背景图和主题遮罩叠加后的颜色。
+  const pixel = await page.screenshot({
+    clip: { x: 2, y: 2, width: 1, height: 1 },
+  });
+  return page.evaluate(async (png) => {
+    const sample = new Image();
+    sample.src = "data:image/png;base64," + png;
+    await sample.decode();
+    const context = document.createElement("canvas").getContext("2d")!;
+    context.drawImage(sample, 0, 0);
+    const [red, , blue] = context.getImageData(0, 0, 1, 1).data;
+    return blue - red;
+  }, pixel.toString("base64"));
+}
 
 test("previews settings, restores them in a fresh browser context and resets to the desktop defaults", async ({
   page,
@@ -97,9 +113,28 @@ test("previews settings, restores them in a fresh browser context and resets to 
   await expect
     .poll(() => cloud.data?.appearance.background.assetId)
     .toBe(assetId);
-  await expect(
-    page.getByRole("slider", { name: /自定义背景不透明度/ }),
-  ).toBeEnabled();
+  const opacity = page.getByRole("slider", { name: /自定义背景不透明度/ });
+  await expect(opacity).toBeEnabled();
+  await expect(opacity).toHaveValue("0.42");
+  const background = page.locator(`img[src$="/api/v1/me/assets/${assetId}"]`);
+  await expect(background).toHaveCSS("opacity", "0.42");
+  await opacity.press("Home");
+  await expect(background).toHaveCSS("opacity", "0.1");
+  const lowVisibility = await backgroundColorDifference(page);
+  await opacity.press("End");
+  await expect(background).toHaveCSS("opacity", "1");
+  await expect
+    .poll(() => backgroundColorDifference(page))
+    .toBeGreaterThan(lowVisibility + 40);
+
+  await page.getByRole("button", { name: "夜间", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-appearance",
+    "night",
+  );
+  await expect.poll(() => backgroundColorDifference(page)).toBeGreaterThan(45);
+  await day.click();
+  await expect.poll(() => cloud.data?.appearance.themeMode).toBe("day");
 
   const otherContext = await browser.newContext({ baseURL });
   try {
@@ -114,7 +149,7 @@ test("previews settings, restores them in a fresh browser context and resets to 
     await expect(other.locator("html")).toHaveCSS("--color-bg", "#f5f8fc");
     await expect(
       other.getByRole("slider", { name: /自定义背景不透明度/ }),
-    ).toHaveValue("0.42");
+    ).toHaveValue("1");
     await other.getByRole("button", { name: "重置设置" }).click();
     await expect.poll(() => cloud.data).toEqual(defaultCloudSettings);
     await expect(other.locator("html")).toHaveCSS("--color-bg", "#070a10");
