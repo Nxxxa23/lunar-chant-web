@@ -85,7 +85,7 @@ export function createListeningHistory(track: Track, mediaUrl: string, position:
           })
         } catch (error) {
           if (getPlaybackScope() !== scope) return
-          if (error instanceof ApiError && error.status < 500 && error.status !== 429 && error.status !== 408) {
+          if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429 && error.status !== 408) {
             stopped = true
             active.delete(flush)
             notify({ tone: 'warning', message: '这次播放记录未保存，请检查登录状态。' })
